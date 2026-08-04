@@ -68,6 +68,8 @@ defmodule ZaimuTomoWeb.Router do
       live "/statements/new", StatementLive.Index, :new
       live "/statements/:id", StatementLive.Show, :show
 
+      live "/recurring", RecurringExpenseLive.Index, :index
+
       live "/activity", ActivityLive.Index, :index
 
       live "/spending", SpendingLive.Index, :index
