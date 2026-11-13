@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_014UcYrqf91GgqsVke1AMMn1",
+  "agent_id": "ad2b559217e7bc749",
+  "subagent_type": "pstack:poteto-agent",
+  "task_description": "Enforce posting/fingerprint/status guards",
+  "token_usage": {
+    "input_tokens": 90,
+    "cache_creation_tokens": 124316,
+    "cache_read_tokens": 3872952,
+    "output_tokens": 28684,
+    "api_call_count": 44
+  },
+  "started_at": "2026-11-12T22:17:25.024506411+01:00",
+  "completed_at": "2026-11-12T22:25:21.025484993+01:00"
+}
