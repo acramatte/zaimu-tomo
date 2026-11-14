@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017ozYbcSiuxJdfQsfSCuKwg",
+  "agent_id": "ae93b2c365b3903d2",
+  "subagent_type": "pstack:poteto-agent",
+  "task_description": "Fix final-crash and error-text gaps",
+  "token_usage": {
+    "input_tokens": 198,
+    "cache_creation_tokens": 296819,
+    "cache_read_tokens": 18657039,
+    "output_tokens": 111914,
+    "api_call_count": 99
+  },
+  "started_at": "2026-11-12T12:06:05.453480832+01:00",
+  "completed_at": "2026-11-12T12:26:29.69388897+01:00"
+}

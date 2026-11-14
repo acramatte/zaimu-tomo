@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01EDCqNmzt15XSByexZ7LDsx",
+  "agent_id": "adfd55321524b5397",
+  "subagent_type": "pstack:poteto-agent",
+  "task_description": "Build retry visibility",
+  "token_usage": {
+    "input_tokens": 204,
+    "cache_creation_tokens": 292244,
+    "cache_read_tokens": 18150543,
+    "output_tokens": 107490,
+    "api_call_count": 102
+  },
+  "started_at": "2026-11-12T11:30:18.246344226+01:00",
+  "completed_at": "2026-11-12T11:48:39.440820568+01:00"
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_011GXM965wBU8NKrLZAauLou",
+  "agent_id": "ad6f8f72e0c122000",
+  "subagent_type": "pstack:poteto-agent",
+  "task_description": "Wire /activity to real data",
+  "token_usage": {
+    "input_tokens": 40,
+    "cache_creation_tokens": 91279,
+    "cache_read_tokens": 1397012,
+    "output_tokens": 13661,
+    "api_call_count": 20
+  },
+  "started_at": "2026-11-12T10:32:37.212644023+01:00",
+  "completed_at": "2026-11-12T10:34:56.154110994+01:00"
+}
