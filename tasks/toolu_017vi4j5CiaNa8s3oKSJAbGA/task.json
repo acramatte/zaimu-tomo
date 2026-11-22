@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_017vi4j5CiaNa8s3oKSJAbGA",
+  "agent_id": "a18cae198ead1bc20",
+  "subagent_type": "general-purpose",
+  "task_description": "Summarize PR #137 changes",
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 51898,
+    "cache_read_tokens": 35711,
+    "output_tokens": 1803,
+    "api_call_count": 2
+  },
+  "started_at": "2026-11-20T21:01:01.311869769+01:00",
+  "completed_at": "2026-11-20T21:01:16.316606276+01:00"
+}

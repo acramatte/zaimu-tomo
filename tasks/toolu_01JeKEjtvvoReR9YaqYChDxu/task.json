@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01JeKEjtvvoReR9YaqYChDxu",
+  "agent_id": "a461c38c353b0262d",
+  "subagent_type": "general-purpose",
+  "task_description": "Bug scan of diff only",
+  "token_usage": {
+    "input_tokens": 8,
+    "cache_creation_tokens": 55299,
+    "cache_read_tokens": 140186,
+    "output_tokens": 1814,
+    "api_call_count": 4
+  },
+  "started_at": "2026-11-20T21:01:33.175922346+01:00",
+  "completed_at": "2026-11-20T21:01:51.144019818+01:00"
+}

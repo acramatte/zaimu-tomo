@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01WDWyTppLN23JjkHFkepzY9",
+  "agent_id": "aa5f8aa97b0b5816d",
+  "subagent_type": "general-purpose",
+  "task_description": "AGENTS.md compliance review A",
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 32435,
+    "cache_read_tokens": 55045,
+    "output_tokens": 800,
+    "api_call_count": 2
+  },
+  "started_at": "2026-11-20T21:01:33.174785294+01:00",
+  "completed_at": "2026-11-20T21:01:42.68935909+01:00"
+}

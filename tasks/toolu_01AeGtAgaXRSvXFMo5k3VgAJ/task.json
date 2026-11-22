@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01AeGtAgaXRSvXFMo5k3VgAJ",
+  "agent_id": "abdc80238ab21a7b4",
+  "subagent_type": "general-purpose",
+  "task_description": "Logic/security review of new code",
+  "token_usage": {
+    "input_tokens": 14,
+    "cache_creation_tokens": 53908,
+    "cache_read_tokens": 289856,
+    "output_tokens": 2793,
+    "api_call_count": 7
+  },
+  "started_at": "2026-11-20T21:01:33.241253969+01:00",
+  "completed_at": "2026-11-20T21:02:03.456667905+01:00"
+}

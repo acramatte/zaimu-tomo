@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_014WyWTBsV4zp3WJwDAtu3RJ",
+  "agent_id": "af657bc33258eee7a",
+  "subagent_type": "general-purpose",
+  "task_description": "Check PR eligibility",
+  "token_usage": {
+    "input_tokens": 4,
+    "cache_creation_tokens": 39371,
+    "cache_read_tokens": 35785,
+    "output_tokens": 708,
+    "api_call_count": 2
+  },
+  "started_at": "2026-11-20T21:01:01.17039535+01:00",
+  "completed_at": "2026-11-20T21:01:07.435092807+01:00"
+}
