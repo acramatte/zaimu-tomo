@@ -126,7 +126,8 @@ defmodule ZaimuTomoWeb.ActivityLiveTest do
         },
         %{},
         nil,
-        "CHF"
+        "CHF",
+        %{}
       )
 
     _ = render(view)

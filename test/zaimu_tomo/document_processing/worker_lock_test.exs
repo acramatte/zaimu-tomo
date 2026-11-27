@@ -69,6 +69,7 @@ defmodule ZaimuTomo.DocumentProcessing.WorkerLockTest do
       %{},
       nil,
       "CHF",
+      %{},
       nil
     )
   end

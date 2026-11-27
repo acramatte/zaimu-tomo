@@ -51,7 +51,8 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                  extracted_data(),
                  %{"pages" => []},
                  nil,
-                 "CHF"
+                 "CHF",
+                 %{}
                )
 
       assert_enqueued(worker: Worker)
@@ -80,7 +81,8 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                  extracted_data(),
                  %{"pages" => []},
                  nil,
-                 "CHF"
+                 "CHF",
+                 %{}
                )
 
       refute_enqueued(worker: Worker)
@@ -104,7 +106,8 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                      extracted_data(),
                      %{"pages" => []},
                      nil,
-                     "CHF"
+                     "CHF",
+                     %{}
                    )
 
           # The extraction and its review decision are committed even though
@@ -139,6 +142,7 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                  %{"pages" => []},
                  nil,
                  "CHF",
+                 %{},
                  stale.id
                )
 
@@ -159,7 +163,8 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                  extracted_data(),
                  %{"pages" => []},
                  nil,
-                 "CHF"
+                 "CHF",
+                 %{}
                )
 
       assert all_enqueued(worker: Worker) == []
@@ -167,7 +172,7 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
   end
 
   describe "required-currency persistence contract" do
-    test "only persist_and_emit_success/5 and /6 are exported" do
+    test "only persist_and_emit_success/6 and /7 are exported" do
       arities =
         PipelineWorker.__info__(:functions)
         |> Enum.filter(&match?({:persist_and_emit_success, _}, &1))
@@ -175,9 +180,9 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
         |> Enum.sort()
 
       # Default arguments would export smaller arities that let callers omit
-      # trace_id or the required currency hint; pin the export surface so that
-      # omission cannot come back silently.
-      assert arities == [5, 6]
+      # trace_id, the required currency hint, or extraction metadata; pin the
+      # export surface so that omission cannot come back silently.
+      assert arities == [6, 7]
     end
 
     test "an explicitly supplied nil currency raises and rolls back extraction, review and job writes" do
@@ -195,7 +200,8 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
           extracted_data(),
           %{"pages" => []},
           nil,
-          nil
+          nil,
+          %{}
         )
       end
 
