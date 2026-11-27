@@ -144,6 +144,18 @@ defmodule ZaimuTomo.Langfuse do
     end
   end
 
+  @doc """
+  Renders the built-in local copy of a production prompt template with
+  `variables`, without making network calls. Used by offline dataset exporters
+  so SFT inputs match production inference prompts verbatim.
+  """
+  @spec render_local_prompt(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
+  def render_local_prompt(name, variables) when is_binary(name) and is_map(variables) do
+    with {:ok, {_id, _prompt_name, _version, template}} <- fetch_local_prompt(name) do
+      compile_prompt(template, variables)
+    end
+  end
+
   @doc false
   @spec local_prompt_variables(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def local_prompt_variables(name) when is_binary(name) do
