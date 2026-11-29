@@ -164,21 +164,18 @@ langfuse_public_key = System.get_env("LANGFUSE_PUBLIC_KEY")
 langfuse_secret_key = System.get_env("LANGFUSE_SECRET_KEY")
 
 langfuse_base_url =
-  System.get_env(
-    "LANGFUSE_BASE_URL",
-    System.get_env("LANGFUSE_HOST", "https://cloud.langfuse.com")
-  )
+  System.get_env("LANGFUSE_BASE_URL", "https://cloud.langfuse.com")
   |> String.trim_trailing("/")
 
 langfuse_enabled? =
   case {langfuse_public_key, langfuse_secret_key} do
-    {nil, nil} ->
+    {public_key, secret_key}
+    when public_key in [nil, ""] and secret_key in [nil, ""] ->
       false
 
-    {"", ""} ->
-      false
-
-    {public_key, secret_key} when is_binary(public_key) and is_binary(secret_key) ->
+    {public_key, secret_key}
+    when is_binary(public_key) and public_key != "" and
+           is_binary(secret_key) and secret_key != "" ->
       true
 
     _ ->

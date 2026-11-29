@@ -97,9 +97,9 @@ defmodule ZaimuTomo.MixProject do
       # Durable job queue for document processing (OSS edition). Enqueue is
       # atomic with the triggering row so an upload can never lose its job.
       {:oban, "~> 2.24"},
-      # Testcontainers 2.4 pins 0.6.2 for Elixir 1.15, while this application
-      # already resolves UniQ 0.6.3 through ReqLLM on Elixir 1.19.
-      {:uniq, "== 0.7.0", override: true},
+      # Testcontainers 2.4 pins 0.6.2; keep the test-only override on 0.7.0
+      # until Testcontainers loosens its UniQ constraint.
+      {:uniq, "== 0.7.0", only: :test, override: true},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
       {:usage_rules, "~> 1.3.0", only: [:dev]},

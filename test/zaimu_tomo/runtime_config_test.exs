@@ -6,6 +6,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   alias ZaimuTomo.TypeSafeVerification
 
   @runtime_path Path.expand("../../config/runtime.exs", __DIR__)
+  @prod_path Path.expand("../../config/prod.exs", __DIR__)
   @typesafe_env ~w(
     TYPESAFE_API_KEY
     TYPESAFE_URL
@@ -19,6 +20,8 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     OBAN_STATEMENTS_CONCURRENCY
     LANGFUSE_PUBLIC_KEY
     LANGFUSE_SECRET_KEY
+    LANGFUSE_BASE_URL
+    FORCE_SSL
   )
 
   setup do
@@ -131,6 +134,58 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
+  test "rejects partial Langfuse credentials including empty strings paired with a key" do
+    for {public_key, secret_key} <- [
+          {"pk-set", nil},
+          {"pk-set", ""},
+          {nil, "sk-set"},
+          {"", "sk-set"}
+        ] do
+      put_or_delete_env("LANGFUSE_PUBLIC_KEY", public_key)
+      put_or_delete_env("LANGFUSE_SECRET_KEY", secret_key)
+
+      assert_raise RuntimeError,
+                   "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY must either both be set or both be unset",
+                   &read_runtime_config/0
+    end
+  end
+
+  test "disables Langfuse when both keys are unset or blank and enables it when both are present" do
+    for {public_key, secret_key} <- [{nil, nil}, {"", ""}, {nil, ""}, {"", nil}] do
+      put_or_delete_env("LANGFUSE_PUBLIC_KEY", public_key)
+      put_or_delete_env("LANGFUSE_SECRET_KEY", secret_key)
+
+      refute read_runtime_config() |> get_in([:zaimu_tomo, :langfuse, :enabled])
+    end
+
+    System.put_env("LANGFUSE_PUBLIC_KEY", "pk-test")
+    System.put_env("LANGFUSE_SECRET_KEY", "sk-test")
+    System.put_env("LANGFUSE_BASE_URL", "https://langfuse.example/")
+
+    langfuse = read_runtime_config() |> get_in([:zaimu_tomo, :langfuse])
+    assert langfuse[:enabled]
+    assert langfuse[:base_url] == "https://langfuse.example"
+  end
+
+  test "prod.exs nests exclude inside force_ssl when FORCE_SSL is enabled" do
+    refute Keyword.has_key?(read_prod_endpoint_config(), :force_ssl)
+
+    for value <- ~w(true 1) do
+      System.put_env("FORCE_SSL", value)
+      endpoint = read_prod_endpoint_config()
+
+      refute Keyword.has_key?(endpoint, :exclude)
+
+      assert endpoint[:force_ssl] == [
+               rewrite_on: [:x_forwarded_proto],
+               exclude: [
+                 paths: ["/health", "/up"],
+                 hosts: ["localhost", "127.0.0.1"]
+               ]
+             ]
+    end
+  end
+
   defp assert_timeout_below_lifeline(worker, rescue_after_ms) do
     case worker.timeout(%Oban.Job{}) do
       :infinity ->
@@ -194,4 +249,12 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   defp read_runtime_config do
     Config.Reader.read!(@runtime_path, env: :dev)
   end
+
+  defp read_prod_endpoint_config do
+    Config.Reader.read!(@prod_path, env: :prod)
+    |> get_in([:zaimu_tomo, ZaimuTomoWeb.Endpoint])
+  end
+
+  defp put_or_delete_env(name, nil), do: System.delete_env(name)
+  defp put_or_delete_env(name, value), do: System.put_env(name, value)
 end

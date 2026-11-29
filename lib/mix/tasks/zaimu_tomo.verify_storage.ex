@@ -4,7 +4,7 @@ defmodule Mix.Tasks.ZaimuTomo.VerifyStorage do
 
       mix zaimu_tomo.verify_storage
   """
-  @shortdoc "Verifies that every document object key exists in storage"
+  @shortdoc "Verifies that every document and statement object key exists in storage"
 
   use Mix.Task
 

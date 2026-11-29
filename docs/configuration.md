@@ -15,7 +15,7 @@ same commit.
 | Variable | Default | Notes |
 |---|---|---|
 | `PHX_SERVER` | unset | `true` starts the endpoint in a release (set in the image). |
-| `PHX_HOST` | `example.com` (prod) | Public host name used for URL generation. |
+| `PHX_HOST` | `example.com` (runtime) | Public host name used for URL generation (overridden in `config/deploy.yml` in prod). |
 | `PORT` | `4000` | HTTP port inside the container. |
 | `SECRET_KEY_BASE` | — | **Secret.** Required in prod (`mix phx.gen.secret`). |
 | `DATABASE_URL` | — | **Secret.** Required in prod. |
@@ -23,7 +23,7 @@ same commit.
 | `ECTO_IPV6` | unset | `true` or `1` to connect over IPv6. |
 | `DNS_CLUSTER_QUERY` | unset | Unused (single node). |
 | `POSTGRES_PORT` | `5432` | Dev/test only: host port of the Compose Postgres. |
-| `FORCE_SSL` | unset | **Build-time.** `true` enables `force_ssl` (excluding `/health` and `/up`). |
+| `FORCE_SSL` | unset | **Build-time.** `true` or `1` enables `force_ssl` (excluding `/health`, `/up`, `localhost`, and `127.0.0.1`). Set under `builder.args` in `config/deploy.yml` (or pass `--build-arg FORCE_SSL=true` to `docker build`). |
 
 ## Object storage (S3-compatible)
 
@@ -31,9 +31,9 @@ same commit.
 |---|---|---|
 | `S3_ENDPOINT` | `http://localhost:9000` | Prod: the RustFS accessory over Docker DNS. |
 | `S3_REGION` | `eu-central-1` | |
-| `S3_BUCKET` | `zaimu-tomo-dev` | Must be created with versioning and Object Lock. |
+| `S3_BUCKET` | `zaimu-tomo-dev` | Prod value set in `config/deploy.yml`. Must be created with versioning and Object Lock. |
 | `S3_PATH_STYLE` | `true` | `false` for virtual-hosted providers. |
-| `S3_ACCESS_KEY_ID` | `rustfsadmin` | |
+| `S3_ACCESS_KEY_ID` | `rustfsadmin` | Prod value set in `config/deploy.yml`. |
 | `S3_SECRET_ACCESS_KEY` | `rustfsadmin` | **Secret.** Currently equal to the RustFS root secret (`RUSTFS_SECRET_KEY`). |
 
 Tests always use `ZaimuTomo.Storage.Memory`, so these variables are not read in `:test`.
@@ -93,7 +93,7 @@ Enabled only when both keys are set. Setting only one of them fails boot.
 | Variable | Default | Notes |
 |---|---|---|
 | `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` | unset | **Secret.** |
-| `LANGFUSE_BASE_URL` | falls back to `LANGFUSE_HOST`, then `https://cloud.langfuse.com` | |
+| `LANGFUSE_BASE_URL` | `https://cloud.langfuse.com` | |
 | `OTEL_SERVICE_NAME` | — | `zaimu-tomo` in prod. |
 
 When disabled, there is no trace export, and the prompts come from the built-in
@@ -111,4 +111,7 @@ Read by `config/deploy.yml`, not by the app: `KAMAL_SSH_HOST`,
 |---|---|
 | `RUSTFS_ACCESS_KEY`, `RUSTFS_SECRET_KEY`, `RUSTFS_PORT`, `RUSTFS_CONSOLE_PORT` | `docker-compose.yml` overrides for local RustFS. |
 | `RUN_INTEGRATION=true` | Include `@moduletag :integration` tests (RustFS through Testcontainers). |
-| `SOURCE_DIR` | Source directory for `bin/migrate_to_s3` (legacy migration). |
+| `CI` | In `:test`, raises `stream_data` `max_runs` (200 in CI vs 50 locally). |
+| `MIX_TEST_PARTITION` | Appends a suffix to the `:test` database name for isolated parallel test runs. |
+| `CONFIRM=true` | Required by `bin/recover_stuck_documents` to enqueue stuck documents (dry run otherwise). |
+| `SOURCE_DIR` | Read by `ZaimuTomo.Release.migrate_to_s3_from_env!/0`; the `bin/migrate_to_s3 <dir>` wrapper takes the directory as a positional CLI argument and exports `SOURCE_DIR` internally. |
