@@ -13,10 +13,12 @@ config :zaimu_tomo, ZaimuTomoWeb.Endpoint,
 # Note `:force_ssl` is required to be set at compile-time.
 if System.get_env("FORCE_SSL") in ~w(true 1) do
   config :zaimu_tomo, ZaimuTomoWeb.Endpoint,
-    force_ssl: [rewrite_on: [:x_forwarded_proto]],
-    exclude: [
-      paths: ["/health", "/up"],
-      hosts: ["localhost", "127.0.0.1"]
+    force_ssl: [
+      rewrite_on: [:x_forwarded_proto],
+      exclude: [
+        paths: ["/health", "/up"],
+        hosts: ["localhost", "127.0.0.1"]
+      ]
     ]
 end
 

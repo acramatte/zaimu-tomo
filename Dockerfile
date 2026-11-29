@@ -18,6 +18,7 @@ WORKDIR /app
 RUN mix local.hex --force && mix local.rebar --force
 
 ENV MIX_ENV=prod
+ARG FORCE_SSL
 
 COPY mix.exs mix.lock ./
 COPY config config

@@ -19,13 +19,13 @@ Day-2 tasks for the production deployment described in
 | Complete legacy bookings (dry run) | `kamal app exec "bin/zaimu_tomo eval 'ZaimuTomo.Release.backfill_legacy_bookings!()'"` |
 | Complete legacy bookings (apply) | `kamal app exec "bin/zaimu_tomo eval 'ZaimuTomo.Release.backfill_legacy_bookings!(confirm: true)'"` |
 
-Locally, the equivalents are `mix ecto.migrate`, `mix zaimu_tomo.recover_stuck_documents [--confirm]`, `mix zaimu_tomo.verify_storage`, and `mix zaimu_tomo.backfill_document_fingerprints [--confirm-reuse ID]...`.
+Locally, the equivalents are `mix ecto.migrate`, `mix zaimu_tomo.recover_stuck_documents [--confirm]`, `mix zaimu_tomo.verify_storage`, `mix zaimu_tomo.backfill_document_fingerprints [--confirm-reuse ID]...`, and `mix zaimu_tomo.migrate_to_s3 --source-dir PATH`.
 
 ## Document processing
 
 ### Watching jobs
 
-OCR runs on the Oban `documents` queue and TypeSafe shadow runs on the `typesafe` queue.
+OCR (`DocumentProcessing.OCRJob`) and verification (`DocumentProcessing.VerificationJob`) run on the Oban `documents` queue, statement extraction (`Statements.ExtractJob`) runs on the `statements` queue, and TypeSafe shadow runs on the `typesafe` queue.
 There is no Oban Web UI. Inspect jobs from `kamal console`:
 
 ```elixir
@@ -35,7 +35,8 @@ ZaimuTomo.Repo.all(from j in Oban.Job, where: j.state in ~w(available scheduled 
 ```
 
 Failed attempts are logged by `ZaimuTomo.ObanFailureLogger` as body-free
-summaries. Terminal failures log `[OCR] Processing failed for document …`.
+summaries (`[Oban]`). Terminal failures log `[OCR] Processing failed for document …`
+(and `[Statements]` for statement extraction failures).
 `oban_jobs.errors` holds the same bounded summaries, never OCR text.
 An OCR job's `meta.trigger` is `manual_retry` when a user started it with
 Retry processing and `upload` otherwise. Its `meta.last_error` is the failure
@@ -90,9 +91,7 @@ digest. The trigger refuses any change once a digest is set.
 
 ### Throttling
 
-If the LLM provider rate-limits, set a lower `OBAN_DOCUMENTS_CONCURRENCY` (default 2)
-or `TYPESAFE_MAX_CONCURRENCY` under `env.clear` in `config/deploy.yml` and redeploy. Locally, set
-`OBAN_DOCUMENTS_CONCURRENCY=1` with a single-NPU FastFlowLM backend.
+If the LLM provider rate-limits, set a lower `OBAN_DOCUMENTS_CONCURRENCY` (default 2), `OBAN_STATEMENTS_CONCURRENCY` (default 1), or `TYPESAFE_MAX_CONCURRENCY` (default 2) under `env.clear` in `config/deploy.yml` and redeploy. Locally, set `OBAN_DOCUMENTS_CONCURRENCY=1` and `OBAN_STATEMENTS_CONCURRENCY=1` with a single-NPU FastFlowLM backend.
 
 ## Backups and restore
 
@@ -114,10 +113,11 @@ It must report zero missing and zero failed.
 
 Restore the full dump, schema and data together: it loads rows before it
 creates triggers. A data-only load into a schema that already has the
-`review_decisions`, `journal_entries`, and `extracted_content` triggers is
+`review_decisions`, `journal_entries`, `extracted_content`, and `statements` triggers is
 refused for every decided review ("review decision cannot start as approved"),
-every posted entry ("journal entry cannot start as posted"), and every verified
-extraction ("verification cannot start as verified"). If a data-only load is unavoidable, dump
+every posted entry ("journal entry cannot start as posted"), every verified
+extraction ("verification cannot start as verified"), and every extracted or
+failed statement ("statement cannot start with extracted_at or failure_code set"). If a data-only load is unavoidable, dump
 with `pg_dump --data-only --disable-triggers` and load as a superuser.
 
 Backup credentials and destinations are not kept in the repository.

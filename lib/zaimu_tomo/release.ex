@@ -18,9 +18,18 @@ defmodule ZaimuTomo.Release do
     end
   end
 
-  def rollback(repo, version) do
+  def rollback(repo, version, migrator \\ &Ecto.Migrator.run/3) do
+    run_down(repo, [to: version], migrator)
+  end
+
+  def rollback_steps(repo, steps, migrator \\ &Ecto.Migrator.run/3)
+      when is_integer(steps) and steps >= 1 do
+    run_down(repo, [step: steps], migrator)
+  end
+
+  defp run_down(repo, opts, migrator) do
     load_app()
-    {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))
+    {:ok, _, _} = Ecto.Migrator.with_repo(repo, &migrator.(&1, :down, opts))
   end
 
   def migrate_to_s3!(source_dir) when is_binary(source_dir) do

@@ -2,9 +2,11 @@
 
 ZaimuTomo's document pipeline has three AI steps:
 
-1. **OCR**: Mistral Document OCR converts the uploaded document to markdown. This step always uses Mistral and needs `MISTRAL_API_KEY`.
-2. **Extractor**: an LLM extracts structured invoice fields from the OCR markdown.
-3. **Verifier**: an LLM checks that the extracted fields are grounded in the OCR markdown. When `TYPESAFE_API_KEY` is set, Jev also runs independent per-field checks asynchronously in shadow mode without changing the verifier's authoritative result or delaying extraction persistence. Look for `[TypeSafe] Shadow verification started|succeeded|failed|skipped` in the server log, for **Quality checks** and **View independent check** on the review page, and for a `typesafe-shadow-verification` span beside `verify-extraction` in Langfuse.
+1. **OCR**: Mistral Document OCR converts the uploaded document or statement to markdown. This step always uses Mistral and needs `MISTRAL_API_KEY`.
+2. **Extractor**: an LLM extracts structured invoice fields from the OCR markdown, and also extracts lines and header facts page by page for bank/card statements (`extract-statement-page`).
+3. **Verifier**: an LLM checks that the extracted invoice fields are grounded in the OCR markdown. When `TYPESAFE_API_KEY` is set, Jev also runs independent per-field checks asynchronously in shadow mode without changing the verifier's authoritative result or delaying extraction persistence. Look for `[TypeSafe] Shadow verification started|succeeded|failed|skipped` in the server log, for **Quality checks** and **View independent check** on the invoice page (`/documents/:id`), and for a `typesafe-shadow-verification` span beside `verify-extraction` in Langfuse.
+
+See [configuration.md](configuration.md#ai-pipeline) for token caps (`AI_*_MAX_TOKENS`) and timeouts (`AI_*_RECEIVE_TIMEOUT`).
 
 The extractor and verifier each explicitly select a backend and model. Backend configuration owns only transport and credentials; the workflow owns the model choice:
 
