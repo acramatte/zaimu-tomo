@@ -443,6 +443,7 @@ flowchart LR
 | Local dev | `docker compose` for Postgres and RustFS, then `mix phx.server`. Local LLMs (FastFlowLM or Ollama) or cloud backends. |
 | Test / CI | GitHub Actions (`.github/workflows/ci.yml`): Postgres service, `mix compile --warnings-as-errors`, `mix test`. The in-memory storage adapter and Oban `testing: :manual` are used. RustFS integration tests are opt-in (`RUN_INTEGRATION=true`, Testcontainers). |
 | Amp orb | `.agents/setup` and `.agents/resume` prepare a disposable dev sandbox (orb only, never production). |
+| Antigravity cloud VM | `.agents/environment.json` runs `.agents/install-egm` to install Google's Elephant-Goldfish Model plugin (`google/elephant-goldfish-model`) into `~/.gemini/config/plugins/egm/` and `~/.agents/skills/`. |
 | Production | Kamal 2 on a single VPS, as above. Details: [deployment.md](deployment.md). |
 
 ---
