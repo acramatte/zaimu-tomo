@@ -5,12 +5,10 @@ defmodule ZaimuTomo.Release do
 
   @app :zaimu_tomo
 
-  alias ZaimuTomo.Accounting.LegacyBookingBackfill
   alias ZaimuTomo.Datasets.Builder, as: DatasetBuilder
   alias ZaimuTomo.Datasets.Exporters, as: DatasetExporters
   alias ZaimuTomo.Datasets.LangfusePublisher
   alias ZaimuTomo.DocumentProcessing
-  alias ZaimuTomo.Documents.FingerprintBackfill
   alias ZaimuTomo.Storage.{Migration, Verification}
 
   def migrate do
@@ -43,16 +41,6 @@ defmodule ZaimuTomo.Release do
   def migrate_to_s3_from_env! do
     System.fetch_env!("SOURCE_DIR")
     |> migrate_to_s3!()
-  end
-
-  def backfill_document_fingerprints!(opts \\ []) do
-    start_app()
-    report_or_raise(FingerprintBackfill.run(opts), FingerprintBackfill)
-  end
-
-  def backfill_legacy_bookings!(opts \\ []) do
-    start_app()
-    report_or_raise(LegacyBookingBackfill.run(opts), LegacyBookingBackfill)
   end
 
   def verify_storage! do

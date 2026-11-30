@@ -49,7 +49,7 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
     field :status, :string
     field :notes, :string
     # Posting-time snapshot of the source document's fingerprint. A database
-    # trigger refuses any change once it is set (see FingerprintBackfill).
+    # trigger refuses any change once it is set.
     field :source_document_sha256, :string, redact: true
     field :source_file_reuse_confirmed, :boolean, default: false
 
@@ -90,19 +90,6 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
       name: @duplicate_invoice_index,
       message: "has already been recorded for this issuer"
     )
-  end
-
-  @doc """
-  Changeset for the historical fingerprint backfill: the only permitted update
-  of `source_document_sha256` (and, for a human-resolved collision,
-  `source_file_reuse_confirmed`) on an existing entry.
-  """
-  @spec changeset_for_fingerprint_backfill(t(), map()) :: Ecto.Changeset.t(t())
-  def changeset_for_fingerprint_backfill(%__MODULE__{} = entry, attrs) do
-    entry
-    |> cast(attrs, [:source_document_sha256, :source_file_reuse_confirmed])
-    |> validate_required([:source_document_sha256])
-    |> fingerprint_constraints()
   end
 
   defp fingerprint_constraints(changeset) do

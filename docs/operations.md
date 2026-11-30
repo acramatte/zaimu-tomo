@@ -89,22 +89,13 @@ Backup credentials and destinations are not kept in the repository.
 
 ## One-off migrations
 
-These commands bring data written by earlier releases up to the current schema.
-All of them have been run on the production deployment. A deployment that starts
-from the current release has no such data, because uploads are fingerprinted
-when they are stored and every entry is booked when it is posted. The commands
-stay in the release, act only on rows that still miss data, and are safe to
-rerun, for example after restoring an old backup.
-
-| Migration | Command | Local equivalent |
-|---|---|---|
-| Copy legacy uploads to S3 | `kamal migrate_to_s3` | `mix zaimu_tomo.migrate_to_s3 --source-dir PATH` |
-| Document fingerprints | `kamal backfill_document_fingerprints` | `mix zaimu_tomo.backfill_document_fingerprints` |
-| Legacy bookings (dry run; pass `confirm: true` to apply) | `kamal app exec "bin/zaimu_tomo eval 'ZaimuTomo.Release.backfill_legacy_bookings!()'"` | none |
-
-The fingerprint backfill exits non-zero and names each row while any document
-or entry still lacks a fingerprint. The legacy booking backfill lists the
-entries it cannot complete; book those on the invoice page it names.
+The document fingerprint backfill and the legacy booking backfill brought data
+written by earlier releases up to the current schema. Both ran on the production
+deployment and were then removed from the code. A deployment that starts from
+the current release has no such data, because uploads are fingerprinted when
+they are stored and every entry is booked when it is posted. To run either one
+again, for example after restoring a backup taken before they ran, use release
+`v0.3.0` or earlier.
 
 ### Legacy upload volume
 

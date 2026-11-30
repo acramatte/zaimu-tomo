@@ -4,9 +4,8 @@ defmodule ZaimuTomo.Datasets.Builder do
   object storage, optional Langfuse enrichment, and an optional human audit
   overlay.
 
-  This is intentionally unscoped (like `ZaimuTomo.Storage.Verification` and
-  `ZaimuTomo.Documents.FingerprintBackfill`), with an optional `:user_id` filter
-  for single-user exports.
+  This is intentionally unscoped (like `ZaimuTomo.Storage.Verification`), with an
+  optional `:user_id` filter for single-user exports.
 
   Outputs under `<output_dir>/<version>/` (and optionally `datasets/<version>/`
   in object storage):

@@ -860,25 +860,19 @@ defmodule ZaimuTomo.Accounting do
     )
   end
 
-  @doc """
-  Builds the `journal_entry_posted` audit event for a booked `entry`.
-
-  Every way of booking an entry writes this event in the booking's transaction.
-  `details` adds path-specific metadata, such as how a backfill chose the values.
-  """
-  @spec posted_event_changeset(JournalEntry.t(), String.t() | nil, map()) :: Ecto.Changeset.t()
-  def posted_event_changeset(%JournalEntry{} = entry, tax_status, details \\ %{}) do
+  # Builds the `journal_entry_posted` audit event for a booked `entry`. Every way
+  # of booking an entry writes this event in the booking's transaction.
+  defp posted_event_changeset(%JournalEntry{} = entry, tax_status) do
     EventLog.changeset_for_create(%{
       event_type: "journal_entry_posted",
       invoice_id: to_string(entry.id),
       user_id: entry.user_id,
       status: "completed",
-      metadata:
-        Map.merge(details, %{
-          category: entry.category,
-          need_or_want: entry.need_or_want,
-          tax_deduction_status: tax_status
-        })
+      metadata: %{
+        category: entry.category,
+        need_or_want: entry.need_or_want,
+        tax_deduction_status: tax_status
+      }
     })
   end
 end
