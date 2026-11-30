@@ -53,7 +53,7 @@ runs it as `nobody`. Release scripts from `rel/overlays/bin/` are included:
 | `bin/migrate` | Run Ecto migrations. |
 | `bin/recover_stuck_documents` | Re-enqueue stuck documents (dry run unless `CONFIRM=true`). |
 | `bin/verify_storage` | HEAD every `documents.object_key` and `statements.object_key` in the bucket. |
-| `bin/backfill_document_fingerprints` | Fill missing document and journal-entry SHA-256 fingerprints (idempotent, online). Optional arguments: journal entry IDs a human confirmed as file reuses. |
+| `bin/backfill_document_fingerprints` | One-off fill of SHA-256 fingerprints for documents and journal entries written before fingerprinting (idempotent, online; see [operations.md](operations.md#one-off-migrations)). |
 | `bin/migrate_to_s3` | One-off legacy copy from the old upload volume. |
 
 Keep the Elixir/OTP versions in sync across `Dockerfile`, every job in `.github/workflows/*.yml`, and `.agents/setup`.
