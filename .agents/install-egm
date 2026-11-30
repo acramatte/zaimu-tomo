@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Install Google's Elephant-Goldfish Model (EGM) plugin on Antigravity cloud VMs.
+# Idempotent and non-interactive: safe to rerun on fresh or warm VMs.
+# See https://github.com/google/elephant-goldfish-model/blob/main/docs/harnesses.md
+set -Eeuo pipefail
+
+egm_repo="${EGM_REPO:-https://github.com/google/elephant-goldfish-model.git}"
+egm_ref="${EGM_REF:-main}"
+plugin_dir="$HOME/.gemini/config/plugins/egm"
+skills_dir="$HOME/.agents/skills"
+
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+GIT_TERMINAL_PROMPT=0 git clone --depth 1 --branch "$egm_ref" --quiet "$egm_repo" "$tmp/egm"
+
+# Verify expected bundle structure before replacing an existing installation.
+test -f "$tmp/egm/plugin.json"
+test -d "$tmp/egm/skills"
+test -d "$tmp/egm/agents"
+test -d "$tmp/egm/resources"
+
+# Install the full runtime bundle (skills, personas, document standards, docs)
+# at the canonical Antigravity plugin path so pathless skill lookups resolve
+# ~/.gemini/config/plugins/egm/<path>.
+mkdir -p "$(dirname "$plugin_dir")"
+rm -rf "$plugin_dir"
+mkdir -p "$plugin_dir"
+cp -R \
+  "$tmp/egm/plugin.json" \
+  "$tmp/egm/README.md" \
+  "$tmp/egm/LICENSE" \
+  "$tmp/egm/skills" \
+  "$tmp/egm/agents" \
+  "$tmp/egm/resources" \
+  "$tmp/egm/docs" \
+  "$tmp/egm/assets" \
+  "$plugin_dir/"
+
+# Copy each EGM skill into ~/.agents/skills so Antigravity cloud VMs discover
+# them before Turn 1 without relying on directory symlink traversal.
+mkdir -p "$skills_dir"
+for skill_path in "$plugin_dir/skills"/*/; do
+  skill_name="$(basename "$skill_path")"
+  rm -rf "$skills_dir/$skill_name"
+  cp -R "${skill_path%/}" "$skills_dir/$skill_name"
+done
