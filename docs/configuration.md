@@ -99,6 +99,12 @@ Enabled only when both keys are set. Setting only one of them fails boot.
 When disabled, there is no trace export, and the prompts come from the built-in
 templates in `ZaimuTomo.Langfuse`.
 
+## Operator dashboards
+
+| Variable | Default | Notes |
+|---|---|---|
+| `ADMIN_EMAILS` | unset (`demo@zaimutomo.test` in `:dev`) | **Secret.** Comma-separated account emails permitted to open `/admin/dashboard`. Fails closed (403 for signed-in non-admins) when unset in prod and test. |
+
 ## Deployment-only (Kamal)
 
 Read by `config/deploy.yml`, not by the app: `KAMAL_SSH_HOST`,

@@ -161,21 +161,32 @@ defmodule ZaimuTomo.Statements do
   def reconcile(%Scope{}, []), do: %{}
 
   def reconcile(%Scope{} = scope, ids) do
-    ids = Enum.uniq(ids)
+    :telemetry.span([:zaimu_tomo, :reconcile], %{}, fn ->
+      ids = Enum.uniq(ids)
 
-    statements =
-      from(s in Statement,
-        where: s.user_id == ^scope.user.id and s.id in ^ids,
-        preload: [:financial_account, :lines]
-      )
-      |> Repo.all()
+      statements =
+        from(s in Statement,
+          where: s.user_id == ^scope.user.id and s.id in ^ids,
+          preload: [:financial_account, :lines]
+        )
+        |> Repo.all()
 
-    live_ids = statements |> Enum.map(& &1.id) |> live_statement_ids() |> MapSet.new()
-    matches = matches(scope, Enum.flat_map(statements, & &1.lines))
+      live_ids = statements |> Enum.map(& &1.id) |> live_statement_ids() |> MapSet.new()
+      {matches, workload} = matches_with_metrics(scope, Enum.flat_map(statements, & &1.lines))
 
-    Map.new(statements, fn statement ->
-      status = status(statement, MapSet.member?(live_ids, statement.id))
-      {statement.id, Reconciliation.new(statement, status, balance(statement), matches)}
+      result =
+        Map.new(statements, fn statement ->
+          status = status(statement, MapSet.member?(live_ids, statement.id))
+          {statement.id, Reconciliation.new(statement, status, balance(statement), matches)}
+        end)
+
+      measurements = %{
+        statement_count: length(statements),
+        group_line_count: workload.group_line_count,
+        amount_key_count: workload.amount_key_count
+      }
+
+      {result, measurements, %{}}
     end)
   end
 
@@ -209,11 +220,11 @@ defmodule ZaimuTomo.Statements do
   # `Matcher.match/2` answers each amount group on its own, so matching the
   # groups of `lines` whole gives every line the answer a run over all of the
   # user's lines would give.
-  defp matches(scope, lines) do
+  defp matches_with_metrics(scope, lines) do
     initial_keys = amount_keys(lines)
 
     if MapSet.size(initial_keys) == 0 do
-      %{}
+      {%{}, %{group_line_count: 0, amount_key_count: 0}}
     else
       {group_lines, keys} = amount_groups(scope, initial_keys, MapSet.new(), %{})
 
@@ -222,12 +233,15 @@ defmodule ZaimuTomo.Statements do
 
       entries_by_id = Map.new(entries, &{&1.id, &1})
 
-      group_lines
-      |> Enum.map(&line_in/1)
-      |> Matcher.match(Enum.map(entries, &entry_in/1))
-      |> Map.new(fn {line_id, {entry_id, confidence}} ->
-        {line_id, {Map.fetch!(entries_by_id, entry_id), confidence}}
-      end)
+      matched =
+        group_lines
+        |> Enum.map(&line_in/1)
+        |> Matcher.match(Enum.map(entries, &entry_in/1))
+        |> Map.new(fn {line_id, {entry_id, confidence}} ->
+          {line_id, {Map.fetch!(entries_by_id, entry_id), confidence}}
+        end)
+
+      {matched, %{group_line_count: length(group_lines), amount_key_count: MapSet.size(keys)}}
     end
   end
 

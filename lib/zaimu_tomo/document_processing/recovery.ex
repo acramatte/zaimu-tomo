@@ -27,23 +27,9 @@ defmodule ZaimuTomo.DocumentProcessing.Recovery do
   """
   @spec list_stuck() :: [group()]
   def list_stuck do
-    # Correlated NOT EXISTS with a safe text comparison: a malformed live job
-    # (missing or non-numeric document_id) neither hides every document (as a
-    # NULL-poisoned NOT IN would) nor raises (as a ::bigint cast would).
-    from(d in Document,
-      as: :doc,
+    from([doc: d] in stuck_documents_query(),
       join: u in User,
       on: u.id == d.user_id,
-      left_join: ec in ExtractedContent,
-      on: ec.document_id == d.id,
-      where: is_nil(ec.id),
-      where:
-        not exists(
-          from(j in DocumentProcessing.live_jobs(),
-            where: fragment("?->>'document_id' = ?::text", j.args, parent_as(:doc).id),
-            select: 1
-          )
-        ),
       order_by: [asc: u.id, asc: d.id],
       select: %{user_id: u.id, currency: u.base_currency, document_id: d.id}
     )
@@ -57,6 +43,33 @@ defmodule ZaimuTomo.DocumentProcessing.Recovery do
         document_ids: Enum.map(rows, & &1.document_id)
       }
     end)
+  end
+
+  @doc """
+  Counts stuck documents (no extraction row and no live OCR job) across all users.
+  """
+  @spec count_stuck() :: non_neg_integer()
+  def count_stuck do
+    Repo.aggregate(stuck_documents_query(), :count)
+  end
+
+  defp stuck_documents_query do
+    # Correlated NOT EXISTS with a safe text comparison: a malformed live job
+    # (missing or non-numeric document_id) neither hides every document (as a
+    # NULL-poisoned NOT IN would) nor raises (as a ::bigint cast would).
+    from(d in Document,
+      as: :doc,
+      left_join: ec in ExtractedContent,
+      on: ec.document_id == d.id,
+      where: is_nil(ec.id),
+      where:
+        not exists(
+          from(j in DocumentProcessing.live_jobs(),
+            where: fragment("?->>'document_id' = ?::text", j.args, parent_as(:doc).id),
+            select: 1
+          )
+        )
+    )
   end
 
   @doc """

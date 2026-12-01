@@ -36,6 +36,24 @@ end
 config :zaimu_tomo, ZaimuTomoWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
+# Comma-separated allowlist of account emails permitted to access operator
+# dashboards under /admin. Fails closed when unset in prod and test; defaults
+# to the seeded demo account in local dev.
+admin_emails =
+  case System.get_env("ADMIN_EMAILS") do
+    nil ->
+      if config_env() == :dev, do: ["demo@zaimutomo.test"], else: []
+
+    raw ->
+      raw
+      |> String.split(",", trim: true)
+      |> Enum.map(&(&1 |> String.trim() |> String.downcase()))
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.uniq()
+  end
+
+config :zaimu_tomo, :admin_emails, admin_emails
+
 config :zaimu_tomo, :mistral,
   provider: :openai,
   base_url: System.get_env("MISTRAL_URL", "https://api.mistral.ai/v1"),

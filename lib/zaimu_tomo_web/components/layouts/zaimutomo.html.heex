@@ -208,6 +208,23 @@
           <span class="nav-label">Rules &amp; categories</span>
         </.nav_item>
 
+        <%= if @current_scope && ZaimuTomoWeb.UserAuth.admin_user?(@current_scope.user) do %>
+          <div class="nav-section">System</div>
+          <.nav_item href={~p"/admin/dashboard"} current_path={@current_path} label="Telemetry">
+            <svg
+              class="ico"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            >
+              <rect x="2" y="2" width="12" height="12" rx="2" />
+              <path d="M4.5 10.5 7 7.5 9 9.5 11.5 5.5" />
+            </svg>
+            <span class="nav-label">Telemetry</span>
+          </.nav_item>
+        <% end %>
+
         <%= if @current_scope do %>
           <div class="user-card">
             <div class="avatar">

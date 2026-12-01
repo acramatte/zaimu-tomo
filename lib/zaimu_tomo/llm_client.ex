@@ -4,6 +4,7 @@ defmodule ZaimuTomo.LLMClient do
   """
   require Logger
 
+  alias ZaimuTomo.DocumentProcessing.ErrorClassification
   alias ZaimuTomo.DocumentProcessing.ExtractedData
   alias ZaimuTomo.DocumentProcessing.VerificationResult
   alias ZaimuTomo.FinancialAccounts.FinancialAccount
@@ -114,7 +115,9 @@ defmodule ZaimuTomo.LLMClient do
            ocr_markdown: markdown
          }) do
       {:ok, prompt} ->
-        generate_and_parse_extraction(model, prompt, schema, opts, config)
+        span_llm(:extract_invoice, :extractor, model, fn ->
+          generate_and_parse_extraction(model, prompt, schema, opts, config)
+        end)
 
       {:error, reason} ->
         Logger.error("[LLM] Invoice extraction prompt fetch failed: #{inspect(reason)}")
@@ -227,8 +230,15 @@ defmodule ZaimuTomo.LLMClient do
     model = req_llm_model!(config)
     opts = Keyword.merge(req_llm_opts(config), extractor_request_opts())
 
-    with {:ok, prompt} <- fetch_statement_page_prompt(markdown, context),
-         {:ok, response} <- generate_statement_page(model, prompt, opts, config),
+    with {:ok, prompt} <- fetch_statement_page_prompt(markdown, context) do
+      span_llm(:extract_statement_page, :extractor, model, fn ->
+        run_statement_page_extraction(model, prompt, opts, config)
+      end)
+    end
+  end
+
+  defp run_statement_page_extraction(model, prompt, opts, config) do
+    with {:ok, response} <- generate_statement_page(model, prompt, opts, config),
          {:ok, object} <- statement_page_object(response, config) do
       parse_statement_page(object, config)
     end
@@ -351,17 +361,23 @@ defmodule ZaimuTomo.LLMClient do
         field_issues: [type: :string, required: false]
       ]
 
-      case Langfuse.fetch_prompt("verify-extraction", %{
-             extracted_json: Jason.encode!(json_payload),
-             ocr_markdown: markdown
-           }) do
-        {:ok, prompt} ->
-          generate_and_verify(model, prompt, schema, opts, config)
+      run_verification(markdown, json_payload, model, schema, opts, config)
+    end
+  end
 
-        {:error, reason} ->
-          Logger.error("[LLM] Extraction verification prompt fetch failed: #{inspect(reason)}")
-          {:error, reason}
-      end
+  defp run_verification(markdown, json_payload, model, schema, opts, config) do
+    case Langfuse.fetch_prompt("verify-extraction", %{
+           extracted_json: Jason.encode!(json_payload),
+           ocr_markdown: markdown
+         }) do
+      {:ok, prompt} ->
+        span_llm(:verify_extraction, :verifier, model, fn ->
+          generate_and_verify(model, prompt, schema, opts, config)
+        end)
+
+      {:error, reason} ->
+        Logger.error("[LLM] Extraction verification prompt fetch failed: #{inspect(reason)}")
+        {:error, reason}
     end
   end
 
@@ -743,4 +759,23 @@ defmodule ZaimuTomo.LLMClient do
 
   defp normalize_json_data(data) when is_map(data), do: {:ok, data}
   defp normalize_json_data(_data), do: {:error, :invalid_extraction_payload}
+
+  defp span_llm(operation, role, model, fun) do
+    metadata = %{
+      operation: operation,
+      backend: backend_for(role),
+      model: model.id
+    }
+
+    :telemetry.span([:zaimu_tomo, :llm], metadata, fn ->
+      result = fun.()
+      {outcome, error_class} = llm_outcome(result)
+      {result, Map.merge(metadata, %{outcome: outcome, error_class: error_class})}
+    end)
+  end
+
+  defp llm_outcome({:ok, _}), do: {:ok, :none}
+  defp llm_outcome({:ok, _, _}), do: {:ok, :none}
+  defp llm_outcome({:error, reason}), do: {:error, ErrorClassification.classify(reason)}
+  defp llm_outcome(_), do: {:error, :permanent}
 end

@@ -21,6 +21,24 @@ Day-2 tasks for the production deployment described in
 
 Locally, the equivalents are `mix ecto.migrate`, `mix zaimu_tomo.recover_stuck_documents [--confirm]`, `mix zaimu_tomo.verify_storage`, `mix zaimu_tomo.dataset.build`, `mix zaimu_tomo.dataset.export`, and `mix zaimu_tomo.dataset.publish_langfuse`.
 
+## Telemetry dashboard
+
+Phoenix LiveDashboard is available in production at `/admin/dashboard` for
+signed-in accounts listed in `ADMIN_EMAILS` (configured in `.kamal/secrets`;
+fails closed when unset). Admin accounts also see a **System → Telemetry** link
+in the sidebar.
+
+- **Metrics:** grouped into **Phoenix**, **Database**, **Oban**, **Pipeline**
+  (OCR, LLM, object storage, statement reconciliation workload, and stuck
+  documents), and **VM**. An in-memory ring buffer (`MetricsHistory`) keeps the
+  last 150 datapoints per metric series (`{metric, label}`) so charts are
+  pre-populated on load; history resets when the container restarts.
+- **Ecto Stats:** powered by `ecto_psql_extras` for inspecting PostgreSQL cache
+  hit ratios, locks, indexes, table sizes, and bloat (slow-query views such as
+  `outliers` and `calls` require `pg_stat_statements`, which is not currently
+  preloaded on the Postgres accessory).
+- **Request Logger:** streams live per-request logs without restarting the app.
+
 ## Document processing
 
 ### Watching jobs
