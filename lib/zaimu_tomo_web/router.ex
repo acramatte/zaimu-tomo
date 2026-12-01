@@ -1,6 +1,7 @@
 defmodule ZaimuTomoWeb.Router do
   use ZaimuTomoWeb, :router
 
+  import Oban.Web.Router
   import Phoenix.LiveDashboard.Router
   import ZaimuTomoWeb.UserAuth
 
@@ -19,10 +20,10 @@ defmodule ZaimuTomoWeb.Router do
     get "/up", HealthController, :show
   end
 
-  # Operator telemetry dashboard, available in every environment behind the
-  # existing user session plus the ADMIN_EMAILS allowlist (fail-closed when
-  # unset). Kept outside `live_session :require_authenticated_user` because
-  # `live_dashboard` defines its own LiveView session and root layout.
+  # Operator telemetry and job dashboards, available in every environment
+  # behind the existing user session plus the ADMIN_EMAILS allowlist
+  # (fail-closed when unset). Kept outside `live_session :require_authenticated_user`
+  # because both dashboards define their own LiveView session and root layout.
   scope "/admin" do
     pipe_through [:browser, :require_authenticated_user, :require_admin_user]
 
@@ -32,6 +33,11 @@ defmodule ZaimuTomoWeb.Router do
       ecto_repos: [ZaimuTomo.Repo],
       home_app: {"ZaimuTomo", :zaimu_tomo},
       on_mount: [{ZaimuTomoWeb.UserAuth, :require_admin}]
+
+    oban_dashboard("/oban",
+      resolver: ZaimuTomoWeb.ObanWebResolver,
+      on_mount: [{ZaimuTomoWeb.UserAuth, :require_admin}]
+    )
   end
 
   # Enable Swoosh mailbox preview in development

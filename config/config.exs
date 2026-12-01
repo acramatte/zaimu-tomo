@@ -65,6 +65,10 @@ config :zaimu_tomo, Oban,
     {Oban.Lifeline, rescue_after: :timer.minutes(30)}
   ]
 
+# Manage Oban.Met's public.oban_count_estimate function through Ecto migrations
+# instead of runtime DDL on first checkpoint.
+config :oban_met, reporter: [auto_migrate: false]
+
 config :zaimu_tomo, :ollama,
   # Native ReqLLM Ollama provider: no Authorization header is sent, so no
   # API key is needed.

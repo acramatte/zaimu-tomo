@@ -98,6 +98,7 @@ defmodule ZaimuTomo.MixProject do
       # Durable job queue for document processing (OSS edition). Enqueue is
       # atomic with the triggering row so an upload can never lose its job.
       {:oban, "~> 2.24"},
+      {:oban_web, "~> 2.13"},
       # Testcontainers 2.4 pins 0.6.2; keep the test-only override on 0.7.0
       # until Testcontainers loosens its UniQ constraint.
       {:uniq, "== 0.7.0", only: :test, override: true},

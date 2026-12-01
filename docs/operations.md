@@ -44,7 +44,8 @@ in the sidebar.
 ### Watching jobs
 
 OCR (`DocumentProcessing.OCRJob`) and verification (`DocumentProcessing.VerificationJob`) run on the Oban `documents` queue, statement extraction (`Statements.ExtractJob`) runs on the `statements` queue, and TypeSafe shadow runs on the `typesafe` queue.
-There is no Oban Web UI. Inspect jobs from `kamal console`:
+
+Inspect, retry, cancel, or pause queues in the browser via **Oban Web** at `/admin/oban` (linked as **System → Jobs** in the sidebar for accounts in `ADMIN_EMAILS`). For CLI access, you can also query jobs directly from `kamal console`:
 
 ```elixir
 import Ecto.Query
