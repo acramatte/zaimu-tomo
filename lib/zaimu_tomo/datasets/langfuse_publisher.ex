@@ -9,6 +9,7 @@ defmodule ZaimuTomo.Datasets.LangfusePublisher do
   Langfuse.
   """
 
+  alias ZaimuTomo.Datasets.JSONL
   alias ZaimuTomo.Storage
 
   @valid_tasks ~w(extraction verification)
@@ -230,40 +231,15 @@ defmodule ZaimuTomo.Datasets.LangfusePublisher do
 
   defp load_jsonl({:file, path}) do
     case File.read(path) do
-      {:ok, content} -> decode_jsonl(content)
+      {:ok, content} -> JSONL.decode(content)
       {:error, reason} -> {:error, {:input_read_failed, path, reason}}
     end
   end
 
   defp load_jsonl({:s3, key}) do
     case Storage.read_object(key) do
-      {:ok, content} -> decode_jsonl(content)
+      {:ok, content} -> JSONL.decode(content)
       {:error, reason} -> {:error, {:s3_read_failed, key, reason}}
-    end
-  end
-
-  defp decode_jsonl(content) do
-    content
-    |> String.split("\n")
-    |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, &decode_line/2)
-    |> case do
-      {:ok, rev} -> {:ok, Enum.reverse(rev)}
-      {:error, _reason} = error -> error
-    end
-  end
-
-  defp decode_line({line, line_no}, {:ok, acc}) do
-    case String.trim(line) do
-      "" -> {:cont, {:ok, acc}}
-      trimmed -> decode_object(trimmed, line_no, acc)
-    end
-  end
-
-  defp decode_object(line, line_no, acc) do
-    case Jason.decode(line) do
-      {:ok, map} when is_map(map) -> {:cont, {:ok, [map | acc]}}
-      _other -> {:halt, {:error, {:invalid_jsonl, line_no}}}
     end
   end
 

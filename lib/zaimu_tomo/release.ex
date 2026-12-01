@@ -6,6 +6,7 @@ defmodule ZaimuTomo.Release do
   @app :zaimu_tomo
 
   alias ZaimuTomo.Datasets.Builder, as: DatasetBuilder
+  alias ZaimuTomo.Datasets.ClairicEval
   alias ZaimuTomo.Datasets.Exporters, as: DatasetExporters
   alias ZaimuTomo.Datasets.JevThresholdSweep
   alias ZaimuTomo.Datasets.LangfusePublisher
@@ -98,6 +99,19 @@ defmodule ZaimuTomo.Release do
 
       {:error, reason} ->
         raise "jev threshold sweep failed: #{inspect(reason)}"
+    end
+  end
+
+  def eval_dataset_with_clairic!(opts \\ []) do
+    start_app()
+
+    case ClairicEval.run(opts) do
+      {:ok, summary} ->
+        IO.puts(ClairicEval.format_summary(summary))
+        summary
+
+      {:error, reason} ->
+        raise "clairic dataset eval failed: #{inspect(reason)}"
     end
   end
 
