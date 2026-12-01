@@ -72,6 +72,18 @@ if config_env() != :test do
     total_timeout: parse_integer_env.("TYPESAFE_TOTAL_TIMEOUT", 10_000, 1),
     max_retries: parse_integer_env.("TYPESAFE_MAX_RETRIES", 0, 0)
 
+  # Clairic is offline-eval only: forward raw env values and let
+  # `ZaimuTomo.ClairicClient` apply defaults and validate on demand rather than
+  # duplicating defaults or blocking production web-app boot.
+  config :zaimu_tomo, :clairic,
+    endpoint_style: System.get_env("CLAIRIC_ENDPOINT_STYLE"),
+    base_url: System.get_env("CLAIRIC_URL"),
+    account_id: System.get_env("CLAIRIC_ACCOUNT_ID"),
+    api_token: System.get_env("CLAIRIC_API_TOKEN"),
+    model: System.get_env("CLAIRIC_MODEL"),
+    receive_timeout: System.get_env("CLAIRIC_RECEIVE_TIMEOUT"),
+    max_retries: System.get_env("CLAIRIC_MAX_RETRIES")
+
   # The documents queue is bounded so OCR + LLM runs don't fan out. Local dev
   # with a single-NPU FLM backend should set OBAN_DOCUMENTS_CONCURRENCY=1.
   # The typesafe queue bounds concurrent TypeSafe shadow verification runs.

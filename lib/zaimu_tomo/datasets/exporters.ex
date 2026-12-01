@@ -17,6 +17,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
     * `export_manifest.json` — counts and SHA-256 digests of every exported file.
   """
 
+  alias ZaimuTomo.Datasets.JSONL
   alias ZaimuTomo.Datasets.Mutations
   alias ZaimuTomo.Fingerprint
   alias ZaimuTomo.Langfuse
@@ -466,9 +467,17 @@ defmodule ZaimuTomo.Datasets.Exporters do
     |> List.last()
   end
 
-  defp diff_fields(candidate, ground_truth, record) do
-    strict_free_text? = get_in(record, ["label", "human_thumbs"]) == false
+  @doc """
+  Compares a candidate invoice extraction map against `ground_truth` and returns
+  the list of differing field names.
 
+  When `strict_free_text?` is `false`, `reason_for_payment` is compared by
+  presence vs. absence so harmless paraphrases of a condensed item description
+  are not treated as errors.
+  """
+  @spec diff_invoice_fields(map(), map(), boolean()) :: [String.t()]
+  def diff_invoice_fields(candidate, ground_truth, strict_free_text?)
+      when is_map(candidate) and is_map(ground_truth) and is_boolean(strict_free_text?) do
     Enum.filter(@invoice_fields, fn field ->
       field_differs?(
         field,
@@ -477,6 +486,11 @@ defmodule ZaimuTomo.Datasets.Exporters do
         strict_free_text?
       )
     end)
+  end
+
+  defp diff_fields(candidate, ground_truth, record) do
+    strict_free_text? = get_in(record, ["label", "human_thumbs"]) == false
+    diff_invoice_fields(candidate, ground_truth, strict_free_text?)
   end
 
   defp field_differs?("reason_for_payment", cand, gt, false) do
@@ -516,7 +530,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
     key = "datasets/#{version}/canonical.jsonl"
 
     with {:ok, raw} <- Storage.read_object(key),
-         {:ok, records} <- decode_jsonl(raw) do
+         {:ok, records} <- JSONL.decode(raw, :invalid_canonical_jsonl) do
       {:ok, "s3://#{key}", raw, records}
     else
       {:error, {:invalid_canonical_jsonl, _}} = err -> err
@@ -527,7 +541,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
   defp load_source(false, _version, opts) do
     with {:ok, input_path} <- fetch_input(opts),
          {:ok, raw} <- read_local_canonical(input_path),
-         {:ok, records} <- decode_jsonl(raw) do
+         {:ok, records} <- JSONL.decode(raw, :invalid_canonical_jsonl) do
       {:ok, input_path, raw, records}
     end
   end
@@ -543,31 +557,6 @@ defmodule ZaimuTomo.Datasets.Exporters do
     case File.read(path) do
       {:ok, content} -> {:ok, content}
       {:error, reason} -> {:error, {:canonical_read_failed, path, reason}}
-    end
-  end
-
-  defp decode_jsonl(content) do
-    content
-    |> String.split("\n")
-    |> Enum.with_index(1)
-    |> Enum.reduce_while({:ok, []}, &decode_jsonl_line/2)
-    |> case do
-      {:ok, rev_rows} -> {:ok, Enum.reverse(rev_rows)}
-      {:error, _reason} = error -> error
-    end
-  end
-
-  defp decode_jsonl_line({line, line_no}, {:ok, acc}) do
-    case String.trim(line) do
-      "" -> {:cont, {:ok, acc}}
-      trimmed -> parse_jsonl_object(trimmed, line_no, acc)
-    end
-  end
-
-  defp parse_jsonl_object(line, line_no, acc) do
-    case Jason.decode(line) do
-      {:ok, map} when is_map(map) -> {:cont, {:ok, [map | acc]}}
-      _other -> {:halt, {:error, {:invalid_canonical_jsonl, line_no}}}
     end
   end
 

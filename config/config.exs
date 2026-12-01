@@ -45,6 +45,8 @@ config :zaimu_tomo, :typesafe,
   total_timeout: 10_000,
   max_retries: 0
 
+config :zaimu_tomo, :clairic, []
+
 # Durable background jobs for document processing (Oban OSS). The documents
 # queue is deliberately small: OCR + LLM runs are expensive and, in local dev
 # with a single-NPU FLM backend, must be serialized (see OBAN_DOCUMENTS_

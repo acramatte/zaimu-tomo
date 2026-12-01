@@ -86,6 +86,20 @@ Enabled only when `TYPESAFE_API_KEY` is non-empty.
 Results are shown on the review page under **Quality checks → View independent check**.
 Logs show `[TypeSafe] Shadow verification started|succeeded|failed|skipped`.
 
+## Clairic offline evaluation (optional)
+
+Used by `ZaimuTomo.ClairicClient` and `mix zaimu_tomo.dataset.eval_clairic` to benchmark Cloudflare Clairic (`@cf/cloudflare/clairic` / `@cf/cloudflare/clairic-flash`) against exported `eval/*.jsonl` datasets. Never called on the live document-processing path, intentionally omitted from `config/deploy.yml` so offline eval credentials do not live in the always-on web container, and validated on demand rather than failing web-app boot.
+
+| Variable | Default | Notes |
+|---|---|---|
+| `CLAIRIC_ENDPOINT_STYLE` | `cloudflare` | `cloudflare` (Workers AI REST envelope) or `direct` (raw `systemone` JSON endpoint, e.g. a Hugging Face Dedicated Inference Endpoint). |
+| `CLAIRIC_URL` | `https://api.cloudflare.com/client/v4` (`cloudflare`) / unset (`direct`) | API base URL for `cloudflare`, or the full prediction URL for `direct` (required in `direct` mode). |
+| `CLAIRIC_ACCOUNT_ID` | unset | Cloudflare account ID (required when `CLAIRIC_ENDPOINT_STYLE=cloudflare`). |
+| `CLAIRIC_API_TOKEN` | unset | **Secret.** Bearer token for Workers AI or the direct inference endpoint. |
+| `CLAIRIC_MODEL` | `@cf/cloudflare/clairic` (`cloudflare`) / unset (`direct`) | Model ID in the Workers AI URL path; omitted from the JSON payload in `direct` mode unless explicitly set. |
+| `CLAIRIC_RECEIVE_TIMEOUT` | `120000` ms | Receive timeout per extraction request. |
+| `CLAIRIC_MAX_RETRIES` | `0` | HTTP-level transient retries in `Req` (raise e.g. to `2` when waking a scale-to-zero endpoint). |
+
 ## Langfuse and OpenTelemetry (optional)
 
 Enabled only when both keys are set. Setting only one of them fails boot.
