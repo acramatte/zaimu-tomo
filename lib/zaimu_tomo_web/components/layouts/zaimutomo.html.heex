@@ -223,6 +223,19 @@
             </svg>
             <span class="nav-label">Telemetry</span>
           </.nav_item>
+          <.nav_item href={~p"/admin/oban"} current_path={@current_path} label="Jobs">
+            <svg
+              class="ico"
+              viewBox="0 0 16 16"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.5"
+            >
+              <rect x="2" y="3" width="12" height="3" rx="1" />
+              <rect x="2" y="10" width="12" height="3" rx="1" />
+            </svg>
+            <span class="nav-label">Jobs</span>
+          </.nav_item>
         <% end %>
 
         <%= if @current_scope do %>

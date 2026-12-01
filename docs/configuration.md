@@ -103,7 +103,7 @@ templates in `ZaimuTomo.Langfuse`.
 
 | Variable | Default | Notes |
 |---|---|---|
-| `ADMIN_EMAILS` | unset (`demo@zaimutomo.test` in `:dev`) | **Secret.** Comma-separated account emails permitted to open `/admin/dashboard`. Fails closed (403 for signed-in non-admins) when unset in prod and test. |
+| `ADMIN_EMAILS` | unset (`demo@zaimutomo.test` in `:dev`) | **Secret.** Comma-separated account emails permitted to open `/admin/dashboard` (LiveDashboard) and `/admin/oban` (Oban Web). Fails closed (403 for signed-in non-admins) when unset in prod and test. |
 
 ## Deployment-only (Kamal)
 
