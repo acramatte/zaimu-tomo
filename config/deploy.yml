@@ -92,6 +92,7 @@ env:
     - TYPESAFE_API_KEY
     - LANGFUSE_PUBLIC_KEY
     - LANGFUSE_SECRET_KEY
+    - ADMIN_EMAILS
 
 # Retain legacy local uploads through the migration release. Phase 5 removes
 # this version-dependent path only after the RustFS copy, verification, and

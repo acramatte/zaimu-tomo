@@ -233,6 +233,32 @@ defmodule ZaimuTomoWeb.UserAuth do
     end
   end
 
+  def on_mount(:require_admin, _params, session, socket) do
+    socket = mount_current_scope(socket, session)
+    user = socket.assigns.current_scope && socket.assigns.current_scope.user
+
+    cond do
+      admin_user?(user) ->
+        {:cont, socket}
+
+      user ->
+        socket =
+          socket
+          |> Phoenix.LiveView.put_flash(:error, "You are not authorized to access this page.")
+          |> Phoenix.LiveView.redirect(to: ~p"/")
+
+        {:halt, socket}
+
+      true ->
+        socket =
+          socket
+          |> Phoenix.LiveView.put_flash(:error, "You must log in to access this page.")
+          |> Phoenix.LiveView.redirect(to: ~p"/users/log-in")
+
+        {:halt, socket}
+    end
+  end
+
   defp mount_current_scope(socket, session) do
     Phoenix.Component.assign_new(socket, :current_scope, fn ->
       {user, _} =
@@ -243,6 +269,35 @@ defmodule ZaimuTomoWeb.UserAuth do
       Scope.for_user(user)
     end)
   end
+
+  @doc """
+  Returns true when `user` matches an email in the configured `:admin_emails` allowlist.
+
+  Fails closed when no admin emails are configured.
+  """
+  @spec admin_user?(Accounts.User.t() | nil) :: boolean()
+  def admin_user?(%Accounts.User{email: email}), do: admin_email?(email)
+  def admin_user?(_user), do: false
+
+  @doc """
+  Returns true when `email` matches an entry in the configured `:admin_emails` allowlist.
+
+  Fails closed when no admin emails are configured.
+  """
+  @spec admin_email?(String.t() | nil) :: boolean()
+  def admin_email?(email) when is_binary(email) do
+    normalized = normalize_email(email)
+
+    :zaimu_tomo
+    |> Application.get_env(:admin_emails, [])
+    |> Enum.any?(fn allowed ->
+      is_binary(allowed) and normalize_email(allowed) == normalized
+    end)
+  end
+
+  def admin_email?(_email), do: false
+
+  defp normalize_email(email), do: email |> String.trim() |> String.downcase()
 
   @doc "Returns the path to redirect to after log in."
   # the user was already logged in, redirect to settings
@@ -264,6 +319,31 @@ defmodule ZaimuTomoWeb.UserAuth do
       |> maybe_store_return_to()
       |> redirect(to: ~p"/users/log-in")
       |> halt()
+    end
+  end
+
+  @doc """
+  Plug for operator routes that require an authenticated admin user.
+
+  Unauthenticated visitors are redirected to sign in; signed-in non-admins
+  receive 403 Forbidden.
+  """
+  def require_admin_user(conn, _opts) do
+    user = conn.assigns[:current_scope] && conn.assigns.current_scope.user
+
+    cond do
+      admin_user?(user) ->
+        conn
+
+      user ->
+        conn
+        |> put_status(:forbidden)
+        |> put_view(html: ZaimuTomoWeb.ErrorHTML, json: ZaimuTomoWeb.ErrorJSON)
+        |> render(:"403")
+        |> halt()
+
+      true ->
+        require_authenticated_user(conn, [])
     end
   end
 

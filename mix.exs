@@ -81,6 +81,7 @@ defmodule ZaimuTomo.MixProject do
       {:hackney, "~> 4.9", only: :test, override: true},
       {:stream_data, "~> 1.2", only: :test},
       {:phoenix_live_dashboard, "~> 0.9.1"},
+      {:ecto_psql_extras, "~> 0.7"},
       {:esbuild, "~> 0.10", runtime: Mix.env() == :dev},
       {:tailwind, "~> 0.3", runtime: Mix.env() == :dev},
       {:heroicons,

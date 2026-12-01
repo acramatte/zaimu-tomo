@@ -18,26 +18,29 @@ defmodule ZaimuTomo.DocumentProcessing.DocumentOCR do
   """
   @spec process(String.t()) :: {:ok, String.t(), map()} | {:error, term()}
   def process(filepath) do
-    result =
-      with {:ok, %{"id" => file_id}} <- upload(filepath),
-           {:ok, %{"url" => document_url}} <- get_url(file_id),
-           {:ok, res_body} <- ocr_request(document_url) do
-        extract_markdown(res_body)
+    :telemetry.span([:zaimu_tomo, :ocr], %{}, fn ->
+      result =
+        with {:ok, %{"id" => file_id}} <- upload(filepath),
+             {:ok, %{"url" => document_url}} <- get_url(file_id),
+             {:ok, res_body} <- ocr_request(document_url) do
+          extract_markdown(res_body)
+        end
+
+      case result do
+        {:ok, markdown, raw_map} ->
+          Logger.info("✅ OCR Analysis Complete: #{filepath}")
+          {{:ok, markdown, raw_map}, %{outcome: :ok, error_class: :none}}
+
+        {:error, reason} ->
+          # Log only a bounded, body-free class — never the provider payload.
+          Logger.error(
+            "❌ OCR Analysis Failed for #{filepath}: #{ErrorClassification.summarize(reason)}"
+          )
+
+          {{:error, reason},
+           %{outcome: :error, error_class: ErrorClassification.classify(reason)}}
       end
-
-    case result do
-      {:ok, markdown, raw_map} ->
-        Logger.info("✅ OCR Analysis Complete: #{filepath}")
-        {:ok, markdown, raw_map}
-
-      {:error, reason} ->
-        # Log only a bounded, body-free class — never the provider payload.
-        Logger.error(
-          "❌ OCR Analysis Failed for #{filepath}: #{ErrorClassification.summarize(reason)}"
-        )
-
-        {:error, reason}
-    end
+    end)
   end
 
   def extract_markdown(%{"pages" => pages} = body) when is_list(pages) do

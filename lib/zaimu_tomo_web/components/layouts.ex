@@ -86,6 +86,7 @@ defmodule ZaimuTomoWeb.Layouts do
   end
 
   attr :navigate, :string, default: nil
+  attr :href, :string, default: nil
   attr :current_path, :string, required: true
   attr :label, :string, required: true
   slot :inner_block, required: true
@@ -102,7 +103,23 @@ defmodule ZaimuTomoWeb.Layouts do
       <span class="nav-active-marker" aria-hidden="true"></span>
       {render_slot(@inner_block)}
     </.link>
-    <a :if={!@navigate} class="nav-item" href="#" aria-label={@label} data-tooltip={@label}>
+    <a
+      :if={!@navigate && @href}
+      href={@href}
+      class="nav-item"
+      aria-label={@label}
+      data-tooltip={@label}
+    >
+      <span class="nav-active-marker" aria-hidden="true"></span>
+      {render_slot(@inner_block)}
+    </a>
+    <a
+      :if={!@navigate && !@href}
+      class="nav-item"
+      href="#"
+      aria-label={@label}
+      data-tooltip={@label}
+    >
       <span class="nav-active-marker" aria-hidden="true"></span>
       {render_slot(@inner_block)}
     </a>

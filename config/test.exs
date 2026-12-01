@@ -62,3 +62,7 @@ config :stream_data,
 
 # Show re-reads durable processing state on this interval; keep it short in tests.
 config :zaimu_tomo, :processing_refresh_interval_ms, 20
+
+# Avoid background DB queries from :telemetry_poller competing with the SQL
+# sandbox in tests; operational measurements are invoked directly in tests.
+config :zaimu_tomo, :telemetry_db_polling, false
