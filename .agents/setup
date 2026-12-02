@@ -96,6 +96,9 @@ start_services() {
 compile_deps() {
   # Dev and test have separate Mix builds. Keep both in the snapshot, but
   # expose their cost separately from dependency and asset downloads.
+  # The builds are ~90% of a cold run. Compiling deps in one OS process per
+  # core cut them from 163s/192s to 135s/151s (dev/test) on a 2-vCPU orb.
+  export MIX_OS_DEPS_COMPILE_PARTITION_COUNT="${MIX_OS_DEPS_COMPILE_PARTITION_COUNT:-$(nproc)}"
   step mix deps.get
   step mix compile
   step env MIX_ENV=test mix compile
