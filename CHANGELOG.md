@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.4.0](https://github.com/acramatte/zaimu-tomo/compare/v0.3.0...v0.4.0) (2026-12-02)
+
+
+### Features
+
+* add Oban Web dashboard for production job inspection ([6cc174b](https://github.com/acramatte/zaimu-tomo/commit/6cc174be695562c3b8a3bd3d2b8335563adb5f83))
+* add production LiveDashboard and application telemetry ([33482b8](https://github.com/acramatte/zaimu-tomo/commit/33482b83ef75abec1338e3429dcfdd370cf41e3f))
+
 ## [0.3.0](https://github.com/acramatte/zaimu-tomo/compare/v0.2.1...v0.3.0) (2026-11-30)
 
 
