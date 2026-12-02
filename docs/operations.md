@@ -30,9 +30,13 @@ in the sidebar.
 
 - **Metrics:** grouped into **Phoenix**, **Database**, **Oban**, **Pipeline**
   (OCR, LLM, object storage, statement reconciliation workload, and stuck
-  documents), and **VM**. An in-memory ring buffer (`MetricsHistory`) keeps the
+  documents), **Host** (VPS CPU load, RAM usage, and root `/` disk usage via
+  `:os_mon`), and **VM**. An in-memory ring buffer (`MetricsHistory`) keeps the
   last 150 datapoints per metric series (`{metric, label}`) so charts are
   pre-populated on load; history resets when the container restarts.
+- **OS Data:** powered by Erlang/OTP `:os_mon` for live host VPS CPU load
+  averages, RAM/swap breakdown, and mounted filesystem usage (reads `/proc` and
+  `df` inside Docker, reflecting the host VPS rather than container-only limits).
 - **Ecto Stats:** powered by `ecto_psql_extras` for inspecting PostgreSQL cache
   hit ratios, locks, indexes, table sizes, and bloat (slow-query views such as
   `outliers` and `calls` require `pg_stat_statements`, which is not currently
