@@ -65,6 +65,11 @@ defmodule ZaimuTomoWeb.TelemetryDashboardTest do
 
       assert html =~ "ZaimuTomo"
       assert html =~ "Ecto Stats"
+      assert html =~ "OS Data"
+
+      {:ok, _view, os_mon_html} = live(conn, "/admin/dashboard/os_mon")
+      assert os_mon_html =~ "Memory"
+      assert os_mon_html =~ "Disk"
 
       {:ok, _view, metrics_html} =
         conn
@@ -74,6 +79,7 @@ defmodule ZaimuTomoWeb.TelemetryDashboardTest do
       assert metrics_html =~ "Oban"
       assert metrics_html =~ "Pipeline"
       assert metrics_html =~ "Database"
+      assert metrics_html =~ "Host"
     end
 
     test "shows the System Telemetry sidebar link only to admins", %{conn: conn} do

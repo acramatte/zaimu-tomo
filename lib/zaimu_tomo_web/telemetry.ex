@@ -172,6 +172,31 @@ defmodule ZaimuTomoWeb.Telemetry do
         description: "Documents with no extraction and no live OCR job"
       ),
 
+      # Host OS Metrics (via :os_mon — reflects the host VPS on Docker/Linux)
+      last_value("zaimu_tomo.os_mon.cpu.load1",
+        reporter_options: [nav: :host],
+        description: "Host 1-minute CPU load average"
+      ),
+      last_value("zaimu_tomo.os_mon.cpu.load5",
+        reporter_options: [nav: :host],
+        description: "Host 5-minute CPU load average"
+      ),
+      last_value("zaimu_tomo.os_mon.memory.used_percent",
+        unit: :percent,
+        reporter_options: [nav: :host],
+        description: "Host RAM used percentage (excluding buffers and cache)"
+      ),
+      last_value("zaimu_tomo.os_mon.memory.used_bytes",
+        unit: {:byte, :megabyte},
+        reporter_options: [nav: :host],
+        description: "Host RAM used (excluding buffers and cache)"
+      ),
+      last_value("zaimu_tomo.os_mon.disk.used_percent",
+        unit: :percent,
+        reporter_options: [nav: :host],
+        description: "Host root filesystem (/) used percentage"
+      ),
+
       # VM Metrics
       summary("vm.memory.total", unit: {:byte, :kilobyte}),
       summary("vm.total_run_queue_lengths.total"),
@@ -202,6 +227,70 @@ defmodule ZaimuTomoWeb.Telemetry do
       :ok
   end
 
+  @doc """
+  Emits periodic host OS gauges (CPU load, RAM usage, and root filesystem usage)
+  from Erlang/OTP `:os_mon`.
+
+  Inside Docker on Linux these reflect the underlying VPS host via `/proc` and
+  `df` (`:memsup` is not cgroup-aware). Platforms where `:cpu_sup` is
+  unavailable (such as macOS) skip CPU metrics without failing memory or disk
+  reporting.
+  """
+  @spec dispatch_os_mon_metrics() :: :ok
+  def dispatch_os_mon_metrics do
+    emit_os_cpu_metrics()
+    emit_os_memory_metrics()
+    emit_os_disk_metrics()
+    :ok
+  end
+
+  defp emit_os_cpu_metrics do
+    case {:cpu_sup.avg1(), :cpu_sup.avg5()} do
+      {load1, load5} when is_integer(load1) and is_integer(load5) ->
+        :telemetry.execute(
+          [:zaimu_tomo, :os_mon, :cpu],
+          %{load1: Float.round(load1 / 256, 2), load5: Float.round(load5 / 256, 2)},
+          %{}
+        )
+
+      _unavailable ->
+        :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp emit_os_memory_metrics do
+    data = :memsup.get_system_memory_data()
+
+    with total when is_integer(total) and total > 0 <- Keyword.get(data, :system_total_memory),
+         free when is_integer(free) <- Keyword.get(data, :free_memory) do
+      cached = Keyword.get(data, :cached_memory, 0)
+      buffered = Keyword.get(data, :buffered_memory, 0)
+      used = max(total - (free + cached + buffered), 0)
+
+      :telemetry.execute(
+        [:zaimu_tomo, :os_mon, :memory],
+        %{used_bytes: used, used_percent: Float.round(used * 100.0 / total, 2)},
+        %{}
+      )
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
+  defp emit_os_disk_metrics do
+    case Enum.find(:disksup.get_disk_data(), fn {mount, _kb, _pct} -> mount == ~c"/" end) do
+      {~c"/", _kbytes, percent} when is_number(percent) ->
+        :telemetry.execute([:zaimu_tomo, :os_mon, :disk], %{used_percent: percent}, %{})
+
+      _missing ->
+        :ok
+    end
+  catch
+    :exit, _reason -> :ok
+  end
+
   defp oban_job_tags(metadata) do
     job = Map.get(metadata, :job)
 
@@ -224,7 +313,10 @@ defmodule ZaimuTomoWeb.Telemetry do
         Supervisor.child_spec(
           {:telemetry_poller,
            name: :zaimu_tomo_operational_poller,
-           measurements: [{__MODULE__, :dispatch_operational_metrics, []}],
+           measurements: [
+             {__MODULE__, :dispatch_operational_metrics, []},
+             {__MODULE__, :dispatch_os_mon_metrics, []}
+           ],
            init_delay: 30_000,
            period: 30_000},
           id: :zaimu_tomo_operational_poller

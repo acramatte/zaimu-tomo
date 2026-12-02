@@ -156,6 +156,50 @@ defmodule ZaimuTomoWeb.TelemetryTest do
     end
   end
 
+  describe "dispatch_os_mon_metrics/0" do
+    test "emits host memory and root disk gauges (and CPU load when supported)" do
+      test_pid = self()
+      handler_id = "telemetry-os-mon-test-#{System.unique_integer([:positive])}"
+
+      :ok =
+        :telemetry.attach_many(
+          handler_id,
+          [
+            [:zaimu_tomo, :os_mon, :cpu],
+            [:zaimu_tomo, :os_mon, :memory],
+            [:zaimu_tomo, :os_mon, :disk]
+          ],
+          fn event, measurements, metadata, _config ->
+            send(test_pid, {:telemetry_event, event, measurements, metadata})
+          end,
+          nil
+        )
+
+      on_exit(fn -> :telemetry.detach(handler_id) end)
+
+      assert :ok = Telemetry.dispatch_os_mon_metrics()
+
+      assert_received {:telemetry_event, [:zaimu_tomo, :os_mon, :memory],
+                       %{used_bytes: used_bytes, used_percent: mem_pct}, %{}}
+
+      assert is_integer(used_bytes) and used_bytes >= 0
+      assert is_float(mem_pct) and mem_pct >= 0.0 and mem_pct <= 100.0
+
+      assert_received {:telemetry_event, [:zaimu_tomo, :os_mon, :disk], %{used_percent: disk_pct},
+                       %{}}
+
+      assert is_number(disk_pct) and disk_pct >= 0 and disk_pct <= 100
+
+      if match?({:unix, :linux}, :os.type()) do
+        assert_received {:telemetry_event, [:zaimu_tomo, :os_mon, :cpu],
+                         %{load1: load1, load5: load5}, %{}}
+
+        assert is_float(load1) and load1 >= 0.0
+        assert is_float(load5) and load5 >= 0.0
+      end
+    end
+  end
+
   describe "domain telemetry spans" do
     test "Storage emits bounded operation and outcome metadata without object keys" do
       test_pid = self()
