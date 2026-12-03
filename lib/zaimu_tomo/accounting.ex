@@ -522,21 +522,6 @@ defmodule ZaimuTomo.Accounting do
     |> Repo.all()
   end
 
-  @doc """
-  Entries approved before booking moved to the invoice page (D17) that still
-  need a category and need/want choice, most recently changed first. `search`
-  keeps only matching entries, as in `list_posted_journal_entries/4`.
-  """
-  @spec list_unbooked_journal_entries(integer(), String.t() | nil) :: [JournalEntry.t()]
-  def list_unbooked_journal_entries(user_id, search \\ nil) do
-    from(je in JournalEntry,
-      where: je.user_id == ^user_id and je.status == "uncategorized",
-      order_by: [desc: je.updated_at, desc: je.id]
-    )
-    |> search_entries(search)
-    |> Repo.all()
-  end
-
   @doc "Invoice years that have posted entries, newest first."
   @spec posted_journal_entry_years(integer()) :: [integer()]
   def posted_journal_entry_years(user_id) do

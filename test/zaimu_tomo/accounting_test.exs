@@ -673,12 +673,12 @@ defmodule ZaimuTomo.AccountingTest do
   end
 
   describe "journal ledger queries" do
-    test "split unbooked entries from posted ones, grouped by invoice month and year" do
+    test "group posted entries by invoice month and year, leaving out unbooked ones" do
       user = user_fixture()
       scope = user_scope_fixture(user)
       other_scope = user_scope_fixture()
 
-      unbooked = create_entry(scope, user, ~D[2026-06-15], 999, "CHF", nil)
+      _unbooked = create_entry(scope, user, ~D[2026-06-15], 999, "CHF", nil)
       june_chf = create_entry(scope, user, ~D[2026-06-01], 100, "CHF", "Software")
       june_eur = create_entry(scope, user, ~D[2026-06-30], 250, "EUR", "Software")
       june_chf2 = create_entry(scope, user, ~D[2026-06-20], 50, "CHF", "Groceries")
@@ -686,7 +686,6 @@ defmodule ZaimuTomo.AccountingTest do
       last_year = create_entry(scope, user, ~D[2025-12-31], 1, "CHF", "Software")
       create_entry(other_scope, other_scope.user, ~D[2026-06-10], 5000, "CHF", "Software")
 
-      assert Enum.map(Accounting.list_unbooked_journal_entries(user.id), & &1.id) == [unbooked.id]
       assert Accounting.posted_journal_entry_years(user.id) == [2026, 2025]
 
       assert Accounting.posted_journal_months(user.id, 2026) == [
@@ -732,7 +731,7 @@ defmodule ZaimuTomo.AccountingTest do
         |> Ecto.Changeset.change(notes: "Paid 50% by the employer", description: "IDE licence")
         |> Repo.update!()
 
-      unbooked =
+      _unbooked =
         create_entry(scope, user, ~D[2026-06-15], 999, "CHF", nil)
         |> Ecto.Changeset.change(issuer: "swisscom (Schweiz)")
         |> Repo.update!()
@@ -765,11 +764,6 @@ defmodule ZaimuTomo.AccountingTest do
                search: "swisscom",
                tax_status: "candidate"
              ) == []
-
-      assert Enum.map(Accounting.list_unbooked_journal_entries(user.id, "Swisscom"), & &1.id) ==
-               [unbooked.id]
-
-      assert Accounting.list_unbooked_journal_entries(user.id, "employer") == []
     end
   end
 

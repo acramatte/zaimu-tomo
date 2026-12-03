@@ -371,18 +371,30 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
   end
 
   describe "Index" do
-    test "queues unbooked entries above a ledger of posted entries grouped by month", %{
+    test "queues invoices still in review above a ledger of posted entries grouped by month", %{
       conn: conn,
       scope: scope,
       user: user
     } do
+      in_review = review_document(scope, user, %{issuer: "Migros", invoice_number: "M-7"})
       unbooked = create_entry(scope, user)
+      rejected = review_document(scope, user, %{issuer: "Rejected AG"})
+
+      {:ok, _} =
+        ZaimuTomo.Review.reject_invoice(hd(rejected.extracted_content).id, user.id, "Dup")
+
       june = posted_entry(scope, user, ~D[2026-06-09], 4200, "EUR", "Subscriptions", "want")
       june_chf = posted_entry(scope, user, ~D[2026-06-20], 1050, "CHF", "Groceries", "need")
 
       {:ok, live, _html} = live(conn, ~p"/journal_entries")
 
-      assert has_element?(live, "#booking-queue #entry-#{unbooked.id}", "Needs booking")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}", "Needs review")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}", "Migros")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}", "M-7")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}", "EUR 42.00")
+      # An entry approved before booking moved to the invoice page is still in review.
+      assert has_element?(live, "#booking-queue #review-#{document_id(unbooked)}")
+      refute has_element?(live, "#booking-queue #review-#{rejected.id}")
       refute has_element?(live, "#ledger #entry-#{unbooked.id}")
 
       assert has_element?(live, "#month-2026-06-01", "June 2026")
@@ -420,12 +432,12 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       refute has_element?(live, "#month-2026-05-01")
     end
 
-    test "expands a row into its details and links an unbooked one to its invoice", %{
+    test "expands a posted row into its details and links a queued invoice to its page", %{
       conn: conn,
       scope: scope,
       user: user
     } do
-      unbooked = create_entry(scope, user)
+      in_review = review_document(scope, user)
       posted = posted_entry(scope, user, ~D[2026-06-09], 4200, "EUR", "Software")
 
       {:ok, live, _html} = live(conn, ~p"/journal_entries")
@@ -435,19 +447,11 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       assert has_element?(live, "#entry-#{posted.id}-detail", "Potentially deductible")
       assert has_element?(live, "#entry-#{posted.id}-detail", "Software · Need")
 
-      live |> element("#entry-#{unbooked.id} .ledger-row") |> render_click()
+      live |> element("#entry-#{posted.id} .ledger-row") |> render_click()
       refute has_element?(live, "#entry-#{posted.id}-detail")
 
-      decision =
-        ZaimuTomo.Review.ReviewDecision
-        |> Repo.get!(unbooked.review_decision_id)
-        |> Repo.preload(:extracted_content)
-
-      path = ~p"/documents/#{decision.extracted_content.document_id}?from=journal"
-      assert has_element?(live, ~s(#entry-#{unbooked.id}-book[href="#{path}"]))
-
-      live |> element("#entry-#{unbooked.id} .ledger-row") |> render_click()
-      refute has_element?(live, "#entry-#{unbooked.id}-detail")
+      path = ~p"/documents/#{in_review}?from=journal"
+      assert has_element?(live, ~s(#review-#{in_review.id}[href="#{path}"]))
 
       # The invoice page opened from the queue leads back to the journal.
       {:ok, invoice, _html} = live(conn, path)
@@ -460,7 +464,7 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       scope: scope,
       user: user
     } do
-      unbooked = create_entry(scope, user)
+      in_review = review_document(scope, user)
       candidate = posted_entry(scope, user, ~D[2026-06-09], 4200, "EUR")
 
       not_deductible =
@@ -483,7 +487,7 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
 
       live |> element("#ledger-filters a", "Not booked") |> render_click()
       assert_patch(live, ~p"/journal_entries?filter=not_booked&year=2026")
-      assert has_element?(live, "#booking-queue #entry-#{unbooked.id}")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}")
       refute has_element?(live, "#ledger")
 
       live |> element("#ledger-filters a", "Tax candidates") |> render_click()
@@ -498,7 +502,8 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       scope: scope,
       user: user
     } do
-      unbooked = create_entry(scope, user)
+      in_review = review_document(scope, user)
+      queued_match = review_document(scope, user, %{issuer: "Swisscom (Schweiz) AG"})
       match = posted_entry(scope, user, ~D[2026-06-09], 4200, "EUR", "Telecom")
       match |> Ecto.Changeset.change(issuer: "Swisscom AG") |> Repo.update!()
       other_match = posted_entry(scope, user, ~D[2026-05-02], 1000, "CHF", "Swisscom TV", "want")
@@ -509,28 +514,36 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       live |> form("#ledger-search", %{"q" => "swisscom"}) |> render_change()
 
       assert_patch(live, ~p"/journal_entries?q=swisscom&year=2026")
-      refute has_element?(live, "#booking-queue")
-      refute has_element?(live, "#entry-#{unbooked.id}")
+      assert has_element?(live, "#booking-queue #review-#{queued_match.id}")
+      refute has_element?(live, "#review-#{in_review.id}")
       refute has_element?(live, "#entry-#{miss.id}")
       assert has_element?(live, "#month-2026-06-01 #entry-#{match.id}")
       assert has_element?(live, "#month-2026-06-01", "EUR 42.00")
       refute has_element?(live, "#month-2026-06-01", "CHF 10.50")
       assert has_element?(live, "#month-2026-05-01 #entry-#{other_match.id}")
-      assert has_element?(live, "#ledger-filters a", "All 2")
-      assert has_element?(live, "#ledger-filters a", "Not booked 0")
+      assert has_element?(live, "#ledger-filters a", "All 3")
+      assert has_element?(live, "#ledger-filters a", "Not booked 1")
       assert has_element?(live, "#ledger-filters a", "Tax candidates 2")
 
       live |> element("#ledger-filters a", "Not booked") |> render_click()
       assert_patch(live, ~p"/journal_entries?filter=not_booked&q=swisscom&year=2026")
-      assert has_element?(live, "p.ledger-empty", "No unbooked entries match “swisscom”.")
+      assert has_element?(live, "#booking-queue #review-#{queued_match.id}")
       assert has_element?(live, "#ledger-search-input[value=swisscom]")
+
+      {:ok, live, _html} = live(conn, ~p"/journal_entries?filter=not_booked&q=nothing-like-this")
+
+      assert has_element?(
+               live,
+               "p.ledger-empty",
+               "No invoices to book match “nothing-like-this”."
+             )
 
       {:ok, live, _html} = live(conn, ~p"/journal_entries?q=nothing-like-this")
       assert has_element?(live, "#ledger", "No posted entries in 2026 match “nothing-like-this”.")
 
       live |> form("#ledger-search", %{"q" => " "}) |> render_change()
       assert_patch(live, ~p"/journal_entries?year=2026")
-      assert has_element?(live, "#booking-queue #entry-#{unbooked.id}")
+      assert has_element?(live, "#booking-queue #review-#{in_review.id}")
       assert has_element?(live, "#entry-#{miss.id}")
     end
   end
@@ -561,6 +574,33 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
       Accounting.post_entry(entry, user.id, category, nw, nil, %{"status" => tax_status})
 
     entry
+  end
+
+  # A document whose extraction waits to be checked, as after OCR.
+  defp review_document(scope, user, data \\ %{}) do
+    document =
+      Repo.insert!(%Document{
+        filename: "invoice.pdf",
+        object_key: "documents/invoice-#{System.unique_integer([:positive])}.pdf",
+        user_id: scope.user.id
+      })
+
+    extracted_data =
+      Map.merge(
+        %{amount_to_pay_cents: 4200, invoice_date: "2026-05-08", currency: "EUR", issuer: "ACME"},
+        data
+      )
+
+    content = extracted_content_fixture(document, user, %{extracted_data: extracted_data})
+    pending_review_fixture(content)
+    Repo.preload(document, :extracted_content)
+  end
+
+  defp document_id(entry) do
+    ZaimuTomo.Review.ReviewDecision
+    |> Repo.get!(entry.review_decision_id)
+    |> Repo.preload(:extracted_content)
+    |> then(& &1.extracted_content.document_id)
   end
 
   defp create_entry(scope, user, extraction_attrs \\ %{}) do

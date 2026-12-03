@@ -1,7 +1,7 @@
 defmodule ZaimuTomoWeb.JournalEntryLive.Index do
   @moduledoc """
-  The journal as a condensed ledger: entries still waiting to be booked sit in
-  a queue above it, and posted entries are grouped by invoice month for one
+  The journal as a condensed ledger: invoices still to check or book sit in a
+  queue above it, linking to their invoice page, and posted entries are grouped by invoice month for one
   year, loaded a few months at a time. Clicking a row expands its details.
   The search box narrows both to entries matching the text (`?q=`).
   """
@@ -24,8 +24,7 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
      |> assign(:page_title, "Journal entries")
      |> assign(:current_path, "/journal_entries")
      |> assign(:years, Accounting.posted_journal_entry_years(user_id))
-     |> assign(:open_id, nil)
-     |> assign(:open_document_id, nil)}
+     |> assign(:open_id, nil)}
   end
 
   @impl true
@@ -44,7 +43,7 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
         do: Accounting.posted_journal_months(user_id, year, [tax_status: "candidate"] ++ search),
         else: []
 
-    unbooked = Accounting.list_unbooked_journal_entries(user_id, query)
+    unbooked = Review.list_review_invoices(socket.assigns.current_scope, query)
     unbooked_count = length(unbooked)
 
     {:noreply,
@@ -76,21 +75,9 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
     id = String.to_integer(id)
 
     if socket.assigns.open_id == id do
-      {:noreply, assign(socket, open_id: nil, open_document_id: nil)}
+      {:noreply, assign(socket, :open_id, nil)}
     else
-      {:noreply, assign(socket, open_id: id, open_document_id: unbooked_document_id(socket, id))}
-    end
-  end
-
-  # Unbooked entries are booked on their invoice page, so their details link there.
-  defp unbooked_document_id(socket, id) do
-    user_id = socket.assigns.current_scope.user.id
-
-    with %{review_decision_id: decision_id} <- Enum.find(socket.assigns.unbooked, &(&1.id == id)),
-         {:ok, decision} <- Review.get_review_decision(decision_id, user_id) do
-      decision.extracted_content.document_id
-    else
-      _ -> nil
+      {:noreply, assign(socket, :open_id, id)}
     end
   end
 
@@ -166,7 +153,7 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
     </div>
 
     <p :if={@filter == "not_booked" && @unbooked == []} class="card ledger-empty muted">
-      {if @query != "", do: "No unbooked entries match “#{@query}”.", else: "Nothing left to book."}
+      {if @query != "", do: "No invoices to book match “#{@query}”.", else: "Nothing left to book."}
     </p>
 
     <section
@@ -176,17 +163,34 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
     >
       <div class="ledger-group-head">
         <span>
-          <strong>Needs booking</strong>
+          <strong>Needs review</strong>
           <span class="muted">· {length(@unbooked)}</span>
         </span>
-        <span class="muted">Book these on their invoice page to move them into the ledger</span>
+        <span class="muted">Check and book these on their invoice page to move them into the ledger</span>
       </div>
-      <.entry_row
-        :for={entry <- @unbooked}
-        entry={entry}
-        open={@open_id == entry.id}
-        document_id={@open_document_id}
-      />
+      <div :for={%{document: document, data: data} <- @unbooked} class="ledger-entry">
+        <.link
+          id={"review-#{document.id}"}
+          class="ledger-row"
+          navigate={~p"/documents/#{document}?from=journal"}
+        >
+          <% date = parse_date(data.invoice_date) %>
+          <span class="date" title={format_long_date(date)}>{short_date(date)}</span>
+          <span class="issuer" title={data.issuer || document.filename}>
+            {data.issuer || document.filename}
+            <span :if={data.invoice_number} class="inv">{data.invoice_number}</span>
+          </span>
+          <span class="category"><span class="pill review">Needs review</span></span>
+          <span></span>
+          <span></span>
+          <span class="amount num">
+            {if data.amount_to_pay_cents && data.currency,
+              do: fmt_cents(data.amount_to_pay_cents, data.currency),
+              else: "—"}
+          </span>
+          <.icon name="hero-chevron-right" class="ledger-chevron" />
+        </.link>
+      </div>
     </section>
 
     <section :if={@filter != "not_booked"} id="ledger" class="card ledger-card">
@@ -258,11 +262,8 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
 
   attr :entry, :map, required: true
   attr :open, :boolean, required: true
-  attr :document_id, :integer, default: nil
 
   defp entry_row(assigns) do
-    assigns = assign(assigns, :unbooked?, assigns.entry.status == "uncategorized")
-
     ~H"""
     <div id={"entry-#{@entry.id}"} class={["ledger-entry", @open && "open"]}>
       <button
@@ -274,23 +275,22 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
         aria-controls={"entry-#{@entry.id}-detail"}
       >
         <span class="date" title={format_long_date(@entry.date)}>
-          {if @unbooked?, do: short_date(@entry.date), else: day_and_weekday(@entry.date)}
+          {day_and_weekday(@entry.date)}
         </span>
         <span class="issuer" title={@entry.issuer}>
           {@entry.issuer || "Unknown issuer"}
           <span :if={@entry.invoice_number} class="inv">{@entry.invoice_number}</span>
         </span>
         <span class="category">
-          <span :if={@unbooked?} class="pill review">Needs booking</span>
           <span
-            :if={!@unbooked? && @entry.category}
+            :if={@entry.category}
             class="cat-dot"
             style={"background:#{Spending.category_color(@entry.category)}"}
           ></span>
-          <span :if={!@unbooked?} class="ellipsis">{@entry.category}</span>
+          <span class="ellipsis">{@entry.category}</span>
         </span>
         <span class="muted">{need_or_want_label(@entry.need_or_want)}</span>
-        <span><.tax_tag :if={!@unbooked?} claim={@entry.tax_deduction_claim} /></span>
+        <span><.tax_tag claim={@entry.tax_deduction_claim} /></span>
         <span class="amount num">{fmt_cents(@entry.amount_cents, @entry.currency)}</span>
         <.icon name="hero-chevron-right" class="ledger-chevron" />
       </button>
@@ -322,13 +322,9 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
           </div>
           <div>
             <dt>Booking</dt>
-            <dd>
-              {if @unbooked?,
-                do: "Needs booking",
-                else: "#{@entry.category} · #{need_or_want_label(@entry.need_or_want)}"}
-            </dd>
+            <dd>{@entry.category} · {need_or_want_label(@entry.need_or_want)}</dd>
           </div>
-          <div :if={!@unbooked?}>
+          <div>
             <dt>Tax treatment</dt>
             <dd>
               {if @entry.tax_deduction_claim,
@@ -346,16 +342,8 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
           </div>
         </dl>
         <div class="ledger-detail-actions">
-          <.link
-            :if={@unbooked? && @document_id}
-            id={"entry-#{@entry.id}-book"}
-            class="btn sm primary"
-            navigate={~p"/documents/#{@document_id}?from=journal"}
-          >
-            Book on the invoice page →
-          </.link>
           <.link class="btn sm" navigate={~p"/journal_entries/#{@entry}"}>
-            Open entry{if !@unbooked?, do: " to revise tax treatment"}
+            Open entry to revise tax treatment
           </.link>
         </div>
       </div>
@@ -399,6 +387,15 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Index do
 
   defp day_and_weekday(%Date{} = date), do: Calendar.strftime(date, "%d %a")
   defp day_and_weekday(_), do: "—"
+
+  defp parse_date(value) when is_binary(value) do
+    case Date.from_iso8601(value) do
+      {:ok, date} -> date
+      _ -> nil
+    end
+  end
+
+  defp parse_date(_), do: nil
 
   defp short_date(%Date{} = date), do: Calendar.strftime(date, "%d.%m.%y")
   defp short_date(_), do: "—"

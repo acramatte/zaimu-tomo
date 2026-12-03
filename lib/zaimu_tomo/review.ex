@@ -83,6 +83,37 @@ defmodule ZaimuTomo.Review do
     end)
   end
 
+  @doc """
+  The scope's invoices still to check or book (`document_status/2` is
+  `"review"`), newest upload first, each as `%{document: document, data: data}`
+  where `data` is the extraction with any corrections made while checking.
+  `search` keeps invoices whose issuer, invoice number, reason for payment, or
+  file name contains it, ignoring case.
+  """
+  @spec list_review_invoices(Scope.t(), String.t() | nil) ::
+          [%{document: Document.t(), data: ExtractedData.t()}]
+  def list_review_invoices(%Scope{} = scope, search \\ nil) do
+    documents = Documents.list_documents(scope)
+    states = DocumentProcessing.processing_states(Enum.map(documents, & &1.id))
+    term = String.downcase(String.trim(search || ""))
+
+    documents
+    |> Enum.map(&{&1, List.first(&1.extracted_content)})
+    |> Enum.filter(fn {document, content} ->
+      document_status(states[document.id], content) == "review"
+    end)
+    |> Enum.map(fn {document, content} -> %{document: document, data: review_data(content)} end)
+    |> Enum.filter(fn %{document: document, data: data} ->
+      [data.issuer, data.invoice_number, data.reason_for_payment, document.filename]
+      |> Enum.any?(&(&1 && String.contains?(String.downcase(&1), term)))
+    end)
+  end
+
+  defp review_data(%{review_decision: %ReviewDecision{} = decision}),
+    do: ReviewDecision.effective_data(decision)
+
+  defp review_data(%{extracted_data: data}), do: data
+
   # ---------------------------------------------------------------------------
   # Initial decision creation (called by OCR worker)
   # ---------------------------------------------------------------------------
