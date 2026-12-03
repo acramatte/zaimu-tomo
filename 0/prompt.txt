@@ -1,0 +1,19 @@
+I think feat/unified-invoice-page might have been merged in the meantime (it's been a while).
+LegacyBookingBackfill and FingerprintBackfill both have been ran in the meantime
+
+---
+
+>  are any never-booked entries left in production?
+I don't think so, can you check ?
+
+---
+
+you have kamal in .kamal/secrets. Don't look there but you can set -a ... set +a
+
+---
+
+Create an issue on GH with the proposal.
+
+---
+
+concepts_brief.md is the same as the issue 1:1 right ?
