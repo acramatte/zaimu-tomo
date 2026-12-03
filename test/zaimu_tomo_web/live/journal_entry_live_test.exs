@@ -13,6 +13,20 @@ defmodule ZaimuTomoWeb.JournalEntryLiveTest do
   setup :register_and_log_in_user
 
   describe "Show" do
+    test "treats another user's entry exactly like a missing one", %{conn: conn} do
+      other = ZaimuTomo.AccountsFixtures.user_fixture()
+      foreign = create_entry(ZaimuTomo.AccountsFixtures.user_scope_fixture(other), other)
+      missing_id = foreign.id + 1_000_000
+
+      assert {:error, {:redirect, %{to: "/journal_entries"} = foreign_redirect}} =
+               live(conn, ~p"/journal_entries/#{foreign}")
+
+      assert {:error, {:redirect, missing_redirect}} =
+               live(conn, ~p"/journal_entries/#{missing_id}")
+
+      assert foreign_redirect == missing_redirect
+    end
+
     test "sends an unbooked entry to its invoice page instead of booking here", %{
       conn: conn,
       scope: scope,

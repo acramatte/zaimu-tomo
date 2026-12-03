@@ -695,6 +695,24 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
 
       assert_error_sent 404, fn -> live(conn, ~p"/documents/#{foreign}") end
     end
+
+    test "a foreign document cannot be edited", %{conn: conn} do
+      foreign = document_fixture(user_scope_fixture())
+
+      assert_error_sent 404, fn -> live(conn, ~p"/documents/#{foreign}/edit") end
+    end
+
+    test "a foreign document cannot be deleted", %{conn: conn} do
+      foreign = document_fixture(user_scope_fixture())
+      {:ok, index_live, _html} = live(conn, ~p"/documents")
+      # The scoped lookup raises and crashes the LiveView, which is linked to the test.
+      Process.flag(:trap_exit, true)
+
+      assert {{%Ecto.NoResultsError{}, _stack}, _call} =
+               catch_exit(render_click(index_live, "delete", %{"id" => foreign.id}))
+
+      assert Repo.get(Document, foreign.id)
+    end
   end
 
   describe "Show refreshes durable terminal state" do

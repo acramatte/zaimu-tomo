@@ -74,16 +74,20 @@ defmodule ZaimuTomoWeb.DocumentControllerTest do
     assert conn.resp_body == "inv-bytes"
   end
 
-  test "unauthorized preview attempt for other user's document returns 404", %{conn: conn} do
-    # create another user and document not belonging to current scope
-    other_user = ZaimuTomo.AccountsFixtures.user_fixture(%{email: "other@example.com"})
-    other_scope = ZaimuTomo.AccountsFixtures.user_scope_fixture(other_user)
+  test "another user's document is not found for preview or download", %{conn: conn} do
+    other_scope = ZaimuTomo.AccountsFixtures.user_scope_fixture()
 
     document =
       document_fixture(other_scope, %{filename: "secret.pdf", object_key: "documents/secret.pdf"})
 
-    conn = get(conn, ~p"/documents/#{document.id}/preview")
-    assert conn.status == 404
+    # Store the bytes so a 404 can only come from the ownership check.
+    assert {:ok, "documents/secret.pdf"} = Storage.put_object(document.object_key, "secret")
+
+    for path <- [~p"/documents/#{document.id}/preview", ~p"/documents/#{document.id}/download"] do
+      conn = get(conn, path)
+      assert conn.status == 404
+      refute conn.resp_body =~ "secret"
+    end
   end
 
   test "storage adapter failure returns generic 503 for preview without leaking internals", %{
