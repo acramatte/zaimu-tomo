@@ -41,7 +41,7 @@ defmodule ZaimuTomoWeb.FinancialAccountLive.Show do
       <div class="card-head">
         <div class="card-title">Balance history</div>
         <div class="card-meta">
-          {@balance_period_label} · latest snapshot per month · observed points connected across gaps
+          {@balance_period_label} · every recorded snapshot · observed points connected across gaps
         </div>
       </div>
       <div :if={!@balance_history_has_values} class="empty-state">
@@ -52,6 +52,7 @@ defmodule ZaimuTomoWeb.FinancialAccountLive.Show do
         :if={@balance_history_has_values}
         chart_id={"balance-trend-account-#{@account.id}"}
         currency={@account.currency}
+        period={@balance_period}
         series={[@balance_history_series]}
       />
     </div>
@@ -165,7 +166,8 @@ defmodule ZaimuTomoWeb.FinancialAccountLive.Show do
     socket
     |> assign(:snapshots, snapshots)
     |> assign(:balance_history_series, series)
-    |> assign(:balance_history_has_values, Enum.any?(series.points, &(not is_nil(&1.value))))
+    |> assign(:balance_history_has_values, series.points != [])
+    |> assign(:balance_period, FinancialAccountHistory.period(today))
     |> assign(:balance_period_label, FinancialAccountHistory.period_label(today))
   end
 

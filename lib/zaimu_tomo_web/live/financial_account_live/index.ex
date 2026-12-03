@@ -188,6 +188,7 @@ defmodule ZaimuTomoWeb.FinancialAccountLive.Index do
             :if={group.has_history}
             chart_id={"balance-trend-#{String.downcase(group.currency)}"}
             currency={group.currency}
+            period={@balance_period}
             series={group.series}
           />
         </div>
@@ -307,6 +308,7 @@ defmodule ZaimuTomoWeb.FinancialAccountLive.Index do
 
     socket
     |> assign(:accounts, accounts)
+    |> assign(:balance_period, FinancialAccountHistory.period(today))
     |> assign(:balance_period_label, FinancialAccountHistory.period_label(today))
     |> assign(:account_series, series)
     |> assign(:account_totals, totals)

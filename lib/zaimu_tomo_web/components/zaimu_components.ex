@@ -273,6 +273,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
   attr :series, :list, required: true
   attr :chart_id, :string, required: true
   attr :currency, :string, required: true
+  attr :period, Date.Range, required: true, doc: "the days the x axis spans"
 
   def balance_trend_chart(assigns) do
     values =
@@ -285,8 +286,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     max_value = values |> Enum.max(fn -> 0 end) |> max(0)
     value_range = max(max_value - min_value, 1)
     axis_range = max_value - min_value
-    months = List.first(assigns.series).points
-    point_count = length(months)
+    month_starts = Enum.filter(assigns.period, &(&1.day == 1))
 
     axis_ticks =
       for step <- 0..3 do
@@ -301,7 +301,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     chart_config = %{
       currency: assigns.currency,
       min_value: min_value,
-      point_count: point_count,
+      period: assigns.period,
       value_range: value_range
     }
 
@@ -310,22 +310,29 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
         series_config = Map.put(chart_config, :kind, Map.get(account_series, :kind, :account))
 
         chart_points =
-          account_series.points
-          |> Enum.with_index()
-          |> Enum.map(fn {month, index} ->
-            chart_point(month, index, account_series.name, series_config)
-          end)
-          |> Enum.reject(&is_nil/1)
+          Enum.map(account_series.points, &chart_point(&1, account_series.name, series_config))
 
-        segments = if length(chart_points) > 1, do: [chart_points], else: []
+        total? = series_config.kind == :total
+
+        # A dot marks where the balance changes and the first and last
+        # snapshot of each month; other repeats stay on the line undotted.
+        points = account_series.points
+
+        dots =
+          [[nil | points], points, Enum.drop(points, 1) ++ [nil], chart_points]
+          |> Enum.zip()
+          |> Enum.filter(fn {previous, point, next, _chart_point} ->
+            dot?(previous, point, next)
+          end)
+          |> Enum.map(&elem(&1, 3))
 
         %{
           account_id: account_series.account_id,
           name: account_series.name,
           color: account_series.color,
-          total?: series_config.kind == :total,
-          points: chart_points,
-          segments: segments
+          total?: total?,
+          dots: dots,
+          line: line_points(chart_points, total?)
         }
       end)
 
@@ -333,8 +340,8 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
       assign(assigns,
         axis_ticks: axis_ticks,
         chart_series: chart_series,
-        month_labels: Enum.map(months, & &1.label),
-        point_count: point_count
+        month_labels: Enum.map(month_starts, &Calendar.strftime(&1, "%b")),
+        point_count: length(month_starts)
       )
 
     ~H"""
@@ -343,7 +350,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
       id={@chart_id}
       phx-hook="BalanceTrendTooltip"
       role="group"
-      aria-label={"Monthly account balances in #{@currency} for the last year"}
+      aria-label={"Account balances in #{@currency} for the last year"}
     >
       <div class="line-axis" aria-hidden="true">
         <%= for tick <- @axis_ticks do %>
@@ -369,17 +376,17 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
               vector-effect="non-scaling-stroke"
             />
           <% end %>
-          <%= for account_series <- @chart_series, segment <- account_series.segments do %>
+          <%= for account_series <- @chart_series, account_series.line do %>
             <polyline
               class={["balance-trend-line", account_series.total? && "balance-trend-total"]}
-              points={Enum.map_join(segment, " ", &"#{&1.x},#{&1.y}")}
+              points={account_series.line}
               stroke={account_series.color}
               data-account-series={account_series.account_id}
               vector-effect="non-scaling-stroke"
             />
           <% end %>
         </svg>
-        <%= for account_series <- @chart_series, point <- account_series.points do %>
+        <%= for account_series <- @chart_series, point <- account_series.dots do %>
           <span
             class={[
               "line-point",
@@ -395,8 +402,8 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
           >
             <span class="line-dot" aria-hidden="true"></span>
             <span class="line-tooltip" role="tooltip">
-              {account_series.name} · {point.full_label} · <strong>{point.exact_value}</strong>
-              <span class="muted"> ·    {point.date_prefix} {point.recorded_on}</span>
+              {account_series.name} · <strong>{point.exact_value}</strong>
+              <span class="muted"> · {point.date_prefix} {point.date_label}</span>
             </span>
           </span>
         <% end %>
@@ -412,27 +419,48 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     """
   end
 
-  defp chart_point(%{value: value} = month, index, account_name, config) when is_integer(value) do
-    x = (index + 0.5) / config.point_count * 100
+  defp chart_point(%{date: date, value: value}, account_name, config) do
+    x = (Date.diff(date, config.period.first) + 0.5) / Enum.count(config.period) * 100
     y = 92 - (value - config.min_value) / config.value_range * 84
     exact_value = fmt_cents(value, config.currency)
     date_prefix = if config.kind == :total, do: "as of", else: "recorded"
+    date_label = Calendar.strftime(date, "%-d %b %Y")
 
     %{
       x: Float.round(x, 2),
       y: Float.round(y, 2),
-      full_label: month.full_label,
       tooltip_below: y < 28,
       exact_value: exact_value,
-      recorded_on: month.recorded_on,
+      date_label: date_label,
       date_prefix: date_prefix,
       tooltip_edge_class: if(x < 50, do: "tooltip-edge-start", else: "tooltip-edge-end"),
-      accessible_label:
-        "#{account_name}, #{month.full_label}: #{exact_value}, #{date_prefix} #{month.recorded_on}"
+      accessible_label: "#{account_name}: #{exact_value}, #{date_prefix} #{date_label}"
     }
   end
 
-  defp chart_point(_month, _index, _account_name, _config), do: nil
+  defp dot?(nil, _point, _next), do: true
+  defp dot?(_previous, _point, nil), do: true
+
+  defp dot?(previous, point, next) do
+    previous.value != point.value or not same_month?(previous, point) or
+      not same_month?(point, next)
+  end
+
+  defp same_month?(a, b), do: {a.date.year, a.date.month} == {b.date.year, b.date.month}
+
+  defp line_points(points, _total?) when length(points) < 2, do: nil
+
+  # A total holds its value until the next change, so it is drawn as steps;
+  # an account line connects its recorded points directly.
+  defp line_points(points, total?) do
+    points
+    |> Enum.chunk_every(2, 1)
+    |> Enum.flat_map(fn
+      [from, to] when total? -> [from, %{to | y: from.y}]
+      [from | _] -> [from]
+    end)
+    |> Enum.map_join(" ", &"#{&1.x},#{&1.y}")
+  end
 
   defp compact_cents(cents) do
     absolute_cents = abs(cents)
