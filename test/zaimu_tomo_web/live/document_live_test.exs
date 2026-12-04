@@ -8,11 +8,13 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
   import ZaimuTomo.DocumentsFixtures
   import ZaimuTomo.ReviewFixtures
 
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.OCRJob
   alias ZaimuTomo.Documents
   alias ZaimuTomo.Documents.Document
   alias ZaimuTomo.Fingerprint
+  alias ZaimuTomo.IntelligenceFixtures
   alias ZaimuTomo.Repo
   alias ZaimuTomo.Storage
   alias ZaimuTomo.Storage.Memory
@@ -948,6 +950,124 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
 
       assert render(hero) =~ "again.pdf"
       assert has_element?(hero, ".processing-hero")
+    end
+  end
+
+  describe "Show — Draft explanation brief, interpretation corrections, and matters" do
+    test "renders cited Draft explanation with preview link, feedback, user interpretation override, and matter link",
+         %{conn: conn, scope: scope} do
+      %{document: doc, document_text: doc_text, excerpts: [ex]} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Steueramt Zürich — Schlussrechnung 2025 — CHF 1'240.00"],
+          filename: "zh-2025-letter.pdf",
+          extraction_status: "failed"
+        )
+
+      IntelligenceFixtures.machine_interpretation_fixture(doc_text, %{
+        document_role: "correspondence",
+        issuer: "Steueramt Zürich",
+        subject_label: "Alex Example"
+      })
+
+      {:ok, _brief} =
+        Briefs.generate_brief(scope, doc.id,
+          explainer_fn: fn _ ->
+            {:ok,
+             %{
+               "summary" =>
+                 "2025 final reconciliation from Steueramt Zürich requesting CHF 1,240.00.",
+               "current_document_role" => "reconciliation",
+               "issuer" => "Steueramt Zürich",
+               "subject_label" => "Alex Example",
+               "periods" => [
+                 %{
+                   "kind" => "tax_year",
+                   "label" => "Tax year 2025",
+                   "start_date" => "2025-01-01",
+                   "end_date" => "2025-12-31",
+                   "citation_excerpt_ids" => [ex.id]
+                 }
+               ],
+               "current_obligations" => [
+                 %{
+                   "amount_cents" => 124_000,
+                   "currency" => "CHF",
+                   "description" => "Final 2025 balance",
+                   "citation_excerpt_ids" => [ex.id]
+                 }
+               ],
+               "relationship_explanations" => [],
+               "unknowns" => ["No payment confirmation found."],
+               "evidence" => [
+                 %{
+                   "document_id" => doc.id,
+                   "text_excerpt_id" => ex.id,
+                   "claim" => "Final reconciliation CHF 1,240.00",
+                   "support_level" => "confirmed"
+                 }
+               ]
+             }, %{}}
+          end
+        )
+
+      {:ok, view, html} = live(conn, ~p"/documents/#{doc}")
+
+      # Even though invoice extraction failed, Draft explanation & citations render cleanly
+      assert has_element?(view, "#document-brief-card", "Draft explanation")
+      assert has_element?(view, "#brief-ready-content", "2025 final reconciliation")
+      assert has_element?(view, "#brief-unknowns", "No payment confirmation found.")
+      assert has_element?(view, ~s(#brief-evidence a[href="/documents/#{doc.id}/preview"]))
+      assert html =~ "Machine draft"
+
+      # User feedback works
+      view |> element("#brief-helpful-yes") |> render_click()
+      assert has_element?(view, "#brief-helpful-yes.primary")
+
+      # User corrects interpretation -> becomes User-confirmed AND marks brief stale (never shown as current!)
+      view |> element("#toggle-interpretation-correction") |> render_click()
+
+      view
+      |> form("#interpretation-correction-form",
+        interpretation: %{
+          document_role: "reconciliation",
+          document_date: "2026-03-15",
+          issuer: "Steueramt Zürich",
+          subject_label: "Alex Corrected"
+        }
+      )
+      |> render_submit()
+
+      assert has_element?(view, "#document-interpretation-card", "User-confirmed")
+      assert has_element?(view, "#document-interpretation-card", "Alex Corrected")
+      assert has_element?(view, "#brief-stale")
+      refute has_element?(view, "#brief-ready-content")
+
+      # Create and link a matter right from the document page
+      view
+      |> form("#document-create-matter-form",
+        new_matter: %{title: "Zurich Taxes", kind: "tax"}
+      )
+      |> render_submit()
+
+      assert has_element?(view, "#document-matters-card", "Zurich Taxes")
+    end
+
+    test "renders explicit insufficient-evidence message when a document has no OCR text", %{
+      conn: conn,
+      scope: scope,
+      user: user
+    } do
+      doc = document_fixture(scope, %{filename: "blank-scan.pdf"})
+      extracted_content_fixture(doc, user, %{status: "failed"})
+
+      {:ok, view, _html} = live(conn, ~p"/documents/#{doc}")
+
+      assert has_element?(
+               view,
+               "#brief-insufficient",
+               "I could not determine this from the uploaded document"
+             )
     end
   end
 

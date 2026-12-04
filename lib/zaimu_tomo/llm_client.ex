@@ -4,6 +4,7 @@ defmodule ZaimuTomo.LLMClient do
   """
   require Logger
 
+  alias ZaimuTomo.DocumentIntelligence.DocumentInterpretation
   alias ZaimuTomo.DocumentProcessing.ErrorClassification
   alias ZaimuTomo.DocumentProcessing.ExtractedData
   alias ZaimuTomo.DocumentProcessing.VerificationResult
@@ -12,15 +13,21 @@ defmodule ZaimuTomo.LLMClient do
   alias ZaimuTomo.Statements.ParsedStatement
 
   @backends [:ollama, :flm, :mistral, :nousresearch]
+  @roles [:extractor, :verifier, :interpreter, :explainer]
   @account_types FinancialAccount.account_types()
 
   @default_extractor_max_tokens 8192
   @default_extractor_receive_timeout 120_000
   @default_verifier_max_tokens 4096
   @default_verifier_receive_timeout 120_000
+  @default_interpreter_max_tokens 4096
+  @default_interpreter_receive_timeout 120_000
+  @default_explainer_max_tokens 4096
+  @default_explainer_receive_timeout 120_000
 
   @nullable_string {:or, [:string, nil]}
   @nullable_integer {:or, [:integer, nil]}
+  @nullable_float {:or, [:float, nil]}
 
   @statement_line_schema [
     booking_date: [type: :string, required: true, doc: "YYYY-MM-DD"],
@@ -42,7 +49,109 @@ defmodule ZaimuTomo.LLMClient do
     lines: [type: {:list, {:map, @statement_line_schema}}, required: true]
   ]
 
-  @type role :: :extractor | :verifier
+  @interpretation_schema [
+    document_role: [type: {:in, DocumentInterpretation.document_roles()}, required: true],
+    document_date: [type: @nullable_string, doc: "YYYY-MM-DD"],
+    issuer: [type: @nullable_string],
+    subject_label: [type: @nullable_string],
+    reference_numbers: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            value: [type: :string, required: true]
+          ]}},
+      required: false
+    ],
+    periods: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            start_date: [type: @nullable_string],
+            end_date: [type: @nullable_string],
+            label: [type: :string, required: true]
+          ]}},
+      required: false
+    ],
+    obligations: [
+      type:
+        {:list,
+         {:map,
+          [
+            amount_cents: [type: @nullable_integer],
+            currency: [type: @nullable_string],
+            due_date: [type: @nullable_string],
+            reference: [type: @nullable_string]
+          ]}},
+      required: false
+    ],
+    confidence: [type: @nullable_float]
+  ]
+
+  @brief_schema [
+    summary: [type: :string, required: true],
+    current_document_role: [type: {:in, DocumentInterpretation.document_roles()}, required: true],
+    subject_label: [type: @nullable_string],
+    issuer: [type: @nullable_string],
+    periods: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            label: [type: :string, required: true],
+            start_date: [type: @nullable_string],
+            end_date: [type: @nullable_string],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    current_obligations: [
+      type:
+        {:list,
+         {:map,
+          [
+            amount_cents: [type: @nullable_integer],
+            currency: [type: @nullable_string],
+            due_date: [type: @nullable_string],
+            reference: [type: @nullable_string],
+            description: [type: @nullable_string],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    relationship_explanations: [
+      type:
+        {:list,
+         {:map,
+          [
+            related_document_id: [type: @nullable_integer],
+            relationship_type: [type: @nullable_string],
+            support_level: [type: {:in, ["confirmed", "inferred"]}, required: true],
+            explanation: [type: :string, required: true],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    unknowns: [type: {:list, :string}, required: true],
+    evidence: [
+      type:
+        {:list,
+         {:map,
+          [
+            document_id: [type: :integer, required: true],
+            text_excerpt_id: [type: :integer, required: true],
+            claim: [type: :string, required: true],
+            support_level: [type: {:in, ["confirmed", "inferred"]}, required: true]
+          ]}},
+      required: true
+    ]
+  ]
+
+  @type role :: :extractor | :verifier | :interpreter | :explainer
   @type backend :: :ollama | :flm | :mistral | :nousresearch
   @type role_config :: [
           backend: backend() | String.t(),
@@ -50,7 +159,12 @@ defmodule ZaimuTomo.LLMClient do
           max_tokens: pos_integer() | nil,
           receive_timeout: pos_integer() | nil
         ]
-  @type workflow_config :: [extractor: role_config(), verifier: role_config()]
+  @type workflow_config :: [
+          extractor: role_config(),
+          verifier: role_config(),
+          interpreter: role_config(),
+          explainer: role_config()
+        ]
   @type backend_config :: [
           provider: atom(),
           base_url: String.t(),
@@ -647,6 +761,174 @@ defmodule ZaimuTomo.LLMClient do
     ]
   end
 
+  @doc """
+  Classifies a document and extracts structured metadata from OCR markdown
+  using the configured `:interpreter` backend and the `interpret-document`
+  prompt.
+  """
+  @spec interpret_document(String.t()) :: {:ok, map(), map()} | {:error, term()}
+  def interpret_document(ocr_markdown) when is_binary(ocr_markdown) do
+    config = backend_config!(:interpreter)
+    model = req_llm_model!(config)
+    opts = Keyword.merge(req_llm_opts(config), interpreter_request_opts())
+    Logger.info("[LLM] Interpreting document with #{backend_summary(:interpreter, config)}")
+
+    case Langfuse.fetch_prompt("interpret-document", %{ocr_markdown: ocr_markdown}) do
+      {:ok, prompt} ->
+        span_llm(:interpret_document, :interpreter, model, fn ->
+          run_interpretation(model, prompt, opts, config)
+        end)
+
+      {:error, reason} ->
+        Logger.error("[LLM] Document interpretation prompt fetch failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp run_interpretation(model, prompt, opts, config) do
+    case ReqLLM.generate_object(model, prompt.content, @interpretation_schema, opts) do
+      {:ok, response} ->
+        with {:ok, object} <- structured_object_or_missing(response, :interpreter, config),
+             {:ok, validated} <- validate_interpretation_object(object, config) do
+          meta = %{
+            "interpreter_model" => model.id,
+            "interpreter_backend" => Atom.to_string(backend_for(:interpreter)),
+            "prompt_name" => prompt.name,
+            "prompt_version" => prompt.version
+          }
+
+          {:ok, validated, meta}
+        end
+
+      {:error, reason} ->
+        failure = request_failure(reason)
+
+        Logger.error(
+          "[LLM] Document interpretation request failed with #{backend_summary(:interpreter, config)}: #{inspect(failure)}"
+        )
+
+        {:error, failure}
+    end
+  end
+
+  defp validate_interpretation_object(object, config) do
+    changeset = DocumentInterpretation.payload_changeset(object)
+
+    if changeset.valid? do
+      {:ok, object}
+    else
+      errors = changeset_errors_to_string(changeset)
+
+      Logger.error(
+        "[LLM] Document interpretation failed validation with #{backend_summary(:interpreter, config)}: #{inspect(errors)}"
+      )
+
+      {:error, {:validation_failed, errors}}
+    end
+  end
+
+  @doc """
+  Generates a structured Document Brief candidate from a bounded Evidence Pack
+  payload using the configured `:explainer` backend and the `explain-document`
+  prompt.
+
+  Callers must still validate the returned map and all citation IDs against the
+  scoped `EvidencePack` via `BriefContract.validate/2` before persistence.
+  """
+  @spec explain_document(map()) :: {:ok, map(), map()} | {:error, term()}
+  def explain_document(evidence_pack_payload) when is_map(evidence_pack_payload) do
+    config = backend_config!(:explainer)
+    model = req_llm_model!(config)
+    opts = Keyword.merge(req_llm_opts(config), explainer_request_opts())
+    Logger.info("[LLM] Explaining document with #{backend_summary(:explainer, config)}")
+
+    case Langfuse.fetch_prompt("explain-document", %{
+           evidence_pack_json: Jason.encode!(evidence_pack_payload)
+         }) do
+      {:ok, prompt} ->
+        span_llm(:explain_document, :explainer, model, fn ->
+          run_explanation(model, prompt, opts, config)
+        end)
+
+      {:error, reason} ->
+        Logger.error("[LLM] Document explanation prompt fetch failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp run_explanation(model, prompt, opts, config) do
+    case ReqLLM.generate_object(model, prompt.content, @brief_schema, opts) do
+      {:ok, response} ->
+        with {:ok, object} <- structured_object_or_missing(response, :explainer, config) do
+          meta = %{
+            "explainer_model" => model.id,
+            "explainer_backend" => Atom.to_string(backend_for(:explainer)),
+            "prompt_name" => prompt.name,
+            "prompt_version" => prompt.version
+          }
+
+          {:ok, object, meta}
+        end
+
+      {:error, reason} ->
+        failure = request_failure(reason)
+
+        Logger.error(
+          "[LLM] Document explanation request failed with #{backend_summary(:explainer, config)}: #{inspect(failure)}"
+        )
+
+        {:error, failure}
+    end
+  end
+
+  defp structured_object_or_missing(response, role, config) do
+    case structured_object(response) do
+      {:ok, object} ->
+        {:ok, object}
+
+      {:error, :no_structured_output} ->
+        Logger.error(
+          "[LLM] #{role} response missing structured object with #{backend_summary(role, config)}"
+        )
+
+        {:error, :missing_structured_output}
+    end
+  end
+
+  @doc false
+  @spec interpreter_max_tokens() :: pos_integer()
+  def interpreter_max_tokens, do: role_max_tokens(:interpreter, @default_interpreter_max_tokens)
+
+  @doc false
+  @spec interpreter_receive_timeout() :: pos_integer()
+  def interpreter_receive_timeout,
+    do: role_receive_timeout(:interpreter, @default_interpreter_receive_timeout)
+
+  defp interpreter_request_opts do
+    [
+      max_tokens: interpreter_max_tokens(),
+      receive_timeout: interpreter_receive_timeout(),
+      max_retries: 0
+    ]
+  end
+
+  @doc false
+  @spec explainer_max_tokens() :: pos_integer()
+  def explainer_max_tokens, do: role_max_tokens(:explainer, @default_explainer_max_tokens)
+
+  @doc false
+  @spec explainer_receive_timeout() :: pos_integer()
+  def explainer_receive_timeout,
+    do: role_receive_timeout(:explainer, @default_explainer_receive_timeout)
+
+  defp explainer_request_opts do
+    [
+      max_tokens: explainer_max_tokens(),
+      receive_timeout: explainer_receive_timeout(),
+      max_retries: 0
+    ]
+  end
+
   defp role_max_tokens(role, default) do
     case role_config!(role) |> Keyword.get(:max_tokens) do
       max_tokens when is_integer(max_tokens) and max_tokens > 0 -> max_tokens
@@ -663,13 +945,13 @@ defmodule ZaimuTomo.LLMClient do
 
   @doc false
   @spec backend_for(role()) :: backend()
-  def backend_for(role) when role in [:extractor, :verifier] do
+  def backend_for(role) when role in @roles do
     role_config!(role) |> Keyword.fetch!(:backend) |> normalize_backend()
   end
 
   @doc false
   @spec model_for(role()) :: String.t()
-  def model_for(role) when role in [:extractor, :verifier] do
+  def model_for(role) when role in @roles do
     role_config!(role) |> Keyword.fetch!(:model)
   end
 
