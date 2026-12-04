@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Production backup with two-pass S3 export + raw SSH pg_dump + backup-side verification:
+#   1. Export RustFS objects via S3 API (immutable, checksummed) to capture objects
+#      present before the DB snapshot (including any deleted during pg_dump).
+#   2. Stream PostgreSQL schema + data over raw SSH/docker exec (no Kamal CLI banners)
+#      and validate SQL dump framing before uploading.
+#   3. Run a second immutable RustFS copy pass to capture objects uploaded between
+#      pass 1 and the pg_dump snapshot, then verify checksums.
+#   4. Verify every documents/ and statements/ object_key referenced in the dumped SQL
+#      exists in the exported backup destination (not just live storage).
+#
+# Note: For zero-race guarantees under concurrent upload+delete churn, quiesce
+# writes during the backup window (or run while traffic is quiet).
+#
+# Usage:
+#   BACKUP_DEST=/path/or/rclone-remote/zaimu-tomo scripts/prod-backup
+set -Eeuo pipefail
+
+: "${BACKUP_DEST:?BACKUP_DEST must be set (target directory or rclone remote path)}"
+
+if [ -f .kamal/secrets ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .kamal/secrets
+  set +a
+fi
+
+: "${KAMAL_SSH_USER:?KAMAL_SSH_USER must be set (or present in .kamal/secrets)}"
+: "${KAMAL_SSH_HOST:?KAMAL_SSH_HOST must be set (or present in .kamal/secrets)}"
+
+S3_BUCKET="${S3_BUCKET:-zaimu-tomo-prod}"
+STAMP="$(date -u +%Y-%m-%dT%H%M%SZ)"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+OBJECTS_DEST="${BACKUP_DEST}/${STAMP}/objects"
+
+TMP_DIR="$(mktemp -d "/tmp/zaimu-tomo-backup-${STAMP}.XXXXXX")"
+trap 'rm -rf "$TMP_DIR"' EXIT
+TMP_DUMP="${TMP_DIR}/postgres.sql.gz"
+DUMP_KEYS="${TMP_DIR}/dumped_keys.txt"
+BACKUP_KEYS="${TMP_DIR}/backup_keys.txt"
+MISSING_KEYS="${TMP_DIR}/missing_keys.txt"
+
+echo "=== [1/4] Exporting RustFS bucket ${S3_BUCKET} (pre-snapshot pass) ==="
+"${REPO_ROOT}/scripts/prod-rclone" copy --checksum --immutable \
+  "prod_rustfs:${S3_BUCKET}" "$OBJECTS_DEST"
+
+echo "=== [2/4] Dumping PostgreSQL (raw SSH docker exec, schema + data) ==="
+# Never use `kamal accessory exec` here: Kamal prints formatted host headers to stdout.
+ssh -T "$KAMAL_SSH_USER@$KAMAL_SSH_HOST" \
+  "docker exec zaimu-tomo-db pg_dump -U zaimu_tomo zaimu_tomo_prod" \
+  | gzip -c > "$TMP_DUMP"
+
+if ! gzip -t "$TMP_DUMP"; then
+  echo "ERROR: postgres.sql.gz failed gzip integrity check" >&2
+  exit 1
+fi
+
+FIRST_LINE="$(gzip -dc "$TMP_DUMP" | head -n 5 | grep -m1 '^-- PostgreSQL database dump' || true)"
+if [ -z "$FIRST_LINE" ]; then
+  echo "ERROR: postgres.sql.gz does not begin with a PostgreSQL dump header (stdout contaminated?)" >&2
+  exit 1
+fi
+
+rclone copyto --checksum "$TMP_DUMP" "${BACKUP_DEST}/${STAMP}/postgres.sql.gz"
+
+echo "=== [3/4] Exporting RustFS bucket ${S3_BUCKET} (post-snapshot delta + checksum check) ==="
+"${REPO_ROOT}/scripts/prod-rclone" copy --checksum --immutable \
+  "prod_rustfs:${S3_BUCKET}" "$OBJECTS_DEST"
+"${REPO_ROOT}/scripts/prod-rclone" check --checksum --one-way \
+  "prod_rustfs:${S3_BUCKET}" "$OBJECTS_DEST"
+
+echo "=== [4/4] Verifying every object_key in postgres.sql.gz exists in ${OBJECTS_DEST} ==="
+# Extract object keys (documents/<uuid>.<ext> and statements/<uuid>.<ext>) from the dump
+gzip -dc "$TMP_DUMP" \
+  | grep -oE '\b(documents|statements)/[A-Za-z0-9._-]+\b' \
+  | sort -u > "$DUMP_KEYS" || true
+
+rclone lsf -R --files-only "$OBJECTS_DEST" | sort -u > "$BACKUP_KEYS"
+comm -23 "$DUMP_KEYS" "$BACKUP_KEYS" > "$MISSING_KEYS"
+
+if [ -s "$MISSING_KEYS" ]; then
+  echo "ERROR: Backup incomplete — dumped rows reference objects absent from ${OBJECTS_DEST}:" >&2
+  cat "$MISSING_KEYS" >&2
+  exit 1
+fi
+
+echo "=== Backup complete and verified: ${BACKUP_DEST}/${STAMP} ($(wc -l < "$DUMP_KEYS") object keys checked) ==="

@@ -471,6 +471,62 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       end
     end
 
+    test "config/deploy.yml enforces Watchtower opt-out, VPN/loopback-only network exposure, healthcheck route, and overlay aliases" do
+      deploy_yml = File.read!(Path.join(@repo_root, "config/deploy.yml"))
+
+      # All 3 Kamal-managed containers (app, rustfs, db) must opt out of host Watchtower
+      watchtower_labels =
+        Regex.scan(~r/com\.centurylinklabs\.watchtower\.enable:\s*"false"/, deploy_yml)
+
+      assert length(watchtower_labels) == 3,
+             "Expected 3 Watchtower opt-out labels (app, rustfs, db) in config/deploy.yml"
+
+      uncommented_deploy = strip_elixir_comments(deploy_yml)
+
+      # Proxy binds to VPN IP only (never 0.0.0.0) and ssl stays off behind WireGuard
+      assert uncommented_deploy =~ ~r/ssl:\s*false/
+      assert uncommented_deploy =~ ~r/bind_ips:\s*\n\s*-\s*<%= ENV\.fetch\("KAMAL_PROXY_BIND_IP"/
+      refute uncommented_deploy =~ ~r/bind_ips:\s*\n(?:\s*-\s*[^\n]*\n)*\s*-\s*["']?0\.0\.0\.0/
+
+      # Healthcheck path matches an actual public GET route in the router
+      [_, health_path] = Regex.run(~r/healthcheck:\s*\n\s*path:\s*(\S+)/, deploy_yml)
+      assert MapSet.member?(@public_routes, {"GET", health_path})
+
+      # Postgres accessory binds loopback only; RustFS accessory publishes no host port
+      [_, rustfs_section, db_section] =
+        Regex.run(~r/^\s{2}rustfs:\n([\s\S]*?)^\s{2}db:\n([\s\S]*?)^aliases:/m, deploy_yml)
+
+      refute Regex.match?(~r/^\s+port:/m, rustfs_section),
+             "RustFS accessory must not publish a host port"
+
+      assert Regex.match?(~r/^\s+port:\s*"127\.0\.0\.1:\d+:5432"/m, db_section),
+             "Postgres accessory port must bind to 127.0.0.1 loopback only"
+
+      # Every Unix release overlay script has a matching Kamal alias
+      for overlay <- Path.wildcard(Path.join(@repo_root, "rel/overlays/bin/*")),
+          not String.ends_with?(overlay, ".bat") do
+        name = Path.basename(overlay)
+
+        assert Regex.match?(~r/^\s{2}#{Regex.escape(name)}:/m, deploy_yml),
+               "Release overlay bin/#{name} is missing a Kamal alias in config/deploy.yml"
+      end
+    end
+
+    test "executable ops scripts under scripts/ are executable and pass bash -n syntax check" do
+      scripts = Path.wildcard(Path.join(@repo_root, "scripts/*"))
+      assert scripts != []
+
+      for script <- scripts do
+        rel = Path.relative_to(script, @repo_root)
+        stat = File.stat!(script)
+
+        assert Bitwise.band(stat.mode, 0o111) != 0,
+               "#{rel} must have executable permissions (+x)"
+
+        {output, status} = System.cmd("bash", ["-n", script], stderr_to_stdout: true)
+        assert status == 0, "bash -n failed for #{rel}: #{output}"
+      end
+    end
   end
 
   defp strip_elixir_comments(source) do
