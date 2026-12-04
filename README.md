@@ -31,16 +31,6 @@ You review the results and approve what looks right — only then does it become
 
 _The name “Zaimu Tomo” (財務の友) comes from the Japanese words for “finance” and “friend,” where 財務 (zaimu) means “financial affairs” and 友 (tomo) means “friend” or “companion.”_
 
-## Documentation
-
-Architecture, infrastructure, deployment, and operations docs live in
-[`docs/`](docs/README.md):
-
-- [Architecture (arc42)](docs/architecture.md): system design, top-down
-- [Deployment](docs/deployment.md) and [Operations runbook](docs/operations.md)
-- [Configuration reference](docs/configuration.md): every environment variable
-- [AI backends](docs/local-ai.md): OCR, extractor, and verifier setup
-
 ## Run Locally
 
 You need Docker (for PostgreSQL and the local RustFS object store) and an
@@ -85,4 +75,4 @@ virtual-hosted provider uses `false`.
 
 ### AI configuration
 
-OCR always uses Mistral's Document OCR API, so set `MISTRAL_API_KEY` to process documents. The extractor and verifier each select an explicit backend and model with `AI_EXTRACTOR_BACKEND` / `AI_EXTRACTOR_MODEL` and `AI_VERIFIER_BACKEND` / `AI_VERIFIER_MODEL`. See [docs/local-ai.md](docs/local-ai.md) for setup, and [docs/configuration.md](docs/configuration.md) for optional Langfuse tracing and TypeSafe shadow verification.
+OCR always uses Mistral's Document OCR API, so set `MISTRAL_API_KEY` to process documents. The extractor and verifier each select an explicit backend and model with `AI_EXTRACTOR_BACKEND` / `AI_EXTRACTOR_MODEL` and `AI_VERIFIER_BACKEND` / `AI_VERIFIER_MODEL`. See [`config/runtime.exs`](config/runtime.exs) for all runtime environment variables and defaults (including Langfuse tracing and TypeSafe shadow verification).
