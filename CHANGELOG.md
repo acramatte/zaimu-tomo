@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.5.0](https://github.com/acramatte/zaimu-tomo/compare/v0.4.0...v0.5.0) (2026-12-04)
+
+
+### Features
+
+* enable :os_mon host telemetry and LiveDashboard OS Data tab ([15a9ec8](https://github.com/acramatte/zaimu-tomo/commit/15a9ec8b1b0962217db75a056d56e72760f82b97))
+* plot every balance snapshot on a date axis ([de638c1](https://github.com/acramatte/zaimu-tomo/commit/de638c169feb14a017383a1b466b028ac6411538))
+
+
+### Bug Fixes
+
+* list invoices still in review under the journal's Not booked filter ([69c91f8](https://github.com/acramatte/zaimu-tomo/commit/69c91f8d08fac73812349385e92e49341b67ba34))
+
+
+### Refactoring
+
+* prune unproven agent prose after blinded ablation eval ([778d1ea](https://github.com/acramatte/zaimu-tomo/commit/778d1ea22f475b512cc324c8c4fbe7618d26fbb6))
+
 ## [0.4.0](https://github.com/acramatte/zaimu-tomo/compare/v0.3.0...v0.4.0) (2026-12-02)
 
 
