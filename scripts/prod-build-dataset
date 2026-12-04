@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# Build a canonical dataset in production via ephemeral `kamal app exec`,
+# optionally injecting a local audit_overlay.jsonl file safely via base64.
+#
+# Usage:
+#   scripts/prod-build-dataset v001
+#   scripts/prod-build-dataset v001 datasets/audit_overlay.jsonl
+set -Eeuo pipefail
+
+if [ $# -lt 1 ] || [ $# -gt 2 ]; then
+  echo "Usage: $0 <version> [path/to/audit_overlay.jsonl]" >&2
+  exit 2
+fi
+
+VERSION="$1"
+OVERLAY_PATH="${2:-}"
+
+if ! [[ "$VERSION" =~ ^[A-Za-z0-9._-]+$ ]]; then
+  echo "Invalid dataset version: $VERSION" >&2
+  exit 2
+fi
+
+if [ -f .kamal/secrets ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .kamal/secrets
+  set +a
+fi
+
+if [ -n "$OVERLAY_PATH" ]; then
+  if [ ! -f "$OVERLAY_PATH" ]; then
+    echo "Overlay file not found: $OVERLAY_PATH" >&2
+    exit 1
+  fi
+  OVERLAY_B64=$(base64 -w 0 "$OVERLAY_PATH")
+  kamal app exec "bin/zaimu_tomo eval 'File.write!(\"/tmp/audit_overlay.jsonl\", Base.decode64!(\"${OVERLAY_B64}\")); {:ok, ov} = ZaimuTomo.Datasets.AuditOverlay.load(\"/tmp/audit_overlay.jsonl\"); true = map_size(ov) > 0; ZaimuTomo.Release.build_dataset!(version: \"${VERSION}\", output_dir: nil, upload_s3: true, enrich_langfuse: true, audit_overlay: \"/tmp/audit_overlay.jsonl\")'"
+else
+  kamal app exec "bin/zaimu_tomo eval 'ZaimuTomo.Release.build_dataset!(version: \"${VERSION}\", output_dir: nil, upload_s3: true, enrich_langfuse: true)'"
+fi

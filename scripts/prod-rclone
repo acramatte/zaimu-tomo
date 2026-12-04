@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+# Run rclone against production RustFS over an ephemeral SSH ControlMaster tunnel.
+# Defines an in-memory named remote `prod_rustfs:` via RCLONE_CONFIG_PROD_RUSTFS_*
+# so other S3 remotes (such as an off-host S3 backup destination) keep their own
+# endpoint, region, and credentials.
+#
+# Usage:
+#   scripts/prod-rclone ls "prod_rustfs:zaimu-tomo-prod/datasets"
+#   scripts/prod-rclone copy "prod_rustfs:zaimu-tomo-prod/datasets/v001" ./datasets/v001
+#   scripts/prod-rclone --allow-sync sync ...   # required to override Object Lock safety guard
+set -Eeuo pipefail
+
+allow_sync=false
+if [ "${1:-}" = "--allow-sync" ]; then
+  allow_sync=true
+  shift
+fi
+
+if [ $# -eq 0 ]; then
+  echo "Usage: $0 [--allow-sync] <rclone args...>" >&2
+  exit 2
+fi
+
+if [ "$allow_sync" = false ] && [ "$1" = "sync" ]; then
+  echo "Refusing 'rclone sync' against Object-Lock-enabled production bucket. Use 'copy'/'copyto' or pass --allow-sync." >&2
+  exit 2
+fi
+
+if [ -f .kamal/secrets ]; then
+  set -a
+  # shellcheck disable=SC1091
+  source .kamal/secrets
+  set +a
+fi
+
+: "${KAMAL_SSH_USER:?KAMAL_SSH_USER must be set (or present in .kamal/secrets)}"
+: "${KAMAL_SSH_HOST:?KAMAL_SSH_HOST must be set (or present in .kamal/secrets)}"
+: "${S3_SECRET_ACCESS_KEY:?S3_SECRET_ACCESS_KEY must be set (or present in .kamal/secrets)}"
+
+LOCAL_PORT="${LOCAL_PORT:-19009}"
+S3_ACCESS_KEY_ID="${S3_ACCESS_KEY_ID:-zaimu_tomo}"
+S3_REGION="${S3_REGION:-eu-central-1}"
+SOCK="/tmp/rustfs-tunnel-$$.sock"
+
+cleanup() {
+  if [ -S "$SOCK" ]; then
+    ssh -S "$SOCK" -O exit "$KAMAL_SSH_USER@$KAMAL_SSH_HOST" >/dev/null 2>&1 || true
+  fi
+}
+trap cleanup EXIT
+
+RUSTFS_IP=$(ssh "$KAMAL_SSH_USER@$KAMAL_SSH_HOST" \
+  "docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' zaimu-tomo-rustfs | awk '{print \$1}'")
+
+if [ -z "$RUSTFS_IP" ]; then
+  echo "Could not resolve zaimu-tomo-rustfs container IP on $KAMAL_SSH_HOST" >&2
+  exit 1
+fi
+
+ssh -f -N -M -S "$SOCK" \
+  -o ExitOnForwardFailure=yes \
+  -L "${LOCAL_PORT}:${RUSTFS_IP}:9000" \
+  "$KAMAL_SSH_USER@$KAMAL_SSH_HOST"
+
+export RCLONE_CONFIG_PROD_RUSTFS_TYPE=s3
+export RCLONE_CONFIG_PROD_RUSTFS_PROVIDER=Other
+export RCLONE_CONFIG_PROD_RUSTFS_ENDPOINT="http://localhost:${LOCAL_PORT}"
+export RCLONE_CONFIG_PROD_RUSTFS_REGION="$S3_REGION"
+export RCLONE_CONFIG_PROD_RUSTFS_FORCE_PATH_STYLE=true
+export RCLONE_CONFIG_PROD_RUSTFS_ACCESS_KEY_ID="$S3_ACCESS_KEY_ID"
+export RCLONE_CONFIG_PROD_RUSTFS_SECRET_ACCESS_KEY="$S3_SECRET_ACCESS_KEY"
+
+rclone "$@"
