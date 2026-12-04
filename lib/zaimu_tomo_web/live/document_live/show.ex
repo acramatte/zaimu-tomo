@@ -12,13 +12,18 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
 
   alias ZaimuTomo.Accounting
   alias ZaimuTomo.Accounting.TaxDeductionClaim
+  alias ZaimuTomo.DocumentEvidence
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.ExtractedData
   alias ZaimuTomo.Documents
+  alias ZaimuTomo.Matters
   alias ZaimuTomo.MediaPreview
   alias ZaimuTomo.Review
   alias ZaimuTomo.Review.ReviewDecision
   alias ZaimuTomoWeb.DocumentLive.Duplicates
+  alias ZaimuTomoWeb.DocumentLive.IntelligenceComponents
 
   @data_fields ~w(issuer amount currency invoice_date invoice_number reason_for_payment)
   # journal_entries.amount_cents is a 4-byte integer.
@@ -29,6 +34,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     if connected?(socket) do
       Documents.subscribe_documents(socket.assigns.current_scope)
       DocumentProcessing.subscribe_events(socket.assigns.current_scope)
+      DocumentIntelligence.subscribe(socket.assigns.current_scope)
     end
 
     document = Documents.get_document_with_content!(socket.assigns.current_scope, id)
@@ -41,6 +47,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       |> assign(:preview_kind, preview_kind(document))
       |> assign(:categories, Accounting.list_categories(socket.assigns.current_scope))
       |> assign(:show_rejection_form, false)
+      |> assign(:show_interpretation_form?, false)
       |> assign(:feedback_value, nil)
       |> load_document(document)
 
@@ -346,6 +353,29 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
               extracted_content={@extracted_content}
             />
         <% end %>
+
+        <IntelligenceComponents.brief_card
+          document={@document}
+          stage={@stage}
+          processing_state={@processing_state}
+          has_ocr_text?={@has_ocr_text?}
+          brief={@brief}
+          citations_by_excerpt_id={@citations_by_excerpt_id}
+        />
+
+        <IntelligenceComponents.interpretation_card
+          interpretation_state={@interpretation_state}
+          show_correction_form?={@show_interpretation_form?}
+          correction_values={@interpretation_correction_values}
+        />
+
+        <IntelligenceComponents.matters_and_relationships_card
+          document={@document}
+          linked_matters={@linked_matters}
+          available_matters={@available_matters}
+          relationships={@relationships}
+          other_documents={@other_documents}
+        />
       </div>
     </div>
     """
@@ -909,6 +939,164 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     end
   end
 
+  def handle_event("refresh_brief", _params, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    case Briefs.mark_pending(scope, document.id) do
+      {:ok, _brief} ->
+        _ = DocumentIntelligence.enqueue_for_document(document.id, scope.user.id)
+        {:noreply, socket |> put_flash(:info, "Draft explanation refresh queued") |> reload()}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not start brief refresh")}
+    end
+  end
+
+  def handle_event("brief_feedback", %{"helpful" => helpful}, socket)
+      when helpful in ["true", "false"] do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    case Briefs.record_feedback(scope, document.id, helpful == "true") do
+      {:ok, _brief} ->
+        {:noreply, socket |> put_flash(:info, "Feedback saved") |> reload()}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not save feedback")}
+    end
+  end
+
+  def handle_event("toggle_interpretation_form", _params, socket) do
+    {:noreply,
+     assign(socket, :show_interpretation_form?, !socket.assigns.show_interpretation_form?)}
+  end
+
+  def handle_event("save_interpretation_correction", %{"interpretation" => params}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    attrs = %{
+      "document_role" => blank_to_nil(params["document_role"]),
+      "document_date" => blank_to_nil(params["document_date"]),
+      "issuer" => blank_to_nil(params["issuer"]),
+      "subject_label" => blank_to_nil(params["subject_label"])
+    }
+
+    case DocumentIntelligence.save_user_interpretation(scope, document.id, attrs) do
+      {:ok, _interp} ->
+        {:noreply,
+         socket
+         |> assign(:show_interpretation_form?, false)
+         |> put_flash(:info, "Interpretation correction saved")
+         |> reload()}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not save correction: #{error_summary(changeset)}")}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Document not found")}
+    end
+  end
+
+  def handle_event(
+        "link_existing_matter",
+        %{"matter_link" => %{"matter_id" => matter_id}},
+        socket
+      ) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    with {id, ""} <- Integer.parse(to_string(matter_id)),
+         {:ok, _link} <- Matters.link_document(scope, id, document.id) do
+      {:noreply, socket |> put_flash(:info, "Linked to matter") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not link to matter")}
+    end
+  end
+
+  def handle_event("create_and_link_matter", %{"new_matter" => params}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    with {:ok, matter} <- Matters.create_matter(scope, params),
+         {:ok, _link} <- Matters.link_document(scope, matter.id, document.id) do
+      {:noreply, socket |> put_flash(:info, "Matter created and linked") |> reload()}
+    else
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not create matter: #{error_summary(changeset)}")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not create matter")}
+    end
+  end
+
+  def handle_event("confirm_matter_link", %{"id" => link_id}, socket) do
+    with {id, ""} <- Integer.parse(to_string(link_id)),
+         {:ok, _link} <- Matters.confirm_matter_document(socket.assigns.current_scope, id) do
+      {:noreply, socket |> put_flash(:info, "Matter link confirmed") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not confirm matter link")}
+    end
+  end
+
+  def handle_event("reject_matter_link", %{"id" => link_id}, socket) do
+    with {id, ""} <- Integer.parse(to_string(link_id)),
+         {:ok, _link} <- Matters.reject_matter_document(socket.assigns.current_scope, id) do
+      {:noreply, socket |> put_flash(:info, "Matter suggestion rejected") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not reject matter suggestion")}
+    end
+  end
+
+  def handle_event("unlink_matter", %{"matter_id" => matter_id}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    with {id, ""} <- Integer.parse(to_string(matter_id)),
+         {:ok, _link} <- Matters.unlink_document(scope, id, document.id) do
+      {:noreply, socket |> put_flash(:info, "Unlinked from matter") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not unlink from matter")}
+    end
+  end
+
+  def handle_event("create_relationship", %{"relationship" => params}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    attrs = %{
+      "source_document_id" => document.id,
+      "target_document_id" => params["target_document_id"],
+      "relationship_type" => params["relationship_type"]
+    }
+
+    case Matters.create_relationship(scope, attrs) do
+      {:ok, _rel} ->
+        {:noreply, socket |> put_flash(:info, "Document relationship saved") |> reload()}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not link documents: #{error_summary(changeset)}")}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Target document not found")}
+    end
+  end
+
+  def handle_event("confirm_relationship", %{"id" => rel_id}, socket) do
+    with {id, ""} <- Integer.parse(to_string(rel_id)),
+         {:ok, _rel} <- Matters.confirm_relationship(socket.assigns.current_scope, id) do
+      {:noreply, socket |> put_flash(:info, "Relationship confirmed") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not confirm relationship")}
+    end
+  end
+
+  def handle_event("reject_relationship", %{"id" => rel_id}, socket) do
+    with {id, ""} <- Integer.parse(to_string(rel_id)),
+         {:ok, _rel} <- Matters.reject_relationship(socket.assigns.current_scope, id) do
+      {:noreply, socket |> put_flash(:info, "Relationship suggestion rejected") |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, "Could not reject relationship")}
+    end
+  end
+
   # ── PubSub and refresh ─────────────────────────────────────────────────────
 
   @impl true
@@ -1109,6 +1297,53 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     |> assign(:amount_error, nil)
     |> assign_values(initial_values(socket, stage, original_values, rd))
     |> assign_current_duplicates()
+    |> assign_intelligence(document)
+  end
+
+  defp assign_intelligence(socket, document) do
+    scope = socket.assigns.current_scope
+    has_ocr_text? = not is_nil(DocumentEvidence.get_latest_text(scope, document.id))
+    %{brief: brief, citations_by_excerpt_id: citations} = Briefs.get_brief(scope, document.id)
+    interp_state = DocumentIntelligence.get_effective_interpretation(scope, document.id)
+    linked_matters = Matters.list_matters_for_document(scope, document.id)
+    linked_matter_ids = MapSet.new(linked_matters, & &1.matter.id)
+
+    available_matters =
+      scope
+      |> Matters.list_matters()
+      |> Enum.reject(&MapSet.member?(linked_matter_ids, &1.id))
+
+    relationships = Matters.list_relationships_for_document(scope, document.id)
+
+    other_documents =
+      scope
+      |> Documents.list_documents()
+      |> Enum.reject(&(&1.id == document.id))
+
+    socket
+    |> assign(:has_ocr_text?, has_ocr_text?)
+    |> assign(:brief, brief)
+    |> assign(:citations_by_excerpt_id, citations)
+    |> assign(:interpretation_state, interp_state)
+    |> assign(:interpretation_correction_values, correction_values_for(interp_state.effective))
+    |> assign(:linked_matters, linked_matters)
+    |> assign(:available_matters, available_matters)
+    |> assign(:relationships, relationships)
+    |> assign(:other_documents, other_documents)
+  end
+
+  defp correction_values_for(nil) do
+    %{"document_role" => "other", "document_date" => "", "issuer" => "", "subject_label" => ""}
+  end
+
+  defp correction_values_for(effective) do
+    %{
+      "document_role" => effective.document_role || "other",
+      "document_date" =>
+        if(effective.document_date, do: Date.to_iso8601(effective.document_date), else: ""),
+      "issuer" => effective.issuer || "",
+      "subject_label" => effective.subject_label || ""
+    }
   end
 
   # A refresh while the form is open (a PubSub broadcast) keeps what the

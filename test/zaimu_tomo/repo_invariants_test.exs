@@ -297,6 +297,7 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       workers = [
         ZaimuTomo.DocumentProcessing.OCRJob,
         ZaimuTomo.DocumentProcessing.VerificationJob,
+        ZaimuTomo.DocumentIntelligence.Worker,
         ZaimuTomo.Statements.ExtractJob
       ]
 

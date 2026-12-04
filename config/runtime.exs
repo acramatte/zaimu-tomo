@@ -99,7 +99,8 @@ if config_env() != :test do
     queues: [
       documents: parse_integer_env.("OBAN_DOCUMENTS_CONCURRENCY", 2, 1),
       typesafe: parse_integer_env.("TYPESAFE_MAX_CONCURRENCY", 2, 1),
-      statements: parse_integer_env.("OBAN_STATEMENTS_CONCURRENCY", 1, 1)
+      statements: parse_integer_env.("OBAN_STATEMENTS_CONCURRENCY", 1, 1),
+      intelligence: parse_integer_env.("OBAN_INTELLIGENCE_CONCURRENCY", 1, 1)
     ]
 end
 
@@ -113,6 +114,9 @@ default_verifier =
     do: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b"],
     else: [backend: :flm, model: "phi4-mini-it:4b"]
 
+default_interpreter = default_extractor
+default_explainer = default_verifier
+
 # The verifier is often a reasoning model (e.g. qwen/qwen3.6-35b-a3b) that
 # spends output tokens on chain-of-thought BEFORE emitting the structured
 # JSON. A small hard cap truncates it mid-reasoning (finish_reason: :length,
@@ -125,6 +129,9 @@ default_verifier_max_tokens = 4096
 # with finish_reason: :length and no structured object.
 default_extractor_max_tokens = 8192
 
+default_interpreter_max_tokens = 4096
+default_explainer_max_tokens = 4096
+
 # Extraction responses are not streamed, so the whole generation must fit in one
 # receive window. ReqLLM's 30s default cuts off long generations.
 default_extractor_receive_timeout = 120_000
@@ -132,6 +139,9 @@ default_extractor_receive_timeout = 120_000
 # Verification responses are not streamed either, and the reasoning verifier
 # can run past the 30s default before emitting its JSON.
 default_verifier_receive_timeout = 120_000
+
+default_interpreter_receive_timeout = 120_000
+default_explainer_receive_timeout = 120_000
 
 config :zaimu_tomo, :ai_workflow,
   extractor: [
@@ -157,6 +167,36 @@ config :zaimu_tomo, :ai_workflow,
       System.get_env(
         "AI_VERIFIER_RECEIVE_TIMEOUT",
         Integer.to_string(default_verifier_receive_timeout)
+      )
+      |> String.to_integer()
+  ],
+  interpreter: [
+    backend:
+      System.get_env("AI_INTERPRETER_BACKEND", Atom.to_string(default_interpreter[:backend])),
+    model: System.get_env("AI_INTERPRETER_MODEL", default_interpreter[:model]),
+    max_tokens:
+      System.get_env(
+        "AI_INTERPRETER_MAX_TOKENS",
+        Integer.to_string(default_interpreter_max_tokens)
+      )
+      |> String.to_integer(),
+    receive_timeout:
+      System.get_env(
+        "AI_INTERPRETER_RECEIVE_TIMEOUT",
+        Integer.to_string(default_interpreter_receive_timeout)
+      )
+      |> String.to_integer()
+  ],
+  explainer: [
+    backend: System.get_env("AI_EXPLAINER_BACKEND", Atom.to_string(default_explainer[:backend])),
+    model: System.get_env("AI_EXPLAINER_MODEL", default_explainer[:model]),
+    max_tokens:
+      System.get_env("AI_EXPLAINER_MAX_TOKENS", Integer.to_string(default_explainer_max_tokens))
+      |> String.to_integer(),
+    receive_timeout:
+      System.get_env(
+        "AI_EXPLAINER_RECEIVE_TIMEOUT",
+        Integer.to_string(default_explainer_receive_timeout)
       )
       |> String.to_integer()
   ]

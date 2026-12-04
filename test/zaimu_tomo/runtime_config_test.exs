@@ -18,6 +18,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     TYPESAFE_MAX_CONCURRENCY
     OBAN_DOCUMENTS_CONCURRENCY
     OBAN_STATEMENTS_CONCURRENCY
+    OBAN_INTELLIGENCE_CONCURRENCY
     LANGFUSE_PUBLIC_KEY
     LANGFUSE_SECRET_KEY
     LANGFUSE_BASE_URL
@@ -91,6 +92,19 @@ defmodule ZaimuTomo.RuntimeConfigTest do
                  &read_oban_queues/0
   end
 
+  test "sizes the intelligence queue from OBAN_INTELLIGENCE_CONCURRENCY, one by default" do
+    assert read_oban_queues()[:intelligence] == 1
+
+    System.put_env("OBAN_INTELLIGENCE_CONCURRENCY", "2")
+    assert read_oban_queues()[:intelligence] == 2
+
+    System.put_env("OBAN_INTELLIGENCE_CONCURRENCY", "0")
+
+    assert_raise ArgumentError,
+                 "OBAN_INTELLIGENCE_CONCURRENCY must be an integer greater than or equal to 1",
+                 &read_oban_queues/0
+  end
+
   test "rejects malformed review thresholds" do
     System.put_env("TYPESAFE_REVIEW_THRESHOLD", "not-a-probability")
 
@@ -122,6 +136,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert OCRJob in workers
     assert ExtractJob in workers
     assert TypeSafeVerification.Worker in workers
+    assert ZaimuTomo.DocumentIntelligence.Worker in workers
 
     for worker <- [OCRJob, ExtractJob] do
       timeout_ms = worker.timeout(%Oban.Job{})

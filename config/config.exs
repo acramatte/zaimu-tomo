@@ -33,7 +33,9 @@ config :zaimu_tomo, :mistral,
 # configuration at boot from environment variables in every environment.
 config :zaimu_tomo, :ai_workflow,
   extractor: [backend: :flm, model: "gemma4-it:e4b"],
-  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096]
+  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096],
+  interpreter: [backend: :flm, model: "gemma4-it:e4b", max_tokens: 4096],
+  explainer: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096]
 
 config :zaimu_tomo, :typesafe,
   enabled: false,
@@ -51,12 +53,14 @@ config :zaimu_tomo, :typesafe,
 # CONCURRENCY in config/runtime.exs). The typesafe queue bounds concurrent
 # TypeSafe shadow verification runs (see TYPESAFE_MAX_CONCURRENCY). The
 # statements queue reads uploaded statements one at a time by default (see
-# OBAN_STATEMENTS_CONCURRENCY): a statement is one LLM call per page.
+# OBAN_STATEMENTS_CONCURRENCY): a statement is one LLM call per page. The
+# intelligence queue runs fail-open document interpretation and brief
+# generation independently of OCR (see OBAN_INTELLIGENCE_CONCURRENCY).
 # testing: :manual in config/test.exs.
 config :zaimu_tomo, Oban,
   engine: Oban.Engines.Basic,
   repo: ZaimuTomo.Repo,
-  queues: [documents: 2, typesafe: 2, statements: 1],
+  queues: [documents: 2, typesafe: 2, statements: 1, intelligence: 1],
   plugins: [
     # Keep finished jobs a week for debugging/audit of retries.
     {Oban.Pruner, max_age: 7 * 24 * 60 * 60},

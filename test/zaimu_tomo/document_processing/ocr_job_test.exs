@@ -279,6 +279,82 @@ defmodule ZaimuTomo.DocumentProcessing.OCRJobTest do
       # No additional row was appended.
       assert [_] = Repo.all(ExtractedContent)
     end
+
+    test "OCR success followed by extraction validation failure persists OCR text and enqueues intelligence" do
+      scope = user_scope_fixture()
+      document = document_fixture(scope, %{object_key: "documents/tax-letter.pdf"})
+      Storage.put_object("documents/tax-letter.pdf", "letter bytes")
+
+      stub_mistral(fn conn ->
+        case conn.request_path do
+          "/v1/files" ->
+            Req.Test.json(conn, %{"id" => "file-1"})
+
+          "/v1/files/file-1/url" ->
+            Req.Test.json(conn, %{"url" => "https://example.test/file-1.pdf"})
+
+          "/v1/ocr" ->
+            Req.Test.json(conn, %{
+              "model" => "mistral-ocr-2505",
+              "pages" => [
+                %{
+                  "index" => 0,
+                  "markdown" => "Steueramt Zürich: Information letter with no payable amount."
+                }
+              ]
+            })
+        end
+      end)
+
+      original_workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+      original_ollama = Application.fetch_env!(:zaimu_tomo, :ollama)
+
+      Application.put_env(
+        :zaimu_tomo,
+        :ai_workflow,
+        Keyword.put(original_workflow, :extractor, backend: :ollama, model: "letter-fail")
+      )
+
+      Application.put_env(
+        :zaimu_tomo,
+        :ollama,
+        Keyword.put(original_ollama, :req_options, plug: {Req.Test, :letter_llm_stub})
+      )
+
+      on_exit(fn ->
+        Application.put_env(:zaimu_tomo, :ai_workflow, original_workflow)
+        Application.put_env(:zaimu_tomo, :ollama, original_ollama)
+      end)
+
+      Req.Test.stub(:letter_llm_stub, fn conn ->
+        Req.Test.json(conn, %{
+          "id" => "resp-1",
+          "model" => "letter-fail",
+          "choices" => [
+            %{
+              "index" => 0,
+              "message" => %{
+                "role" => "assistant",
+                "content" => Jason.encode!(%{issuer: "Steueramt Zürich"})
+              },
+              "finish_reason" => "stop"
+            }
+          ]
+        })
+      end)
+
+      assert :ok = perform_job(OCRJob, args_for(document), attempt: 1, max_attempts: 5)
+
+      assert [%ExtractedContent{status: "failed"}] = Repo.all(ExtractedContent)
+      assert {:ok, doc_text} = ZaimuTomo.DocumentEvidence.fetch_text(scope, document.id)
+      assert doc_text.body =~ "Information letter with no payable amount."
+
+      assert_enqueued(
+        worker: ZaimuTomo.DocumentIntelligence.Worker,
+        queue: :intelligence,
+        args: %{document_id: document.id, user_id: scope.user.id}
+      )
+    end
   end
 
   defp args_for(document) do

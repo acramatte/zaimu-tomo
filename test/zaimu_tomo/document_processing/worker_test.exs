@@ -455,6 +455,81 @@ defmodule ZaimuTomo.DocumentProcessing.WorkerTest do
     end
   end
 
+  describe "document evidence persistence and fail-open intelligence enqueue" do
+    test "persists OCR text and enqueues intelligence job on extraction success" do
+      scope = user_scope_fixture(user_fixture())
+      document = document_fixture(scope, %{})
+
+      raw_ocr = %{
+        "model" => "mistral-ocr-2505",
+        "pages" => [%{"index" => 0, "markdown" => "Invoice #101 total CHF 42.00"}]
+      }
+
+      assert {:ok, content} =
+               Worker.persist_and_emit_success(
+                 document,
+                 extracted_data(),
+                 raw_ocr,
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      assert {:ok, doc_text} = ZaimuTomo.DocumentEvidence.fetch_text(scope, document.id)
+      assert doc_text.extracted_content_id == content.id
+      assert doc_text.body == "Invoice #101 total CHF 42.00"
+      assert length(doc_text.excerpts) == 1
+
+      assert_enqueued(
+        worker: ZaimuTomo.DocumentIntelligence.Worker,
+        queue: :intelligence,
+        args: %{document_id: document.id, user_id: scope.user.id}
+      )
+    end
+
+    test "persists OCR text and enqueues intelligence job when extraction fails after OCR succeeded" do
+      scope = user_scope_fixture(user_fixture())
+      document = document_fixture(scope, %{filename: "tax-letter.pdf"})
+
+      raw_ocr = %{
+        "model" => "mistral-ocr-2505",
+        "pages" => [
+          %{"index" => 0, "markdown" => "Steueramt Zürich — Definitive Veranlagung 2025"}
+        ]
+      }
+
+      assert {:ok, content} =
+               Worker.persist_and_emit_failure(
+                 document,
+                 {:validation_failed, %{amount_to_pay_cents: ["can't be blank"]}},
+                 nil,
+                 raw_ocr_response: raw_ocr
+               )
+
+      assert content.status == "failed"
+      assert {:ok, doc_text} = ZaimuTomo.DocumentEvidence.fetch_text(scope, document.id)
+      assert doc_text.extracted_content_id == content.id
+      assert doc_text.body =~ "Definitive Veranlagung 2025"
+
+      assert_enqueued(
+        worker: ZaimuTomo.DocumentIntelligence.Worker,
+        queue: :intelligence,
+        args: %{document_id: document.id, user_id: scope.user.id}
+      )
+    end
+
+    test "persists no OCR text and enqueues no intelligence job when OCR itself failed" do
+      scope = user_scope_fixture(user_fixture())
+      document = document_fixture(scope, %{})
+
+      assert {:ok, _content} =
+               Worker.persist_and_emit_failure(document, {:ocr_upload_failed, :enoent})
+
+      assert {:error, :not_found} = ZaimuTomo.DocumentEvidence.fetch_text(scope, document.id)
+      refute_enqueued(worker: ZaimuTomo.DocumentIntelligence.Worker)
+    end
+  end
+
   defp insert_failed_extraction(document) do
     ExtractedContentContext.create_extracted_content(%{
       document_id: document.id,

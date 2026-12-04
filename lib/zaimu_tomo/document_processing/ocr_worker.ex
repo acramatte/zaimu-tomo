@@ -24,6 +24,9 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   durable `OCRJob` for retry.
   """
 
+  alias ZaimuTomo.DocumentEvidence
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.DocumentOCR
   alias ZaimuTomo.DocumentProcessing.ExtractedContentContext
@@ -44,8 +47,10 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
 
   Returns `{:ok, %ExtractedContent{}}` when a success row was persisted,
   `{:error, :already_processed | :document_deleted}` when the terminal write
-  was superseded or the document is gone, or `{:error, reason}` without
-  persisting anything so the caller can retry or record a single failure.
+  was superseded or the document is gone, `{:error, {:after_ocr, reason, raw_ocr_response}}`
+  when OCR succeeded but invoice extraction failed (so the caller can still
+  persist the OCR source text on the terminal failure write), or `{:error, reason}`
+  without persisting anything so the caller can retry or record a single failure.
   """
   def run(%{
         document: %{object_key: object_key} = document,
@@ -59,18 +64,22 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
         {:ok, temporary_path} ->
           try do
             with {:ok, ^temporary_path} <- Storage.get_object(object_key, temporary_path),
-                 {:ok, markdown, raw_llm_response} <- DocumentOCR.process(temporary_path),
-                 {:ok, extracted_data, extraction_meta} <-
-                   ZaimuTomo.LLMClient.extract_invoice_with_meta(markdown, currency_hint) do
-              persist_and_emit_success(
-                document,
-                extracted_data,
-                raw_llm_response,
-                trace_id,
-                currency_hint,
-                extraction_meta,
-                expected_extraction_id
-              )
+                 {:ok, markdown, raw_llm_response} <- DocumentOCR.process(temporary_path) do
+              case ZaimuTomo.LLMClient.extract_invoice_with_meta(markdown, currency_hint) do
+                {:ok, extracted_data, extraction_meta} ->
+                  persist_and_emit_success(
+                    document,
+                    extracted_data,
+                    raw_llm_response,
+                    trace_id,
+                    currency_hint,
+                    extraction_meta,
+                    expected_extraction_id
+                  )
+
+                {:error, reason} ->
+                  {:error, {:after_ocr, reason, raw_llm_response}}
+              end
             end
           after
             File.rm(temporary_path)
@@ -83,9 +92,10 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   end
 
   @doc """
-  Appends a success row with its pending review and verification, enqueues
-  the `VerificationJob` (and the TypeSafe shadow when enabled), then
-  broadcasts `:success`.
+  Appends a success row with its pending review and verification, persists
+  durable OCR source text whenever OCR pages are present, enqueues the
+  `VerificationJob` (and the TypeSafe shadow / document-intelligence jobs),
+  then broadcasts `:success`.
   """
   def persist_and_emit_success(
         document,
@@ -122,6 +132,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
         # between commit and enqueue.
         enqueue_verification(content)
         enqueue_typesafe_shadow(content, currency_hint)
+        persist_evidence_and_enqueue_intelligence(content, raw_llm_response)
         content
       else
         {:error, changeset} -> Repo.rollback({:persistence_failed, changeset.errors})
@@ -156,8 +167,9 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   end
 
   @doc """
-  Appends a failed extraction and its failed review decision, then broadcasts
-  `:failed`.
+  Appends a failed extraction and its failed review decision, persists OCR
+  source text (and enqueues document intelligence) when `raw_ocr_response` is
+  provided in `opts`, then broadcasts `:failed`.
 
   Returns `{:error, :already_processed}` when a newer row exists than
   `expected_extraction_id`. With `unless_live_run: true`, which a discarded
@@ -165,6 +177,8 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   processing started that run after the discard and expects the current row.
   """
   def persist_and_emit_failure(document, error, expected_extraction_id \\ nil, opts \\ []) do
+    raw_ocr_response = Keyword.get(opts, :raw_ocr_response)
+
     error_details = %{
       "type" => error_type(error),
       "message" => error_message(error),
@@ -179,6 +193,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
       user_id: document.user_id,
       # Empty map - will fail validation as expected
       extracted_data: %{},
+      raw_llm_response: raw_ocr_response,
       analysis: %{
         "error" => "Extraction failed",
         "attempted_at" => DateTime.utc_now()
@@ -195,6 +210,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
 
       with {:ok, content} <- ExtractedContentContext.create_extracted_content(extraction_params),
            {:ok, _review_decision} <- Review.create_failed_decision(content, error) do
+        maybe_persist_evidence_and_enqueue(content, raw_ocr_response)
         content
       else
         {:error, changeset} -> Repo.rollback({:persistence_failed, changeset.errors})
@@ -306,6 +322,60 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
       Logger.debug("[TypeSafe] Shadow verification skipped")
     end
   end
+
+  # Evidence persistence and intelligence job enqueueing are strictly fail-open:
+  # neither may ever roll back or delay invoice extraction or failure recording.
+  defp maybe_persist_evidence_and_enqueue(content, raw_ocr_response)
+       when is_map(raw_ocr_response),
+       do: persist_evidence_and_enqueue_intelligence(content, raw_ocr_response)
+
+  defp maybe_persist_evidence_and_enqueue(_content, _raw_ocr_response), do: :ok
+
+  defp persist_evidence_and_enqueue_intelligence(content, raw_ocr_response) do
+    Repo.query!("SAVEPOINT document_evidence_persist")
+
+    case DocumentEvidence.persist_from_ocr_response(content, raw_ocr_response) do
+      {:ok, _doc_text} ->
+        Repo.query!("RELEASE SAVEPOINT document_evidence_persist")
+        Briefs.mark_stale_for_document(content.document_id)
+        enqueue_intelligence(content)
+
+      {:skip, _reason} ->
+        Repo.query!("RELEASE SAVEPOINT document_evidence_persist")
+        :ok
+
+      {:error, reason} ->
+        Repo.query!("ROLLBACK TO SAVEPOINT document_evidence_persist")
+
+        Logger.warning(
+          "[DocumentEvidence] Failed to persist OCR text for document #{content.document_id}: #{inspect(reason)}"
+        )
+
+        :ok
+    end
+  end
+
+  defp enqueue_intelligence(%{document_id: document_id, user_id: user_id})
+       when is_integer(user_id) do
+    Repo.query!("SAVEPOINT intelligence_enqueue")
+
+    case DocumentIntelligence.enqueue_for_document(document_id, user_id) do
+      {:ok, _job} ->
+        Repo.query!("RELEASE SAVEPOINT intelligence_enqueue")
+        :ok
+
+      {:error, %Ecto.Changeset{}} ->
+        Repo.query!("ROLLBACK TO SAVEPOINT intelligence_enqueue")
+
+        Logger.warning(
+          "[DocumentIntelligence] Intelligence job enqueue failed for document #{document_id}"
+        )
+
+        :ok
+    end
+  end
+
+  defp enqueue_intelligence(_content), do: :ok
 
   # Error handling helper functions
   defp error_type(error) when is_tuple(error),
