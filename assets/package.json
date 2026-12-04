@@ -1,0 +1,8 @@
+{
+  "name": "zaimu-tomo-assets",
+  "private": true,
+  "description": "Test-only Node tooling. The app bundle is built by the esbuild and tailwind mix tasks, not npm.",
+  "devDependencies": {
+    "playwright": "1.64.1"
+  }
+}

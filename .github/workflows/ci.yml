@@ -96,6 +96,74 @@ jobs:
       - name: Run tests
         run: mix test
 
+  e2e:
+    name: Browser end-to-end tests
+    runs-on: ubuntu-26.04
+
+    services:
+      postgres:
+        image: postgres:18.1
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: zaimu_tomo_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+
+      - name: Set up Elixir
+        id: beam
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          elixir-version: "1.20"
+          otp-version: "28"
+
+      - name: Cache dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Install Playwright and Chromium
+        run: |
+          npm ci --prefix assets
+          npm exec --prefix assets playwright -- install chromium --with-deps --only-shell
+
+      - name: Build assets
+        run: mix do assets.setup + assets.build
+
+      - name: Set up database
+        run: mix ecto.create && mix ecto.migrate
+
+      # On failure, rerun only the failed tests with traces and screenshots.
+      - name: Run browser tests
+        env:
+          RUN_E2E: "true"
+        run: mix test test/e2e || if [[ $? = 2 ]]; then PW_TRACE=true PW_SCREENSHOT=true mix test test/e2e --failed; else false; fi
+
+      - name: Upload Playwright traces and screenshots
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-failures
+          path: |
+            traces
+            screenshots
+          if-no-files-found: ignore
+
   security-audit:
     name: Dependency security audit (advisory, non-blocking)
     runs-on: ubuntu-26.04

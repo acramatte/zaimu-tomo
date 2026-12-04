@@ -74,6 +74,8 @@ defmodule ZaimuTomo.MixProject do
       {:phoenix_live_reload, "~> 1.2", only: :dev},
       {:phoenix_live_view, "~> 1.2.12"},
       {:lazy_html, ">= 0.1.0", only: :test},
+      # Browser end-to-end tests: RUN_E2E=true mix test test/e2e
+      {:phoenix_test_playwright, "~> 0.19.0", only: :test, runtime: false},
       {:testcontainers, "~> 2.4", only: :test},
       # Keep Testcontainers on patched Hackney until it releases upstream
       # Hackney 4 support; Tesla 1.21.2 already supports this line.

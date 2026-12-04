@@ -39,6 +39,10 @@ zaimu_tomo-*.tar
 npm-debug.log
 /assets/node_modules/
 
+# Playwright failure screenshots and traces from browser end-to-end tests.
+/screenshots/
+/traces/
+
 # IDEs and editors
 /.idea
 zaimu_tomo.iml
