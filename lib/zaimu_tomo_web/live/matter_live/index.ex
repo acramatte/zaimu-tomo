@@ -129,7 +129,7 @@ defmodule ZaimuTomoWeb.MatterLive.Index do
       </div>
 
       <div :if={@matters != []} class="card" id="matters-list" style="margin-top:16px">
-        <div :for={matter <- @matters} class="feed-item" id={"matter-#{matter.id}"}>
+        <div :for={matter <- @matters} class="matter-row" id={"matter-#{matter.id}"}>
           <div class="body">
             <.link class="title" navigate={~p"/matters/#{matter}"}>
               {matter.title}

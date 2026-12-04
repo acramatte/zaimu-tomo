@@ -29,7 +29,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
   def brief_card(assigns) do
     ~H"""
     <section class="card" id="document-brief-card" style="margin-top:16px">
-      <div class="card-head" style="margin-bottom:10px">
+      <div class="card-head" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <div class="card-title">Draft explanation</div>
         <div style="display:flex;align-items:center;gap:6px">
           <.brief_status_pill brief={@brief} stage={@stage} />
@@ -187,21 +187,17 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
       <div :if={(@content["evidence"] || []) != []} style="margin-top:12px" id="brief-evidence">
         <div class="invoice-section-title">Citations &amp; source evidence</div>
         <ul style="margin:6px 0;padding-left:0;list-style:none;display:flex;flex-direction:column;gap:8px">
-          <li
-            :for={item <- @content["evidence"]}
-            class="detail-row"
-            style="flex-direction:column;align-items:flex-start;gap:4px;padding:8px;border:1px solid var(--hairline);border-radius:6px"
-          >
+          <li :for={item <- @content["evidence"]} class="evidence-item">
             <% cited = Map.get(@citations, item["text_excerpt_id"]) %>
             <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;font-size:12px">
-              <span class={[
+              <div class={[
                 "pill",
                 if(item["support_level"] == "confirmed", do: "verified", else: "review")
               ]}>
                 {item["support_level"]}
-              </span>
+              </div>
               <strong>{item["claim"]}</strong>
-              <span :if={cited} class="muted">
+              <span :if={cited} class="muted" style="overflow-wrap:anywhere">
                 · <.link navigate={~p"/documents/#{cited.document_id}"}>{cited.filename}</.link>
                 (p. {cited.page_number})
                 ·
@@ -211,7 +207,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
             <blockquote
               :if={cited}
               class="muted"
-              style="margin:0;font-size:12px;border-left:2px solid var(--hairline);padding-left:8px"
+              style="margin:0;font-size:12px;border-left:2px solid var(--hairline);padding-left:8px;overflow-wrap:anywhere"
             >
               {excerpt_snippet(cited.body)}
             </blockquote>
@@ -249,7 +245,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
 
   defp citation_refs(assigns) do
     ~H"""
-    <span :if={is_list(@ids) and @ids != []} class="mono dim" style="font-size:11px;margin-left:4px">
+    <span :if={is_list(@ids) and @ids != []} class="citation-refs mono dim">
       [<%= for {id, idx} <- Enum.with_index(@ids) do %>
         {if idx > 0, do: ", "}
         <%= case Map.get(@citations, id) do %>
@@ -278,7 +274,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
 
     ~H"""
     <section class="card" id="document-interpretation-card" style="margin-top:16px">
-      <div class="card-head" style="margin-bottom:10px">
+      <div class="card-head" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <div class="card-title">Document interpretation</div>
         <div style="display:flex;align-items:center;gap:6px">
           <div :if={@effective && @effective.source == "user"} class="pill verified">
@@ -406,7 +402,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
   def matters_and_relationships_card(assigns) do
     ~H"""
     <section class="card" id="document-matters-card" style="margin-top:16px">
-      <div class="card-head" style="margin-bottom:10px">
+      <div class="card-head" style="margin-bottom:10px;flex-wrap:wrap;gap:8px">
         <div class="card-title">Matters &amp; relationships</div>
         <.link class="btn sm" navigate={~p"/matters"}>All matters</.link>
       </div>
@@ -417,16 +413,16 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
       </div>
       <div
         :for={entry <- @linked_matters}
-        class="detail-row"
+        class="intelligence-link-row"
         id={"doc-matter-link-#{entry.link.id}"}
       >
-        <div>
+        <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
           <.link navigate={~p"/matters/#{entry.matter}"}><strong>{entry.matter.title}</strong></.link>
-          <span class={["pill", if(entry.link_state == :confirmed, do: "verified", else: "review")]}>
+          <div class={["pill", if(entry.link_state == :confirmed, do: "verified", else: "review")]}>
             {if entry.link_state == :confirmed, do: "Confirmed", else: "Suggested"}
-          </span>
+          </div>
         </div>
-        <div style="display:flex;gap:6px">
+        <div style="display:flex;gap:6px;flex-shrink:0">
           <button
             :if={entry.link_state == :suggested}
             type="button"
@@ -520,7 +516,7 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
       </div>
       <div
         :for={rel <- @relationships}
-        class="detail-row"
+        class="intelligence-link-row"
         id={"doc-relationship-#{rel.id}"}
       >
         <% peer =
@@ -528,16 +524,18 @@ defmodule ZaimuTomoWeb.DocumentLive.IntelligenceComponents do
             do: rel.target_document,
             else: rel.source_document %>
         <div style="font-size:13px">
-          <span class={["pill", if(rel.status == "confirmed", do: "verified", else: "review")]}>
-            {if rel.status == "confirmed", do: "Confirmed", else: "Suggested"}
-          </span>
-          <strong>{DocumentRelationship.type_label(rel.relationship_type)}</strong>
-          <span> · <.link navigate={~p"/documents/#{peer}"}>{peer.filename}</.link></span>
-          <div :if={rel.rationale} class="muted" style="font-size:12px;margin-top:2px">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+            <div class={["pill", if(rel.status == "confirmed", do: "verified", else: "review")]}>
+              {if rel.status == "confirmed", do: "Confirmed", else: "Suggested"}
+            </div>
+            <strong>{DocumentRelationship.type_label(rel.relationship_type)}</strong>
+            <span>· <.link navigate={~p"/documents/#{peer}"}>{peer.filename}</.link></span>
+          </div>
+          <div :if={rel.rationale} class="muted" style="font-size:12px;margin-top:4px">
             {rel.rationale}
           </div>
         </div>
-        <div :if={rel.status == "suggested"} style="display:flex;gap:6px">
+        <div :if={rel.status == "suggested"} style="display:flex;gap:6px;flex-shrink:0">
           <button
             type="button"
             id={"confirm-rel-#{rel.id}"}

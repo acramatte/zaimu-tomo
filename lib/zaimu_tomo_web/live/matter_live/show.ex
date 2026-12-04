@@ -108,8 +108,12 @@ defmodule ZaimuTomoWeb.MatterLive.Show do
           </div>
         </div>
 
-        <div :for={entry <- @timeline} class="feed-item" id={"timeline-doc-#{entry.document.id}"}>
-          <div class="stat mono" style="min-width:110px">
+        <div
+          :for={entry <- @timeline}
+          class="matter-timeline-item"
+          id={"timeline-doc-#{entry.document.id}"}
+        >
+          <div class="matter-timeline-date mono">
             <div>{Date.to_iso8601(entry.timeline_date)}</div>
             <div class="muted" style="font-size:11px">
               {if entry.ordering_basis == :document_date, do: "Document date", else: "Upload date"}
