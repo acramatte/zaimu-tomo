@@ -17,12 +17,23 @@ config :zaimu_tomo, ZaimuTomo.Repo,
   pool: Ecto.Adapters.SQL.Sandbox,
   pool_size: System.schedulers_online() * 2
 
-# We don't run a server during test. If one is required,
-# you can enable the server option below.
+# Only the browser end-to-end suite (RUN_E2E=true, test/e2e) needs a real
+# HTTP server; ordinary runs keep port 4002 free.
 config :zaimu_tomo, ZaimuTomoWeb.Endpoint,
   http: [ip: {127, 0, 0, 1}, port: 4002],
   secret_key_base: "q7oULDVBxwa9mvcMKjGk9Kj0RZuT1e4dULrSheNjdlr0Wix+eWDL6c849rS9Oqyo",
-  server: false
+  server: System.get_env("RUN_E2E") == "true"
+
+# Browser end-to-end tests drive the app through Playwright (assets/node_modules).
+# PW_TRACE / PW_SCREENSHOT record failures when CI reruns them with --failed.
+config :phoenix_test,
+  otp_app: :zaimu_tomo,
+  playwright: [
+    timeout: to_timeout(second: 5),
+    trace: System.get_env("PW_TRACE") == "true",
+    screenshot: System.get_env("PW_SCREENSHOT") == "true",
+    ecto_sandbox_stop_owner_delay: 100
+  ]
 
 # In test we don't send emails
 config :zaimu_tomo, ZaimuTomo.Mailer, adapter: Swoosh.Adapters.Test
