@@ -12,7 +12,6 @@ defmodule ZaimuTomo.MixProject do
       deps: deps(),
       compilers: [:phoenix_live_view] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
-      usage_rules: usage_rules(),
       dialyzer: dialyzer()
     ]
   end
@@ -104,7 +103,6 @@ defmodule ZaimuTomo.MixProject do
       {:uniq, "== 0.7.0", only: :test, override: true},
       {:telemetry_metrics, "~> 1.0"},
       {:telemetry_poller, "~> 1.0"},
-      {:usage_rules, "~> 1.3.0", only: [:dev]},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev, :test], runtime: false},
       {:gettext, "~> 1.0"},
@@ -133,33 +131,12 @@ defmodule ZaimuTomo.MixProject do
         "esbuild zaimu_tomo --minify",
         "phx.digest"
       ],
-      precommit: ["compile --warnings-as-errors", "deps.unlock --unused", "format", "test"]
-    ]
-  end
-
-  defp usage_rules do
-    # Example for those using claude.
-    [
-      file: "AGENTS.md",
-      # rules to include directly in CLAUDE.md
-      # use a regex to match multiple deps, or atoms/strings for specific ones
-      usage_rules: [{~r/.*/, link: :markdown}],
-      # If your CLAUDE.md is getting too big, link instead of inlining:
-      usage_rules: [:ash, {~r/^ash_/, link: :markdown}],
-      # or use skills
-      skills: [
-        location: ".vibe/skills",
-        # Auto-build a "use-<pkg>" skill per dependency
-        deps: [:req],
-        # build skills that combine multiple usage rules
-        build: [
-          "phoenix-framework": [
-            description:
-              "Use this skill working with Phoenix Framework. Consult this when working with the web layer, controllers, views, liveviews etc.",
-            # Include all Phoenix dependencies
-            usage_rules: [:phoenix, ~r/^phoenix_/]
-          ]
-        ]
+      precommit: [
+        "compile --warnings-as-errors",
+        "deps.unlock --unused",
+        "format",
+        "credo --strict",
+        "test"
       ]
     ]
   end
