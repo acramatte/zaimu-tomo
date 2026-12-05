@@ -93,7 +93,11 @@ jobs:
       - name: Set up database
         run: mix ecto.create && mix ecto.migrate
 
+      # Includes :integration tests, which start containers (e.g. RustFS)
+      # through Testcontainers on the runner's Docker.
       - name: Run tests
+        env:
+          RUN_INTEGRATION: "true"
         run: mix test
 
   security-audit:
