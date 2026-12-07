@@ -222,6 +222,12 @@ defmodule ZaimuTomo.Statements do
     end
   end
 
+  @accepted_extensions ~w(.pdf .jpg .jpeg .png .xml .csv)
+
+  @doc "Lowercase file extensions accepted for statement uploads."
+  @spec accepted_extensions() :: [String.t()]
+  def accepted_extensions, do: @accepted_extensions
+
   @doc "All derived statement statuses returned by `status/2`."
   @spec statuses() :: [status()]
   def statuses, do: [:processing, :ready, :failed, :stalled]

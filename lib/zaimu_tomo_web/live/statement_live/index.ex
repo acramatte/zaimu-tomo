@@ -177,7 +177,7 @@ defmodule ZaimuTomoWeb.StatementLive.Index do
      |> assign(:current_path, "/statements")
      |> assign(:accounts, FinancialAccounts.list_financial_accounts(scope))
      |> allow_upload(:statement,
-       accept: ~w(.pdf .jpg .jpeg .png .xml .csv),
+       accept: Statements.accepted_extensions(),
        max_file_size: @max_file_size,
        max_entries: 1
      )

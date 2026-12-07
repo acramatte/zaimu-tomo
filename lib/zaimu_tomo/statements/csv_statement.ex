@@ -1,36 +1,20 @@
 defmodule ZaimuTomo.Statements.CsvStatement do
   @moduledoc """
-  Reads a bank's CSV export into the page map that
-  `ZaimuTomo.Statements.ParsedStatement.parse_page/1` takes, so it skips OCR
-  and the extractor. Pure: no database, no HTTP.
+  Reads a bank's CSV export directly into a `ParsedStatement.page()`, skipping
+  OCR and the LLM extractor.
 
-  Columns are found by their header, in English, German, or French, so their
-  order and any extra columns do not matter. The header is the first row that
-  names a date, a description, and either an amount or a debit and a credit
-  column; rows above it are skipped. The delimiter is a comma, a semicolon, or
-  a tab, and a file that is not UTF-8 is read as Latin-1.
-
-  A CSV prints no opening or closing balance, so both come from the balance
-  column, which is required: each balance printed must equal the one before
-  plus the amounts in between, either top to bottom or, for newest-first
-  exports, bottom to top. The period runs from the first to the last booking
-  date.
-
-  A refusal is a `csv_` failure code that `describe_failure/1` words for the
-  user. It names the file row (counting every row, as a spreadsheet does),
-  the column as its header prints it, and, when a column is missing, the
-  headers the file has. It never holds a cell's value, so no amount or
-  counterparty is stored, and it fits the 255-character `failure_code`.
-
-  A row keeps an original amount when the file has an original amount and an
-  original currency column (Wise names them `Exchange To Amount` and
-  `Exchange To`) and that currency is not the statement's.
-
-  Dates are ISO (`2026-10-03`) or day first (`03.10.2026`, `03-10-2026`,
-  `03/10/2026`); anything after the date, such as a time, is ignored.
+  - A running-balance column is required because CSV exports omit header
+    opening and closing balances; chaining balances chronologically (using a
+    timestamp when rows share one date) derives both and catches dropped rows.
+  - `original_amount` / `original_currency` are kept only when that currency
+    differs from the statement currency (exports like Wise's populate
+    `Exchange To` even on conversions into the account's own currency).
+  - Failure codes record only 1-based row numbers, missing column keys, and
+    matched `@columns` headers so cell values never enter Postgres or logs.
   """
 
   alias ZaimuTomo.Currency
+  alias ZaimuTomo.Statements.ParsedStatement
 
   @columns [
     date: [
@@ -100,11 +84,11 @@ defmodule ZaimuTomo.Statements.CsvStatement do
   }
 
   @doc """
-  Parses a CSV export into a page map with string keys, or returns a `csv_`
-  failure code. `default_currency` is the statement currency when the file
-  has no currency column.
+  Parses a CSV export into a validated `ParsedStatement.page()`, or returns a
+  `csv_` failure code. `default_currency` stands in when the file has no
+  currency column.
   """
-  @spec parse(binary(), String.t()) :: {:ok, map()} | {:error, String.t()}
+  @spec parse(binary(), String.t()) :: {:ok, ParsedStatement.page()} | {:error, String.t()}
   def parse(csv, default_currency) when is_binary(csv) and is_binary(default_currency) do
     with {:ok, text} <- decode(csv),
          {:ok, header, rows} <- find_table(text),
@@ -114,16 +98,20 @@ defmodule ZaimuTomo.Statements.CsvStatement do
          {:ok, ordered, opening, closing} <- chain(lines, header_name(header, :balance)) do
       dates = Enum.map(ordered, & &1.booking_date)
 
-      {:ok,
-       %{
-         "account_ref" => nil,
-         "currency" => currency,
-         "period_start" => iso(Enum.min(dates, Date, fn -> nil end)),
-         "period_end" => iso(Enum.max(dates, Date, fn -> nil end)),
-         "opening_balance_cents" => opening,
-         "closing_balance_cents" => closing,
-         "lines" => Enum.map(ordered, &page_line(&1, currency))
-       }}
+      raw = %{
+        "account_ref" => nil,
+        "currency" => currency,
+        "period_start" => iso(Enum.min(dates, Date, fn -> nil end)),
+        "period_end" => iso(Enum.max(dates, Date, fn -> nil end)),
+        "opening_balance_cents" => opening,
+        "closing_balance_cents" => closing,
+        "lines" => Enum.map(ordered, &page_line(&1, currency))
+      }
+
+      case ParsedStatement.parse_page(raw) do
+        {:ok, page} -> {:ok, page}
+        {:error, {:validation_failed, _errors}} -> {:error, "unreadable_file"}
+      end
     end
   end
 
@@ -132,20 +120,15 @@ defmodule ZaimuTomo.Statements.CsvStatement do
   or returns `nil` for any other code.
   """
   @spec describe(String.t()) :: String.t() | nil
-  def describe("csv_missing_columns:" <> detail) do
-    [missing, found] = String.split(detail, ":", parts: 2)
-    labels = missing |> String.split(",") |> Enum.map(&Map.get(@labels, &1, &1))
-    wanted = "no #{Enum.join(labels, " or ")} column was found"
-
-    if found == "",
-      do: "#{wanted}, and no row of the file names a known column",
-      else: "#{wanted}; the file's columns are: #{found}"
+  def describe("csv_missing_columns:" <> missing) do
+    labels = missing |> String.split(",") |> Enum.map(&Map.fetch!(@labels, &1))
+    "no #{join_or(labels)} column was found"
   end
 
   def describe("csv_invalid_cell:" <> detail) do
     case String.split(detail, ":", parts: 3) do
       [row, "empty", column] -> "row #{row} has no #{quoted(column)} value"
-      [row, kind, column] -> "row #{row}: the #{quoted(column)} value #{Map.get(@kinds, kind)}"
+      [row, kind, column] -> "row #{row}: the #{quoted(column)} value #{Map.fetch!(@kinds, kind)}"
     end
   end
 
@@ -178,6 +161,36 @@ defmodule ZaimuTomo.Statements.CsvStatement do
         "bottom to top; export the time column too, or a longer period"
 
   def describe(_code), do: nil
+
+  @doc false
+  @spec failure_code_samples() :: [String.t()]
+  def failure_code_samples do
+    missing =
+      [Enum.join(Map.keys(@labels), ",")] ++
+        Enum.map(Map.keys(@labels), &"csv_missing_columns:#{&1}")
+
+    invalid =
+      ["csv_invalid_cell:5:empty:Betrag"] ++
+        Enum.map(Map.keys(@kinds), &"csv_invalid_cell:5:#{&1}:Datum")
+
+    ["csv_missing_columns:" <> hd(missing) | tl(missing)] ++
+      invalid ++
+      [
+        "csv_both_amounts:5",
+        "csv_mixed_currencies:2,3",
+        "csv_balance_mismatch:9:Saldo",
+        "csv_no_balances:Saldo",
+        "csv_no_rows",
+        "csv_not_text",
+        "csv_ambiguous_order"
+      ]
+  end
+
+  defp join_or([one]), do: one
+  defp join_or([first, second]), do: "#{first} or #{second}"
+
+  defp join_or(many),
+    do: "#{many |> Enum.drop(-1) |> Enum.join(", ")}, or #{List.last(many)}"
 
   defp quoted(column), do: "“#{column}”"
 
@@ -223,20 +236,13 @@ defmodule ZaimuTomo.Statements.CsvStatement do
       else: header_and_rows(rest)
   end
 
-  # Reports the row with the most known columns among the first rows,
-  # splitting by the delimiter whose best row knows the most columns.
   defp no_table_code(tables) do
-    row =
-      tables
-      |> Enum.map(fn table ->
-        table
-        |> Enum.take(20)
-        |> Enum.map(fn {row, _number} -> row end)
-        |> Enum.max_by(&map_size(columns(&1)), fn -> [] end)
-      end)
-      |> Enum.max_by(&map_size(columns(&1)), fn -> [] end)
-
-    row |> columns() |> missing_columns() |> missing_code(row)
+    tables
+    |> Enum.flat_map(&Enum.take(&1, 20))
+    |> Enum.map(fn {row, _number} -> columns(row) end)
+    |> Enum.max_by(&map_size/1, fn -> %{} end)
+    |> missing_columns()
+    |> missing_code()
   end
 
   defp missing_columns(columns) do
@@ -253,22 +259,9 @@ defmodule ZaimuTomo.Statements.CsvStatement do
   end
 
   defp require_balance(%{columns: %{balance: _index}}), do: :ok
-  defp require_balance(%{names: names}), do: {:error, missing_code(["balance"], names)}
+  defp require_balance(_header), do: {:error, missing_code(["balance"])}
 
-  # Only a row that names at least one known column is a header row, and
-  # only its cells that read like a column name are listed: short and
-  # without digits, so no amount, date, IBAN, or reference is stored. A
-  # preamble or data row lists nothing.
-  defp missing_code(missing, row) do
-    found =
-      if map_size(columns(row)) == 0,
-        do: "",
-        else: row |> Enum.map(&squish/1) |> Enum.filter(&column_like?/1) |> Enum.join(", ")
-
-    limit("csv_missing_columns:#{Enum.join(missing, ",")}:#{found}")
-  end
-
-  defp column_like?(cell), do: cell != "" and String.length(cell) <= 40 and not (cell =~ ~r/\d/)
+  defp missing_code(missing), do: "csv_missing_columns:#{Enum.join(missing, ",")}"
 
   defp columns(header) do
     names = Enum.map(header, &column_name/1)
@@ -280,15 +273,16 @@ defmodule ZaimuTomo.Statements.CsvStatement do
   end
 
   # "Betrag (CHF)" and "Gutschrift in CHF" name the same column as "Betrag"
-  # and "Gutschrift"; accents are dropped so "Débit" is "debit".
+  # and "Gutschrift"; only 3-letter ISO currency tags are stripped so
+  # arbitrary parenthetical text cannot match a header synonym.
   defp column_name(cell) do
     cell
     |> :unicode.characters_to_nfd_binary()
     |> String.replace(~r/\p{Mn}/u, "")
-    |> String.downcase()
-    |> String.replace(~r/\(.*?\)/, "")
+    |> String.replace(~r/\(\s*[A-Z]{3}\s*\)/, "")
     |> squish()
-    |> String.replace(~r/ in [a-z]{3}\z/, "")
+    |> String.replace(~r/ in [A-Z]{3}\z/, "")
+    |> String.downcase()
   end
 
   defp read_rows(rows, header) do
@@ -354,8 +348,10 @@ defmodule ZaimuTomo.Statements.CsvStatement do
   defp parse_cell("currency", value), do: currency_code(value)
 
   defp row_amount(row, number, %{columns: columns} = header) do
-    debit = nonzero(cell(row, columns, :debit))
-    credit = nonzero(cell(row, columns, :credit))
+    raw_debit = cell(row, columns, :debit)
+    raw_credit = cell(row, columns, :credit)
+    debit = nonzero(raw_debit)
+    credit = nonzero(raw_credit)
 
     case {cell(row, columns, :amount), debit, credit} do
       {amount, _debit, _credit} when is_binary(amount) ->
@@ -366,6 +362,9 @@ defmodule ZaimuTomo.Statements.CsvStatement do
 
       {nil, nil, credit} when is_binary(credit) ->
         signed(credit, 1, number, header, :credit)
+
+      {nil, nil, nil} when is_binary(raw_debit) or is_binary(raw_credit) ->
+        {:ok, 0}
 
       {nil, nil, nil} ->
         column = if Map.has_key?(columns, :amount), do: :amount, else: :debit
