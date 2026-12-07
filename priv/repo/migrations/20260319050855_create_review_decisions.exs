@@ -8,7 +8,7 @@ defmodule ZaimuTomo.Repo.Migrations.CreateReviewDecisions do
       add :review_status, :string, default: "pending", null: false
       add :decision_type, :string, null: false
       add :decision_data, :map
-      add :review_notes, :string, limit: 1000
+      add :review_notes, :string
       add :original_data, :map
       add :review_completed_at, :naive_datetime
       add :status, :string, default: "pending", null: false
