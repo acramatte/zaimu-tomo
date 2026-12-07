@@ -140,15 +140,11 @@ defmodule ZaimuTomo.Statements.ExtractJob do
     end
   end
 
-  defp structured_page({:ok, raw}) do
-    case ParsedStatement.parse_page(raw) do
-      {:ok, page} -> {:ok, [page]}
-      {:error, {:validation_failed, _errors}} -> {:failed, "unreadable_file"}
-    end
-  end
-
+  defp structured_page({:ok, page}), do: {:ok, [page]}
   defp structured_page({:error, code}) when is_binary(code), do: {:failed, code}
-  defp structured_page({:error, failure}), do: {:failed, Atom.to_string(failure)}
+
+  defp structured_page({:error, failure}) when is_atom(failure),
+    do: {:failed, Atom.to_string(failure)}
 
   defp ocr_pages(path, account) do
     with {:ok, _markdown, body} <- DocumentOCR.process(path) do

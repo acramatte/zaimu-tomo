@@ -5,7 +5,7 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
   alias ZaimuTomo.Langfuse
   alias ZaimuTomo.LLMClient
   alias ZaimuTomo.Statements
-  alias ZaimuTomo.Statements.ParsedStatement
+  alias ZaimuTomo.Statements.{Camt053, CsvStatement, ParsedStatement}
 
   @statements_mod [:ZaimuTomo, :Statements]
   @statement_mod [:ZaimuTomo, :Statements, :Statement]
@@ -13,15 +13,32 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
   @extract_job_mod [:ZaimuTomo, :Statements, :ExtractJob]
   @matcher_mod [:ZaimuTomo, :Statements, :Matcher]
   @reconciliation_mod [:ZaimuTomo, :Statements, :Reconciliation]
+  @parsed_statement_mod [:ZaimuTomo, :Statements, :ParsedStatement]
+  @camt053_mod [:ZaimuTomo, :Statements, :Camt053]
+  @csv_statement_mod [:ZaimuTomo, :Statements, :CsvStatement]
   @repo_mod [:ZaimuTomo, :Repo]
   @multi_mod [:Ecto, :Multi]
   @changeset_mod [:Ecto, :Changeset]
-  @impure_reconciliation_mods MapSet.new([
-                                [:ZaimuTomo, :Repo],
-                                [:Oban],
-                                [:ZaimuTomo, :Storage],
-                                [:Phoenix, :PubSub]
-                              ])
+  @pure_statement_mods [
+    @matcher_mod,
+    @reconciliation_mod,
+    @parsed_statement_mod,
+    @camt053_mod,
+    @csv_statement_mod
+  ]
+  @impure_statement_mods MapSet.new([
+                           [:ZaimuTomo, :Repo],
+                           [:Oban],
+                           [:ZaimuTomo, :Storage],
+                           [:Phoenix, :PubSub],
+                           [:Req],
+                           [:ZaimuTomo, :LLMClient],
+                           [:ZaimuTomo, :DocumentProcessing, :DocumentOCR],
+                           [:ZaimuTomo, :DocumentProcessing, :TemporaryFile],
+                           [:ZaimuTomo, :Langfuse],
+                           [:File],
+                           [:System]
+                         ])
 
   @repo_writes [
     :insert,
@@ -261,17 +278,68 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
       assert Enum.any?(violations, &(&1.rule == :reconciliation_entry_point_violation))
     end
 
-    test "flags impure dependencies inside Statements.Matcher or Statements.Reconciliation" do
-      source = """
-      defmodule ZaimuTomo.Statements.Matcher do
-        alias ZaimuTomo.Repo
+    test "flags impure dependencies inside pure statement modules (Matcher, Reconciliation, ParsedStatement, Camt053, CsvStatement)" do
+      for {mod, dep, call} <- [
+            {"Matcher", "ZaimuTomo.Repo", "Repo.all(:q)"},
+            {"Camt053", "Req", "Req.get!(\"https://example.com\")"},
+            {"CsvStatement", "File", "File.read!(\"/tmp/x\")"},
+            {"ParsedStatement", "ZaimuTomo.LLMClient",
+             "LLMClient.extract_statement_page(\"\", %{})"}
+          ] do
+        source = """
+        defmodule ZaimuTomo.Statements.#{mod} do
+          alias #{dep}
 
-        def bad(q), do: Repo.all(q)
+          def bad, do: #{call}
+        end
+        """
+
+        violations = check_source(source)
+        assert Enum.any?(violations, &(&1.rule == :pure_reconciliation_module_violation)), mod
+      end
+    end
+
+    test "flags Camt053.parse/1, CsvStatement.parse/2, and CsvStatement.describe/1 outside their owning callers" do
+      rogue_parser = """
+      defmodule ZaimuTomoWeb.RogueLive do
+        alias ZaimuTomo.Statements.{Camt053, CsvStatement}
+
+        def bypass(xml, csv) do
+          _ = Camt053.parse(xml)
+          _ = CsvStatement.parse(csv, "CHF")
+          CsvStatement.describe("csv_no_rows")
+        end
       end
       """
 
-      violations = check_source(source)
-      assert Enum.any?(violations, &(&1.rule == :pure_reconciliation_module_violation))
+      violations = check_source(rogue_parser)
+      assert Enum.count(violations, &(&1.rule == :structured_parser_entry_point_violation)) == 3
+    end
+
+    test "flags :xmerl_scan anywhere and :xmerl_sax_parser outside Camt053 or without entity locks" do
+      xmerl_scan = """
+      defmodule ZaimuTomo.Statements.BadXml do
+        def read(xml), do: :xmerl_scan.string(String.to_charlist(xml))
+      end
+      """
+
+      assert Enum.any?(check_source(xmerl_scan), &(&1.rule == :unsafe_xml_parser_violation))
+
+      sax_outside = """
+      defmodule ZaimuTomo.OtherXml do
+        def read(xml), do: :xmerl_sax_parser.stream(xml, [:disallow_entities, {:external_entities, :none}])
+      end
+      """
+
+      assert Enum.any?(check_source(sax_outside), &(&1.rule == :unsafe_xml_parser_violation))
+
+      sax_unlocked = """
+      defmodule ZaimuTomo.Statements.Camt053 do
+        def read(xml), do: :xmerl_sax_parser.stream(xml, [])
+      end
+      """
+
+      assert Enum.any?(check_source(sax_unlocked), &(&1.rule == :unsafe_xml_parser_violation))
     end
   end
 
@@ -297,29 +365,28 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
     end
   end
 
-  describe "failure descriptions" do
-    test "every ParsedStatement, CAMT.053, and CSV refusal has a dedicated description" do
-      failures = ParsedStatement.failures()
-      assert Enum.any?(failures)
+  describe "upload extension parity and failure descriptions" do
+    test "StatementLive.Index delegates upload accept extensions to Statements.accepted_extensions/0" do
+      extensions = Statements.accepted_extensions()
+      assert ".xml" in extensions
+      assert ".csv" in extensions
 
+      index_source =
+        "../../../lib/zaimu_tomo_web/live/statement_live/index.ex"
+        |> Path.expand(__DIR__)
+        |> File.read!()
+
+      assert index_source =~ "accept: Statements.accepted_extensions()"
+    end
+
+    test "every ParsedStatement, CAMT.053, and CSV refusal has a dedicated description" do
       codes =
-        Enum.map(failures, &Atom.to_string/1) ++
-          [
-            "duplicate_period",
-            "unreadable_file",
-            "inconsistent_header",
-            "csv_missing_columns:amount:Datum, Text",
-            "csv_missing_columns:date,description,amount:",
-            "csv_invalid_cell:5:date:Datum",
-            "csv_invalid_cell:5:empty:Betrag",
-            "csv_both_amounts:5",
-            "csv_mixed_currencies:2,3",
-            "csv_balance_mismatch:9:Saldo",
-            "csv_no_balances:Saldo",
-            "csv_no_rows",
-            "csv_not_text",
-            "csv_ambiguous_order"
-          ]
+        Enum.uniq(
+          Enum.map(ParsedStatement.failures(), &Atom.to_string/1) ++
+            Enum.map(Camt053.failures(), &Atom.to_string/1) ++
+            ["duplicate_period"] ++
+            CsvStatement.failure_code_samples()
+        )
 
       for code <- codes do
         description = Statements.describe_failure(code)
@@ -409,7 +476,8 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
     rule_a_violations(body, ctx, path) ++
       rule_b_violations(body, ctx, path) ++
       rule_c_violations(body, ctx, path) ++
-      rule_d_violations(body, ctx, path)
+      rule_d_violations(body, ctx, path) ++
+      rule_e_violations(body, ctx, path)
   end
 
   defp collect_context(module_name, body) do
@@ -790,9 +858,7 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
     )
   end
 
-  # -- Rule C: only ZaimuTomo.Statements runs Matcher.match/2 or builds Reconciliation.new/4 --
-
-  defp rule_c_violations(_body, %{module_name: @statements_mod}, _path), do: []
+  # -- Rule C: restricted entry points for reconciliation and structured parsers --
 
   defp rule_c_violations(body, ctx, path) do
     {_, violations} =
@@ -805,22 +871,7 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
 
         {{:., _, [mod_ast, fun]}, meta, _args} = node, acc ->
           mod = resolve_module(mod_ast, ctx.aliases, ctx.module_name)
-
-          if (mod == @matcher_mod and fun == :match) or
-               (mod == @reconciliation_mod and fun == :new) do
-            v =
-              violation(
-                path,
-                meta,
-                ctx.module_name,
-                :reconciliation_entry_point_violation,
-                "#{format_mod(mod)}.#{fun}"
-              )
-
-            {node, [v | acc]}
-          else
-            {node, acc}
-          end
+          {node, entry_point_violations(mod, fun, meta, ctx.module_name, path) ++ acc}
 
         node, acc ->
           {node, acc}
@@ -829,12 +880,30 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
     violations |> Enum.reverse() |> Enum.uniq()
   end
 
-  # -- Rule D: Matcher and Reconciliation remain pure (no Repo/Oban/Storage/PubSub) --
+  @restricted_entry_points %{
+    {@matcher_mod, :match} => {@statements_mod, :reconciliation_entry_point_violation},
+    {@reconciliation_mod, :new} => {@statements_mod, :reconciliation_entry_point_violation},
+    {@camt053_mod, :parse} => {@extract_job_mod, :structured_parser_entry_point_violation},
+    {@csv_statement_mod, :parse} => {@extract_job_mod, :structured_parser_entry_point_violation},
+    {@csv_statement_mod, :describe} => {@statements_mod, :structured_parser_entry_point_violation}
+  }
+
+  defp entry_point_violations(mod, fun, meta, caller, path) do
+    case Map.get(@restricted_entry_points, {mod, fun}) do
+      {owner, rule} when caller != owner ->
+        [violation(path, meta, caller, rule, "#{format_mod(mod)}.#{fun}")]
+
+      _allowed ->
+        []
+    end
+  end
+
+  # -- Rule D: pure statement modules reference no DB/Oban/Storage/PubSub/HTTP/AI/FS modules --
 
   defp rule_d_violations(_body, %{module_name: mod} = ctx, path)
-       when mod in [@matcher_mod, @reconciliation_mod] do
+       when mod in @pure_statement_mods do
     ctx.referenced_mods
-    |> MapSet.intersection(@impure_reconciliation_mods)
+    |> MapSet.intersection(@impure_statement_mods)
     |> Enum.sort()
     |> Enum.map(fn impure ->
       violation(
@@ -848,6 +917,60 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
   end
 
   defp rule_d_violations(_body, _ctx, _path), do: []
+
+  # -- Rule E: XML parsing across lib/ is locked to Camt053 with entity locks --
+
+  defp rule_e_violations(body, ctx, path) do
+    has_entity_locks? =
+      ast_contains?(body, :disallow_entities) and
+        ast_contains?(body, {:external_entities, :none})
+
+    {_, violations} =
+      Macro.prewalk(body, [], fn
+        {{:., _, [:xmerl_scan, fun]}, meta, _args} = node, acc ->
+          v =
+            violation(
+              path,
+              meta,
+              ctx.module_name,
+              :unsafe_xml_parser_violation,
+              ":xmerl_scan.#{fun}"
+            )
+
+          {node, [v | acc]}
+
+        {{:., _, [:xmerl_sax_parser, fun]}, meta, _args} = node, acc ->
+          if ctx.module_name == @camt053_mod and has_entity_locks? do
+            {node, acc}
+          else
+            v =
+              violation(
+                path,
+                meta,
+                ctx.module_name,
+                :unsafe_xml_parser_violation,
+                ":xmerl_sax_parser.#{fun}"
+              )
+
+            {node, [v | acc]}
+          end
+
+        node, acc ->
+          {node, acc}
+      end)
+
+    violations |> Enum.reverse() |> Enum.uniq()
+  end
+
+  defp ast_contains?(ast, target) do
+    {_, found?} =
+      Macro.prewalk(ast, false, fn
+        _node, true -> {nil, true}
+        node, false -> {node, node == target}
+      end)
+
+    found?
+  end
 
   defp violation(path, meta, module_name, rule, detail) do
     %{

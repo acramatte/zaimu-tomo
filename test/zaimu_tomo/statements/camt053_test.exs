@@ -1,7 +1,8 @@
 defmodule ZaimuTomo.Statements.Camt053Test do
   use ExUnit.Case, async: true
+  use ExUnitProperties
 
-  alias ZaimuTomo.Statements.Camt053
+  alias ZaimuTomo.Statements.{Camt053, ParsedStatement}
 
   defp document(statements, version \\ "camt.053.001.04") do
     """
@@ -42,6 +43,7 @@ defmodule ZaimuTomo.Statements.Camt053Test do
         """) <>
         entry("25.00", "DBIT", "2026-10-20", """
         <NtryDtls><TxDtls><AmtDtls><InstdAmt><Amt Ccy="EUR">27.00</Amt></InstdAmt></AmtDtls></TxDtls></NtryDtls>
+        <AddtlNtryInf>Card purchase</AddtlNtryInf>
         """) <>
         entry("9.00", "DBIT", "2026-10-31", "", "<Sts><Cd>PDNG</Cd></Sts>")
 
@@ -56,20 +58,20 @@ defmodule ZaimuTomo.Statements.Camt053Test do
         )
       )
 
-    assert {:ok, page} = Camt053.parse(xml)
-    assert page["account_ref"] == "CH93 0076 2011 6238 5295 7"
-    assert {page["period_start"], page["period_end"]} == {"2026-10-01", "2026-10-31"}
-    assert {page["opening_balance_cents"], page["closing_balance_cents"]} == {-10_000, -6_700}
+    assert {:ok, %ParsedStatement.Page{} = page} = Camt053.parse(xml)
+    assert page.account_ref == "CH93 0076 2011 6238 5295 7"
+    assert {page.period_start, page.period_end} == {~D[2026-10-01], ~D[2026-10-31]}
+    assert {page.opening_balance_cents, page.closing_balance_cents} == {-10_000, -6_700}
 
     assert [
-             %{"description" => "SBB CFF FFS · Ticket Bern · Debit card", "direction" => "debit"},
-             %{"description" => "Jane Doe", "direction" => "credit", "amount_cents" => 10_000},
+             %{description: "SBB CFF FFS · Ticket Bern · Debit card", direction: :debit},
+             %{description: "Jane Doe", direction: :credit, amount_cents: 10_000},
              %{
-               "amount_cents" => 2_500,
-               "original_amount_cents" => 2_700,
-               "original_currency" => "EUR"
+               amount_cents: 2_500,
+               original_amount_cents: 2_700,
+               original_currency: "EUR"
              }
-           ] = page["lines"]
+           ] = page.lines
   end
 
   test "merges daily statements of one account: first opening, last closing, whole span" do
@@ -88,10 +90,10 @@ defmodule ZaimuTomo.Statements.Camt053Test do
         "camt.053.001.08"
       )
 
-    assert {:ok, page} = Camt053.parse(xml)
-    assert {page["opening_balance_cents"], page["closing_balance_cents"]} == {1_000, 1_150}
-    assert {page["period_start"], page["period_end"]} == {"2026-10-01", "2026-10-02"}
-    assert length(page["lines"]) == 2
+    assert {:ok, %ParsedStatement.Page{} = page} = Camt053.parse(xml)
+    assert {page.opening_balance_cents, page.closing_balance_cents} == {1_000, 1_150}
+    assert {page.period_start, page.period_end} == {~D[2026-10-01], ~D[2026-10-02]}
+    assert length(page.lines) == 2
   end
 
   describe "a foreign amount from a currency exchange and the entry's text" do
@@ -113,8 +115,8 @@ defmodule ZaimuTomo.Statements.Camt053Test do
           )
         )
 
-      {:ok, %{"lines" => [line]}} = Camt053.parse(xml)
-      {line["original_amount_cents"], line["original_currency"]}
+      {:ok, %ParsedStatement.Page{lines: [line]}} = Camt053.parse(xml)
+      {line.original_amount_cents, line.original_currency}
     end
 
     test "keeps the printed amount when the rate confirms it" do
@@ -159,7 +161,7 @@ defmodule ZaimuTomo.Statements.Camt053Test do
     end
   end
 
-  test "reads indented values and an entry with no description element" do
+  test "reads indented values, multiple NtryDtls, and an entry with no description element" do
     xml =
       document(
         stmt(
@@ -167,17 +169,19 @@ defmodule ZaimuTomo.Statements.Camt053Test do
           ~s(<Bal><Tp><CdOrPrtry><Cd>OPBD</Cd></CdOrPrtry></Tp><Amt Ccy="CHF">\n  10.00\n</Amt><CdtDbtInd>CRDT</CdtDbtInd><Dt><Dt>2026-11-01</Dt></Dt></Bal>),
           entry("\n  1.00\n", "DBIT", "2026-11-02", "<NtryRef>FEE-77</NtryRef>") <>
             entry("2.00", "DBIT", "2026-11-03", """
+            <NtryDtls><TxDtls><RltdPties><Cdtr><Nm>Part A</Nm></Cdtr></RltdPties></TxDtls></NtryDtls>
             <NtryDtls><TxDtls><AddtlTxInf>Interest</AddtlTxInf></TxDtls></NtryDtls>
-            """),
+            """) <>
+            entry("3.00", "DBIT", "2026-11-04"),
           "<FrToDt><FrDtTm>\n 2026-11-01T00:00:00\n</FrDtTm><ToDtTm>2026-11-30</ToDtTm></FrToDt>"
         )
       )
 
-    assert {:ok, page} = Camt053.parse(xml)
-    assert {page["period_start"], page["opening_balance_cents"]} == {"2026-11-01", 1_000}
+    assert {:ok, %ParsedStatement.Page{} = page} = Camt053.parse(xml)
+    assert {page.period_start, page.opening_balance_cents} == {~D[2026-11-01], 1_000}
 
-    assert Enum.map(page["lines"], &{&1["amount_cents"], &1["description"]}) ==
-             [{100, "FEE-77"}, {200, "Interest"}]
+    assert Enum.map(page.lines, &{&1.amount_cents, &1.description}) ==
+             [{100, "FEE-77"}, {200, "Part A · Interest"}, {300, "(no description)"}]
   end
 
   test "keeps the printed period when a line is booked outside it" do
@@ -191,7 +195,7 @@ defmodule ZaimuTomo.Statements.Camt053Test do
         )
       )
 
-    assert {:ok, %{"period_start" => "2026-11-01", "period_end" => "2026-11-30"}} =
+    assert {:ok, %ParsedStatement.Page{period_start: ~D[2026-11-01], period_end: ~D[2026-11-30]}} =
              Camt053.parse(xml)
   end
 
@@ -205,20 +209,20 @@ defmodule ZaimuTomo.Statements.Camt053Test do
         )
       )
 
-    assert {:ok, page} = Camt053.parse(xml)
-    assert {page["opening_balance_cents"], page["closing_balance_cents"]} == {10_000, 5_800}
-    assert [%{"amount_cents" => 4_200}] = page["lines"]
+    assert {:ok, %ParsedStatement.Page{} = page} = Camt053.parse(xml)
+    assert {page.opening_balance_cents, page.closing_balance_cents} == {10_000, 5_800}
+    assert [%{amount_cents: 4_200}] = page.lines
   end
 
-  test "refuses amounts that are not plain decimals, without raising" do
+  test "refuses entries whose amounts are not plain decimals, without raising" do
     for value <- ["1e25", "Inf", "-1.00", "1.234"] do
       xml =
         document(
           stmt("CH93", "", entry(value, "DBIT", "2026-11-02", "<AddtlNtryInf>x</AddtlNtryInf>"))
         )
 
-      assert {:ok, %{"lines" => [line]}} = Camt053.parse(xml)
-      assert line["amount_cents"] == nil, "expected #{inspect(value)} to be refused"
+      assert Camt053.parse(xml) == {:error, :unreadable_file},
+             "expected #{inspect(value)} to fail page validation"
     end
   end
 
@@ -229,15 +233,15 @@ defmodule ZaimuTomo.Statements.Camt053Test do
 
     read = fn to ->
       xml = document(stmt("CH93", bal("OPBD", "0", "CRDT", "2026-10-31"), "", period.(to)))
-      {:ok, page} = Camt053.parse(xml)
-      page["period_end"]
+      {:ok, %ParsedStatement.Page{period_end: period_end}} = Camt053.parse(xml)
+      period_end
     end
 
     # Wise's camt.053.001.10 November export.
-    assert read.("2026-12-01T00:00:00+01:00") == "2026-11-30"
-    assert read.("2026-12-01T00:00:00Z") == "2026-11-30"
-    assert read.("2026-11-30T23:59:59.999+01:00") == "2026-11-30"
-    assert read.("2026-11-30") == "2026-11-30"
+    assert read.("2026-12-01T00:00:00+01:00") == ~D[2026-11-30]
+    assert read.("2026-12-01T00:00:00Z") == ~D[2026-11-30]
+    assert read.("2026-11-30T23:59:59.999+01:00") == ~D[2026-11-30]
+    assert read.("2026-11-30") == ~D[2026-11-30]
   end
 
   test "refuses statements of two accounts in one file" do
@@ -256,5 +260,23 @@ defmodule ZaimuTomo.Statements.Camt053Test do
 
     assert Camt053.parse("<Document><Other/></Document>") == {:error, :unreadable_file}
     assert Camt053.parse("Date,Amount") == {:error, :unreadable_file}
+  end
+
+  property "parse/1 never raises on arbitrary binaries or corrupted XML fragments" do
+    check all(
+            raw <-
+              StreamData.one_of([
+                StreamData.binary(max_length: 120),
+                StreamData.string(:printable, max_length: 120),
+                StreamData.map(StreamData.string(:alphanumeric, max_length: 20), fn text ->
+                  document(stmt("CH93", "", "<Ntry><Amt>#{text}</Amt><Sts>BOOK</Sts></Ntry>"))
+                end)
+              ])
+          ) do
+      case Camt053.parse(raw) do
+        {:ok, %ParsedStatement.Page{}} -> :ok
+        {:error, failure} -> assert failure in Camt053.failures()
+      end
+    end
   end
 end

@@ -1,39 +1,39 @@
 defmodule ZaimuTomo.Statements.Camt053 do
   @moduledoc """
-  Reads an ISO 20022 CAMT.053 bank-to-customer statement into the page map
-  that `ZaimuTomo.Statements.ParsedStatement.parse_page/1` takes, so a bank's
-  structured export skips OCR and the extractor. Pure: no database, no HTTP.
+  Reads an ISO 20022 CAMT.053 export directly into a `ParsedStatement.page()`,
+  skipping OCR and the LLM extractor.
 
-  Elements are matched by local name, so every camt.053 version and namespace
-  prefix reads the same. The parser refuses entity declarations and never
-  fetches external entities.
-
-  A file may hold several `Stmt` elements of one account, such as one per day.
-  They merge into one statement in file order: the opening balance (`OPBD`,
-  else `PRCD`) of the first, the closing balance (`CLBD`) of the last, and the
-  period from the earliest to the latest statement date. Line dates stand in
-  only when no statement prints a period or a balance date, so a line booked
-  outside the printed period still meets `ParsedStatement`'s date check. Statements of different
-  accounts or currencies fail with `:inconsistent_header`. Only booked entries
-  become lines; pending (`PDNG`) and informational (`INFO`) ones are skipped.
-
-  A line's foreign amount is its transaction's instructed amount in another
-  currency or, when the bank gives only the account amount and a currency
-  exchange, the amount in the target currency printed in the entry's text that
-  the exchange rate confirms (see `exchanged/4`).
+  - Multiple `Stmt` elements of one account merge in file order; line dates
+    only stand in when no statement or balance date is printed, preserving
+    `ParsedStatement`'s date-window check.
+  - A next-day midnight `ToDtTm` (`2026-12-01T00:00:00` for November, as Wise
+    writes) is exclusive and shifts back one day.
+  - When `InstdAmt` is absent and the bank only gives the account amount plus
+    `CcyXchg`, a printed target-currency amount in the entry text is kept only
+    if the rate confirms it within rounding (`amount * rate` alone is often off
+    by a cent, missing `Matcher`'s exact-amount keys).
   """
+
+  alias ZaimuTomo.Statements.ParsedStatement
 
   @type failure :: :unreadable_file | :inconsistent_header
 
-  @doc "Parses a camt.053 document into a page map with string keys."
-  @spec parse(binary()) :: {:ok, map()} | {:error, failure()}
+  @failures [:unreadable_file, :inconsistent_header]
+
+  @doc "All refusal reasons returned by `parse/1`."
+  @spec failures() :: [failure()]
+  def failures, do: @failures
+
+  @doc "Parses a camt.053 XML binary into a validated `ParsedStatement.page()`."
+  @spec parse(binary()) :: {:ok, ParsedStatement.page()} | {:error, failure()}
   def parse(xml) when is_binary(xml) do
     with {:ok, root} <- parse_xml(xml),
          [_ | _] = statements <- root |> child("BkToCstmrStmt") |> children("Stmt"),
-         {:ok, header} <- merge(Enum.map(statements, &statement/1)) do
-      {:ok, header}
+         {:ok, raw} <- merge(Enum.map(statements, &statement/1)),
+         {:ok, page} <- ParsedStatement.parse_page(raw) do
+      {:ok, page}
     else
-      {:error, _failure} = error -> error
+      {:error, failure} when failure in @failures -> {:error, failure}
       _not_camt -> {:error, :unreadable_file}
     end
   end
@@ -157,7 +157,7 @@ defmodule ZaimuTomo.Statements.Camt053 do
 
   defp instructed(tx, currency) do
     case tx |> child("AmtDtls") |> child("InstdAmt") |> amount() do
-      {cents, foreign} when foreign not in [nil, currency] and is_integer(cents) ->
+      {cents, foreign} when foreign not in [nil, currency] and is_integer(cents) and cents > 0 ->
         {cents, foreign}
 
       _same ->
