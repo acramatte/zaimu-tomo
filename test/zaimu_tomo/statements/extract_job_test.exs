@@ -295,6 +295,44 @@ defmodule ZaimuTomo.Statements.ExtractJobTest do
     assert_received {:statement_updated, ^statement_id}
   end
 
+  defp upload(scope, account, filename, bytes) do
+    path = Path.join(System.tmp_dir!(), "upload-#{System.unique_integer([:positive])}")
+    File.write!(path, bytes)
+    {:ok, statement} = Statements.upload_statement(scope, account.id, path, filename)
+    File.rm(path)
+    statement
+  end
+
+  # No Req.Test stub is set, so any OCR or LLM call would fail the job.
+  test "reads a CSV export without OCR or the extractor", %{scope: scope, account: account} do
+    csv = """
+    Date,Description,Amount,Currency,Running Balance
+    2026-10-03,SBB CFF FFS,-42.00,CHF,-142.00
+    2026-10-10,"Payment, thank you",100.00,CHF,-42.00
+    """
+
+    statement = upload(scope, account, "export.CSV", csv)
+    assert :ok = run(statement)
+
+    read = read(statement)
+    assert read.failure_code == nil
+    assert {read.opening_balance_cents, read.closing_balance_cents} == {-10_000, -4_200}
+
+    assert Enum.map(read.lines, &{&1.description, &1.amount_cents}) ==
+             [{"SBB CFF FFS", -4_200}, {"Payment, thank you", 10_000}]
+
+    assert Statements.balance(read) == :balanced
+  end
+
+  test "a structured file that cannot be read fails without retrying",
+       %{scope: scope, account: account} do
+    statement = upload(scope, account, "statement.xml", "<Document/>")
+
+    assert :ok = run(statement)
+    assert read(statement).failure_code == "unreadable_file"
+    assert Statements.describe_failure("unreadable_file") =~ "CAMT.053"
+  end
+
   test "record_discarded/2 is a no-op for a deleted statement",
        %{scope: scope, statement: statement} do
     Statements.subscribe(scope)

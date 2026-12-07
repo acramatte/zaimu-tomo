@@ -19,7 +19,16 @@ defmodule ZaimuTomo.Statements do
   alias ZaimuTomo.DocumentProcessing.ErrorClassification
   alias ZaimuTomo.FinancialAccounts.FinancialAccount
   alias ZaimuTomo.Repo
-  alias ZaimuTomo.Statements.{ExtractJob, Matcher, Reconciliation, Statement, StatementLine}
+
+  alias ZaimuTomo.Statements.{
+    CsvStatement,
+    ExtractJob,
+    Matcher,
+    Reconciliation,
+    Statement,
+    StatementLine
+  }
+
   alias ZaimuTomo.Storage
 
   @extract_job_worker inspect(ExtractJob)
@@ -398,23 +407,28 @@ defmodule ZaimuTomo.Statements do
   @failures %{
     "currency_mismatch" => "its currency is not the account's currency",
     "account_mismatch" => "it names another account than this one",
-    "inconsistent_header" => "two pages print a different period, currency, or account",
+    "inconsistent_header" =>
+      "parts of the statement give a different period, currency, or account",
     "missing_header" => "the period, currency, or a balance could not be found",
     "no_lines" => "no lines were found although the balance moved",
     "line_outside_period" => "a line is dated months away from the statement's period",
-    "duplicate_period" => "this account already has a statement for this period"
+    "duplicate_period" => "this account already has a statement for this period",
+    "unreadable_file" => "the file could not be read as a CAMT.053 statement or a CSV export"
   }
 
   @doc """
   Describes a statement's `failure_code` as a short phrase for the user.
 
   The ways a read can fail to fit its account (`ParsedStatement`'s refusals
-  and `duplicate_period`) are worded here; every other code is a processing
+  and `duplicate_period`) and the CAMT.053 refusal are worded here, a CSV
+  refusal by `CsvStatement.describe/1`; every other code is a processing
   failure and is worded by `ErrorClassification.describe/1`.
   """
   @spec describe_failure(String.t()) :: String.t()
-  def describe_failure(code),
-    do: Map.get_lazy(@failures, code, fn -> ErrorClassification.describe(code) end)
+  def describe_failure(code) do
+    Map.get(@failures, code) || CsvStatement.describe(code) ||
+      ErrorClassification.describe(code)
+  end
 
   @doc """
   Deletes a statement and its lines, then its stored file.
