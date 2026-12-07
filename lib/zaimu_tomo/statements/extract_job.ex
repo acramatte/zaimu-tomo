@@ -4,7 +4,9 @@ defmodule ZaimuTomo.Statements.ExtractJob do
 
   The only arg is `statement_id`. One attempt downloads the file, OCRs it,
   reads each page with the extractor (one call per page, in order), and merges
-  the pages with `ParsedStatement.from_pages/2`.
+  the pages with `ParsedStatement.from_pages/2`. A CAMT.053 (`.xml`) or CSV
+  export is parsed directly into one page by `Camt053` or `CsvStatement`,
+  without OCR or the extractor.
 
   `persist/2` and `record_discarded/2` are the only writers of `extracted_at`,
   the header, the lines, and `failure_code`. Both lock the statement row, so a
@@ -35,7 +37,7 @@ defmodule ZaimuTomo.Statements.ExtractJob do
   alias ZaimuTomo.LLMClient
   alias ZaimuTomo.Repo
   alias ZaimuTomo.Statements
-  alias ZaimuTomo.Statements.{ParsedStatement, Statement, StatementLine}
+  alias ZaimuTomo.Statements.{Camt053, CsvStatement, ParsedStatement, Statement, StatementLine}
   alias ZaimuTomo.Storage
 
   @doc "Oban job states considered live for statement extraction."
@@ -116,9 +118,8 @@ defmodule ZaimuTomo.Statements.ExtractJob do
     case TemporaryFile.create(object_key) do
       {:ok, path} ->
         try do
-          with {:ok, ^path} <- Storage.get_object(object_key, path),
-               {:ok, _markdown, body} <- DocumentOCR.process(path) do
-            body |> DocumentOCR.page_markdowns() |> extract_pages(statement.financial_account)
+          with {:ok, ^path} <- Storage.get_object(object_key, path) do
+            read_file(path, statement)
           end
         after
           File.rm(path)
@@ -126,6 +127,32 @@ defmodule ZaimuTomo.Statements.ExtractJob do
 
       {:error, posix} ->
         {:error, {:scratch_unavailable, posix}}
+    end
+  end
+
+  # A bank's structured export is already exact, so it skips OCR and the
+  # extractor and goes through the same page checks as a read page.
+  defp read_file(path, %Statement{object_key: object_key, financial_account: account}) do
+    case Path.extname(object_key) |> String.downcase() do
+      ".xml" -> path |> File.read!() |> Camt053.parse() |> structured_page()
+      ".csv" -> path |> File.read!() |> CsvStatement.parse(account.currency) |> structured_page()
+      _document -> ocr_pages(path, account)
+    end
+  end
+
+  defp structured_page({:ok, raw}) do
+    case ParsedStatement.parse_page(raw) do
+      {:ok, page} -> {:ok, [page]}
+      {:error, {:validation_failed, _errors}} -> {:failed, "unreadable_file"}
+    end
+  end
+
+  defp structured_page({:error, code}) when is_binary(code), do: {:failed, code}
+  defp structured_page({:error, failure}), do: {:failed, Atom.to_string(failure)}
+
+  defp ocr_pages(path, account) do
+    with {:ok, _markdown, body} <- DocumentOCR.process(path) do
+      body |> DocumentOCR.page_markdowns() |> extract_pages(account)
     end
   end
 

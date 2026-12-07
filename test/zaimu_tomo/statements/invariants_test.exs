@@ -298,11 +298,28 @@ defmodule ZaimuTomo.Statements.InvariantsTest do
   end
 
   describe "failure descriptions" do
-    test "every ParsedStatement refusal and duplicate_period has a dedicated description" do
+    test "every ParsedStatement, CAMT.053, and CSV refusal has a dedicated description" do
       failures = ParsedStatement.failures()
       assert Enum.any?(failures)
 
-      codes = Enum.map(failures, &Atom.to_string/1) ++ ["duplicate_period"]
+      codes =
+        Enum.map(failures, &Atom.to_string/1) ++
+          [
+            "duplicate_period",
+            "unreadable_file",
+            "inconsistent_header",
+            "csv_missing_columns:amount:Datum, Text",
+            "csv_missing_columns:date,description,amount:",
+            "csv_invalid_cell:5:date:Datum",
+            "csv_invalid_cell:5:empty:Betrag",
+            "csv_both_amounts:5",
+            "csv_mixed_currencies:2,3",
+            "csv_balance_mismatch:9:Saldo",
+            "csv_no_balances:Saldo",
+            "csv_no_rows",
+            "csv_not_text",
+            "csv_ambiguous_order"
+          ]
 
       for code <- codes do
         description = Statements.describe_failure(code)

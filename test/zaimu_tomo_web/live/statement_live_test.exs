@@ -204,7 +204,7 @@ defmodule ZaimuTomoWeb.StatementLiveTest do
       assert has_element?(
                view,
                ".statement-upload-error",
-               "Upload a PDF or an image of the statement."
+               "Upload a PDF, an image, a CAMT.053 XML, or a CSV export of the statement."
              )
 
       assert has_element?(view, ~s(#statement-form button[type="submit"][disabled]))

@@ -57,7 +57,7 @@ defmodule ZaimuTomoWeb.StatementLive.Index do
               <label for={@uploads.statement.ref} style="cursor:pointer;display:block">
                 <.live_file_input upload={@uploads.statement} class="sr-only" />
                 <div class="glyph">+</div>
-                <div class="h">Drop the statement PDF or image</div>
+                <div class="h">Drop the statement PDF, image, CAMT.053, or CSV</div>
                 <div class="sub">
                   One file per statement · read page by page · click to
                   <span class="kbd">browse</span>
@@ -177,7 +177,7 @@ defmodule ZaimuTomoWeb.StatementLive.Index do
      |> assign(:current_path, "/statements")
      |> assign(:accounts, FinancialAccounts.list_financial_accounts(scope))
      |> allow_upload(:statement,
-       accept: ~w(.pdf .jpg .jpeg .png),
+       accept: ~w(.pdf .jpg .jpeg .png .xml .csv),
        max_file_size: @max_file_size,
        max_entries: 1
      )
@@ -352,7 +352,10 @@ defmodule ZaimuTomoWeb.StatementLive.Index do
   end
 
   defp upload_error_label(:too_large), do: "The file is larger than #{@max_file_size_mb} MB."
-  defp upload_error_label(:not_accepted), do: "Upload a PDF or an image of the statement."
+
+  defp upload_error_label(:not_accepted),
+    do: "Upload a PDF, an image, a CAMT.053 XML, or a CSV export of the statement."
+
   defp upload_error_label(:too_many_files), do: "Upload one statement at a time."
   defp upload_error_label(_error), do: "The file could not be uploaded."
 end
