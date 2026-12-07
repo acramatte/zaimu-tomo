@@ -3,7 +3,7 @@ defmodule ZaimuTomo.Repo.Migrations.AddRejectionReasonToReviewDecisions do
 
   def change do
     alter table(:review_decisions) do
-      add :rejection_reason, :string, limit: 1000
+      add :rejection_reason, :string
     end
   end
 end
