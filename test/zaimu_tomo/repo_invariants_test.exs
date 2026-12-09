@@ -317,6 +317,21 @@ defmodule ZaimuTomo.RepoInvariantsTest do
          [
            "lib/zaimu_tomo/matters.ex",
            "lib/zaimu_tomo/matters/document_relationship.ex"
+         ]},
+        {"pending_brief_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence/briefs.ex",
+           "lib/zaimu_tomo/document_intelligence/document_brief.ex"
+         ]},
+        {"complete_brief_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence/briefs.ex",
+           "lib/zaimu_tomo/document_intelligence/document_brief.ex"
+         ]},
+        {"stale_brief_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence/briefs.ex",
+           "lib/zaimu_tomo/document_intelligence/document_brief.ex"
          ]}
       ]
 
@@ -342,7 +357,8 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       workers = [
         ZaimuTomo.DocumentProcessing.OCRJob,
         ZaimuTomo.DocumentProcessing.VerificationJob,
-        ZaimuTomo.Statements.ExtractJob
+        ZaimuTomo.Statements.ExtractJob,
+        ZaimuTomo.DocumentIntelligence.Worker
       ]
 
       for worker <- workers do

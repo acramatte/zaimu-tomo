@@ -25,6 +25,8 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   """
 
   alias ZaimuTomo.DocumentEvidence
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.DocumentOCR
   alias ZaimuTomo.DocumentProcessing.ExtractedContentContext
@@ -328,14 +330,27 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
     persist_fn =
       Keyword.get(opts, :persist_evidence_fn, &DocumentEvidence.persist_from_ocr_response/2)
 
-    _ =
-      run_in_savepoint(
-        "document_evidence_persist",
-        "[DocumentEvidence] OCR text persistence for document #{content.document_id}",
-        fn -> persist_fn.(content, raw_ocr_response) end
-      )
+    case run_in_savepoint(
+           "document_evidence_persist",
+           "[DocumentEvidence] OCR text persistence for document #{content.document_id}",
+           fn -> persist_fn.(content, raw_ocr_response) end
+         ) do
+      {:ok, {:ok, _doc_text}} ->
+        _ =
+          run_in_savepoint(
+            "document_intelligence_enqueue",
+            "[DocumentIntelligence] Enqueue for document #{content.document_id}",
+            fn ->
+              _ = Briefs.mark_stale_for_document(content.document_id)
+              DocumentIntelligence.enqueue_for_document(content.document_id, content.user_id)
+            end
+          )
 
-    :ok
+        :ok
+
+      _other ->
+        :ok
+    end
   end
 
   defp persist_evidence(_content, _raw_ocr_response, _opts), do: :ok

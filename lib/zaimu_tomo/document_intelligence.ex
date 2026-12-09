@@ -1,7 +1,8 @@
 defmodule ZaimuTomo.DocumentIntelligence do
   @moduledoc """
-  Scoped context for structured document interpretation and precedence rules
-  between user corrections and machine drafts.
+  Scoped context for structured document interpretation, precedence rules
+  between user corrections and machine drafts, and background `:intelligence`
+  job scheduling.
 
   User corrections are persisted as separate `source: "user"` rows while
   preserving `source: "machine"` history for audit. `get_effective_interpretation/2`
@@ -14,11 +15,15 @@ defmodule ZaimuTomo.DocumentIntelligence do
 
   alias ZaimuTomo.Accounts.Scope
   alias ZaimuTomo.DocumentEvidence.DocumentText
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentIntelligence.DocumentInterpretation
+  alias ZaimuTomo.DocumentIntelligence.Worker
   alias ZaimuTomo.Documents
   alias ZaimuTomo.Langfuse
   alias ZaimuTomo.LLMClient
   alias ZaimuTomo.Repo
+
+  @live_job_states ~w(available scheduled executing retryable)
 
   @doc """
   Returns `true` when automatic post-OCR document intelligence is enabled
@@ -42,6 +47,48 @@ defmodule ZaimuTomo.DocumentIntelligence do
   end
 
   defp topic(user_id), do: "user:#{user_id}:document_intelligence"
+
+  @doc """
+  Enqueues the fail-open `:intelligence` job for `document_id`.
+
+  When `DOCUMENT_INTELLIGENCE_ENABLED` is `false`, automatic background calls
+  return `{:ok, :disabled}` without inserting an Oban job; explicit user actions
+  (`Refresh brief` / `Retry brief`) pass `force: true` to run on demand.
+  Args carry IDs and optional traceparent only — never OCR text.
+  """
+  @spec enqueue_for_document(integer(), integer(), keyword()) ::
+          {:ok, Oban.Job.t() | :disabled} | {:error, Ecto.Changeset.t()}
+  def enqueue_for_document(document_id, user_id, opts \\ [])
+      when is_integer(document_id) and is_integer(user_id) do
+    if Keyword.get(opts, :force, false) or enabled?() do
+      %{
+        "document_id" => document_id,
+        "user_id" => user_id,
+        "skip_interpretation" => Keyword.get(opts, :skip_interpretation, false),
+        "traceparent" => Langfuse.traceparent()
+      }
+      |> Worker.new()
+      |> Oban.insert()
+    else
+      {:ok, :disabled}
+    end
+  end
+
+  @doc """
+  Returns `true` when a `ZaimuTomo.DocumentIntelligence.Worker` job is currently
+  queued, scheduled, executing, or retryable for `document_id`.
+  """
+  @spec live_job?(integer()) :: boolean()
+  def live_job?(document_id) when is_integer(document_id) do
+    Repo.exists?(
+      from(j in Oban.Job,
+        where:
+          j.worker == "ZaimuTomo.DocumentIntelligence.Worker" and
+            j.state in ^@live_job_states and
+            fragment("(? ->> 'document_id')::bigint = ?", j.args, ^document_id)
+      )
+    )
+  end
 
   @doc """
   Returns the effective interpretation for `document_id` within `scope.user`.
@@ -119,7 +166,8 @@ defmodule ZaimuTomo.DocumentIntelligence do
 
   @doc """
   Persists a validated machine interpretation for a `DocumentText` row,
-  transitioning any prior active machine row for that document to `superseded`.
+  transitioning any prior active machine row to `superseded` and marking any
+  existing brief `stale`.
   """
   @spec record_machine_interpretation(DocumentText.t(), map(), map()) ::
           {:ok, DocumentInterpretation.t()} | {:error, Ecto.Changeset.t()}
@@ -138,9 +186,11 @@ defmodule ZaimuTomo.DocumentIntelligence do
           "model_metadata" => sanitize_model_metadata(model_metadata)
         })
 
-      insert_attrs
-      |> DocumentInterpretation.machine_ready_changeset()
-      |> Repo.insert()
+      with {:ok, interp} <-
+             insert_attrs |> DocumentInterpretation.machine_ready_changeset() |> Repo.insert() do
+        _ = Briefs.mark_stale_for_document(doc_text.document_id)
+        {:ok, interp}
+      end
     end)
     |> tap_broadcast(doc_text.user_id, doc_text.document_id)
   end
@@ -174,8 +224,10 @@ defmodule ZaimuTomo.DocumentIntelligence do
 
   @doc """
   Saves a user correction/override as a new `source: "user", status: "ready"`
-  row, superseding any prior active user row while preserving all
-  `source: "machine"` rows untouched.
+  row, preserving all `source: "machine"` rows untouched.
+
+  Marks the document's brief `stale` and enqueues regeneration (`skip_interpretation: true`)
+  when automatic intelligence is enabled, unless `enqueue_brief: false` is passed.
   """
   @spec save_user_interpretation(Scope.t(), integer() | String.t(), map(), keyword()) ::
           {:ok, DocumentInterpretation.t()} | {:error, :not_found | Ecto.Changeset.t()}
@@ -183,11 +235,15 @@ defmodule ZaimuTomo.DocumentIntelligence do
         %Scope{user: %{id: user_id}} = scope,
         document_id,
         attrs,
-        _opts \\ []
+        opts \\ []
       )
       when is_map(attrs) do
     with {:ok, document} <- Documents.fetch_document(scope, document_id),
          {:ok, interp} <- insert_user_interpretation(document.id, user_id, attrs) do
+      if Keyword.get(opts, :enqueue_brief, true) do
+        _ = enqueue_for_document(document.id, user_id, skip_interpretation: true)
+      end
+
       broadcast(user_id, %{event: :interpretation_updated, document_id: document.id})
       {:ok, interp}
     end
@@ -197,25 +253,32 @@ defmodule ZaimuTomo.DocumentIntelligence do
     Repo.transact(fn ->
       supersede_active(document_id, user_id, "user")
 
-      attrs
-      |> stringify_keys()
-      |> Map.merge(%{
-        "document_id" => document_id,
-        "user_id" => user_id
-      })
-      |> DocumentInterpretation.user_ready_changeset()
-      |> Repo.insert()
+      insert_attrs =
+        attrs
+        |> stringify_keys()
+        |> Map.merge(%{
+          "document_id" => document_id,
+          "user_id" => user_id
+        })
+
+      insert_user_and_stale_brief(document_id, insert_attrs)
     end)
+  end
+
+  defp insert_user_and_stale_brief(document_id, insert_attrs) do
+    case insert_attrs |> DocumentInterpretation.user_ready_changeset() |> Repo.insert() do
+      {:ok, interp} ->
+        _ = Briefs.mark_stale_for_document(document_id)
+        {:ok, interp}
+
+      {:error, changeset} ->
+        {:error, changeset}
+    end
   end
 
   @doc """
   Runs the `:interpreter` role on `doc_text`, validates its structured output,
   and persists either a `ready` or durable `failed` machine interpretation.
-
-  Options:
-
-    * `:interpreter_fn` — injectable `(ocr_body -> {:ok, map, meta} | {:error, reason})`
-      used in tests; defaults to `&LLMClient.interpret_document/1`.
   """
   @spec run_interpretation(DocumentText.t(), keyword()) ::
           {:ok, DocumentInterpretation.t()} | {:error, term()}

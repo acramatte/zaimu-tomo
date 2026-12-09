@@ -8,11 +8,15 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
   import ZaimuTomo.DocumentsFixtures
   import ZaimuTomo.ReviewFixtures
 
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.OCRJob
   alias ZaimuTomo.Documents
   alias ZaimuTomo.Documents.Document
   alias ZaimuTomo.Fingerprint
+  alias ZaimuTomo.IntelligenceFixtures
+  alias ZaimuTomo.Matters
   alias ZaimuTomo.Repo
   alias ZaimuTomo.Storage
   alias ZaimuTomo.Storage.Memory
@@ -948,6 +952,233 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
 
       assert render(hero) =~ "again.pdf"
       assert has_element?(hero, ".processing-hero")
+    end
+  end
+
+  describe "Show — Draft explanation brief, interpretation corrections, and matters" do
+    setup {IntelligenceFixtures, :disable_langfuse}
+
+    test "renders cited Draft explanation with preview link, feedback, user interpretation override, and matter link",
+         %{conn: conn, scope: scope} do
+      %{document: doc, document_text: doc_text, excerpts: [ex]} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Steueramt Zürich — Schlussrechnung 2025 — CHF 1'240.00"],
+          filename: "zh-2025-letter.pdf",
+          extraction_status: "failed"
+        )
+
+      IntelligenceFixtures.machine_interpretation_fixture(doc_text, %{
+        document_role: "correspondence",
+        issuer: "Steueramt Zürich",
+        subject_label: "Alex Example"
+      })
+
+      {:ok, _brief} =
+        Briefs.generate_brief(scope, doc.id,
+          explainer_fn: fn _ ->
+            {:ok, IntelligenceFixtures.valid_brief_payload(doc.id, ex.id), %{}}
+          end
+        )
+
+      {:ok, view, html} = live(conn, ~p"/documents/#{doc}")
+
+      # A letter the invoice extraction found nothing payable in opens on its
+      # context, not as a failed invoice.
+      assert has_element?(view, "#mode-tab-context.active")
+      refute has_element?(view, "#invoice-status")
+      refute has_element?(view, "#invoice-steps")
+      assert has_element?(view, "#document-interpretation", "Correspondence")
+      assert has_element?(view, "#matter-strip", "Not in a matter")
+
+      # Draft explanation & summary/source citations render cleanly
+      assert has_element?(view, "#document-brief-card", "Draft explanation")
+      assert has_element?(view, "#brief-ready-content", "2025 final reconciliation")
+      assert has_element?(view, "#brief-ready-content .citation-refs", "zh-2025-letter.pdf p.1")
+      assert has_element?(view, "#brief-unknowns", "No payment confirmation found.")
+      assert has_element?(view, ~s(#brief-evidence a[href="/documents/#{doc.id}/preview"]))
+      assert html =~ "Machine draft"
+
+      # User feedback works
+      view |> element("#brief-helpful-yes") |> render_click()
+      assert has_element?(view, "#brief-helpful-yes.primary")
+
+      # User corrects interpretation -> becomes User-confirmed AND marks brief stale (never shown as current!)
+      view |> element("#toggle-interpretation-correction") |> render_click()
+
+      view
+      |> form("#interpretation-correction-form",
+        interpretation: %{
+          document_role: "reconciliation",
+          document_date: "2026-03-15",
+          issuer: "Steueramt Zürich",
+          subject_label: "Alex Corrected"
+        }
+      )
+      |> render_submit()
+
+      assert has_element?(view, "#document-interpretation", "User-confirmed")
+      assert has_element?(view, "#document-interpretation", "Alex Corrected")
+      assert has_element?(view, "#brief-stale")
+      refute has_element?(view, "#brief-ready-content")
+
+      # Create and link a matter from the strip's search box; the strip then
+      # shows this document under the period it concerns.
+      view
+      |> form("#document-link-search", link_search: %{query: "Zurich Taxes"})
+      |> render_change()
+
+      view |> element("#create-matter-option") |> render_click()
+
+      assert has_element?(view, "[id^=document-matter-pill-]", "Zurich Taxes")
+      assert has_element?(view, "#matter-strip .card-title", "Zurich Taxes")
+      assert has_element?(view, "#matter-ticket-#{doc.id}.current")
+    end
+
+    test "an invoice opens on Accounting, and Context lists the matter by tax year", %{
+      conn: conn,
+      scope: scope
+    } do
+      %{document: letter, document_text: letter_text} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Steueramt — Schlussrechnung 2025"],
+          filename: "final-2025.pdf",
+          extraction_status: "failed"
+        )
+
+      IntelligenceFixtures.machine_interpretation_fixture(letter_text, %{
+        document_role: "reconciliation",
+        document_date: "2026-03-15",
+        periods: [
+          %{
+            "kind" => "tax_year",
+            "start_date" => "2025-01-01",
+            "end_date" => "2025-12-31",
+            "label" => "Tax year 2025"
+          }
+        ]
+      })
+
+      %{document: bill} =
+        IntelligenceFixtures.document_with_ocr_fixture(scope, ["Provisorische Rechnung 2026"],
+          filename: "provisional-2026.pdf",
+          extraction_status: "success"
+        )
+
+      {:ok, matter} = Matters.create_matter(scope, %{"title" => "Zurich Tax", "kind" => "tax"})
+      {:ok, _} = Matters.link_document(scope, matter.id, letter.id)
+      {:ok, _} = Matters.link_document(scope, matter.id, bill.id)
+
+      {:ok, view, _html} = live(conn, ~p"/documents/#{bill}")
+
+      assert has_element?(view, "#mode-tab-accounting.active")
+      assert has_element?(view, "#document-matter-pill-#{matter.id}", "Zurich Tax")
+      refute has_element?(view, "#matter-strip")
+
+      view |> element("#mode-tab-context") |> render_click()
+
+      assert has_element?(view, "#matter-strip-periods", "Tax year 2025")
+      assert has_element?(view, "#matter-ticket-#{letter.id}", "Reconciliation")
+      assert has_element?(view, "#matter-ticket-#{bill.id}.current")
+      refute has_element?(view, "#invoice-steps")
+    end
+
+    test "renders explicit insufficient-evidence message when a document has no OCR text", %{
+      conn: conn,
+      scope: scope,
+      user: user
+    } do
+      doc = document_fixture(scope, %{filename: "blank-scan.pdf"})
+      extracted_content_fixture(doc, user, %{status: "failed"})
+
+      {:ok, view, _html} = live(conn, ~p"/documents/#{doc}")
+
+      # Without an interpretation it is a failed invoice, so it opens on Accounting.
+      assert has_element?(view, "#mode-tab-accounting.active")
+      view |> element("#mode-tab-context") |> render_click()
+
+      assert has_element?(
+               view,
+               "#brief-insufficient",
+               "I could not determine this from the uploaded document"
+             )
+    end
+
+    test "stalled pending brief exposes Retry brief and skips re-interpretation when effective interpretation exists (Bug 3)",
+         %{conn: conn, scope: scope, user: user} do
+      %{document: doc, document_text: doc_text} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Steueramt Zürich — Definitive Veranlagung 2025"],
+          filename: "stalled-brief.pdf",
+          extraction_status: "failed"
+        )
+
+      IntelligenceFixtures.machine_interpretation_fixture(doc_text, %{
+        document_role: "tax_assessment"
+      })
+
+      {:ok, _pending} = Briefs.mark_pending(scope, doc.id)
+
+      {:ok, view, _html} = live(conn, ~p"/documents/#{doc}")
+
+      assert has_element?(view, "#brief-stalled")
+      assert has_element?(view, "#refresh-brief-btn", "Retry brief")
+
+      view |> element("#refresh-brief-btn") |> render_click()
+
+      assert_enqueued(
+        worker: DocumentIntelligence.Worker,
+        args: %{document_id: doc.id, user_id: user.id, skip_interpretation: true}
+      )
+
+      assert has_element?(view, "#brief-pending")
+      refute has_element?(view, "#refresh-brief-btn")
+    end
+
+    test "renders directional relationship labels from each endpoint's perspective (Bug 7)", %{
+      conn: conn,
+      scope: scope
+    } do
+      %{document: old_doc, document_text: old_text} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Original tax assessment 2025"],
+          filename: "old-2025.pdf",
+          extraction_status: "failed"
+        )
+
+      %{document: new_doc, document_text: new_text} =
+        IntelligenceFixtures.document_with_ocr_fixture(
+          scope,
+          ["Amended tax assessment 2025"],
+          filename: "new-2025.pdf",
+          extraction_status: "failed"
+        )
+
+      IntelligenceFixtures.machine_interpretation_fixture(old_text, %{
+        document_role: "tax_assessment"
+      })
+
+      IntelligenceFixtures.machine_interpretation_fixture(new_text, %{
+        document_role: "tax_assessment"
+      })
+
+      {:ok, rel} =
+        Matters.create_relationship(scope, %{
+          "source_document_id" => new_doc.id,
+          "target_document_id" => old_doc.id,
+          "relationship_type" => "supersedes"
+        })
+
+      {:ok, new_view, _} = live(conn, ~p"/documents/#{new_doc}")
+      assert has_element?(new_view, "#doc-relationship-#{rel.id}", "Supersedes")
+      assert has_element?(new_view, "#doc-relationship-#{rel.id}", "old-2025.pdf")
+
+      {:ok, old_view, _} = live(conn, ~p"/documents/#{old_doc}")
+      assert has_element?(old_view, "#doc-relationship-#{rel.id}", "Superseded by")
+      assert has_element?(old_view, "#doc-relationship-#{rel.id}", "new-2025.pdf")
     end
   end
 

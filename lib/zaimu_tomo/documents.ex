@@ -6,9 +6,12 @@ defmodule ZaimuTomo.Documents do
   import Ecto.Query, warn: false
 
   alias ZaimuTomo.Accounts.Scope
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.ExtractedContent.ExtractedContent
   alias ZaimuTomo.Documents.Document
+  alias ZaimuTomo.Matters
   alias ZaimuTomo.Repo
   alias ZaimuTomo.Storage
 
@@ -251,6 +254,7 @@ defmodule ZaimuTomo.Documents do
   """
   def delete_document(%Scope{} = scope, %Document{} = document) do
     true = document.user_id == scope.user.id
+    related_doc_ids = related_document_ids_for_invalidation(scope, document.id)
 
     document
     |> Ecto.Changeset.change()
@@ -261,6 +265,16 @@ defmodule ZaimuTomo.Documents do
     |> Repo.delete()
     |> case do
       {:ok, document} ->
+        inv_1 = Briefs.invalidate_briefs_referencing_document(scope, document.id)
+        inv_2 = Briefs.mark_stale_for_documents(related_doc_ids)
+
+        for peer_id <- Enum.uniq(inv_1 ++ inv_2) do
+          _ =
+            DocumentIntelligence.enqueue_for_document(peer_id, scope.user.id,
+              skip_interpretation: true
+            )
+        end
+
         _ = Storage.delete_object(document.object_key)
         broadcast_document(scope, {:deleted, document})
         {:ok, document}
@@ -268,6 +282,26 @@ defmodule ZaimuTomo.Documents do
       {:error, changeset} ->
         {:error, changeset}
     end
+  end
+
+  defp related_document_ids_for_invalidation(scope, document_id) do
+    rel_doc_ids =
+      scope
+      |> Matters.list_relationships_for_document(document_id)
+      |> Enum.map(fn rel ->
+        if rel.source_document_id == document_id,
+          do: rel.target_document_id,
+          else: rel.source_document_id
+      end)
+
+    matter_doc_ids =
+      scope
+      |> Matters.list_matters_for_document(document_id)
+      |> Enum.flat_map(&Matters.confirmed_document_ids_in_matter(scope, &1.matter.id))
+
+    (rel_doc_ids ++ matter_doc_ids)
+    |> Enum.reject(&(&1 == document_id))
+    |> Enum.uniq()
   end
 
   @doc """

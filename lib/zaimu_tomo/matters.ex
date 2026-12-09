@@ -12,6 +12,7 @@ defmodule ZaimuTomo.Matters do
 
   alias ZaimuTomo.Accounts.Scope
   alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentIntelligence.DocumentInterpretation
   alias ZaimuTomo.DocumentProcessing.ExtractedContent.ExtractedContent
   alias ZaimuTomo.Documents
@@ -132,11 +133,21 @@ defmodule ZaimuTomo.Matters do
 
   def update_matter(%Scope{}, %FinancialMatter{}, _attrs), do: {:error, :not_found}
 
-  @doc "Deletes a matter owned by `scope.user`."
+  @doc "Deletes a matter owned by `scope.user`, marking previously linked documents' briefs stale."
   @spec delete_matter(Scope.t(), FinancialMatter.t()) ::
           {:ok, FinancialMatter.t()} | {:error, :not_found | Ecto.Changeset.t()}
   def delete_matter(%Scope{user: %{id: user_id}}, %FinancialMatter{user_id: user_id} = matter) do
-    Repo.delete(matter)
+    doc_ids =
+      from(md in MatterDocument,
+        where: md.matter_id == ^matter.id and md.user_id == ^user_id,
+        select: md.document_id
+      )
+      |> Repo.all()
+
+    with {:ok, deleted} <- Repo.delete(matter) do
+      invalidate_and_enqueue_briefs(user_id, doc_ids)
+      {:ok, deleted}
+    end
   end
 
   def delete_matter(%Scope{}, %FinancialMatter{}), do: {:error, :not_found}
@@ -185,9 +196,15 @@ defmodule ZaimuTomo.Matters do
         rejected_at: nil
       }
 
-      case Repo.get_by(MatterDocument, matter_id: matter.id, document_id: document.id) do
-        nil -> %MatterDocument{} |> MatterDocument.changeset(link_attrs) |> Repo.insert()
-        existing -> existing |> MatterDocument.changeset(link_attrs) |> Repo.update()
+      result =
+        case Repo.get_by(MatterDocument, matter_id: matter.id, document_id: document.id) do
+          nil -> %MatterDocument{} |> MatterDocument.changeset(link_attrs) |> Repo.insert()
+          existing -> existing |> MatterDocument.changeset(link_attrs) |> Repo.update()
+        end
+
+      with {:ok, link} <- result do
+        mark_matter_briefs_stale_and_enqueue(scope, matter.id, [document.id])
+        {:ok, link}
       end
     end
   end
@@ -233,50 +250,64 @@ defmodule ZaimuTomo.Matters do
   @doc "Confirms a suggested matter-document link."
   @spec confirm_matter_document(Scope.t(), integer()) ::
           {:ok, MatterDocument.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def confirm_matter_document(%Scope{user: %{id: user_id}}, matter_document_id) do
+  def confirm_matter_document(%Scope{user: %{id: user_id}} = scope, matter_document_id) do
     case Repo.get_by(MatterDocument, id: matter_document_id, user_id: user_id) do
       nil ->
         {:error, :not_found}
 
       %MatterDocument{} = link ->
-        link
-        |> MatterDocument.changeset(%{
-          confirmed_at: DateTime.utc_now(:second),
-          rejected_at: nil
-        })
-        |> Repo.update()
+        with {:ok, updated} <-
+               link
+               |> MatterDocument.changeset(%{
+                 confirmed_at: DateTime.utc_now(:second),
+                 rejected_at: nil
+               })
+               |> Repo.update() do
+          mark_matter_briefs_stale_and_enqueue(scope, updated.matter_id, [updated.document_id])
+          {:ok, updated}
+        end
     end
   end
 
   @doc "Rejects a suggested matter-document link (kept for audit, excluded from retrieval)."
   @spec reject_matter_document(Scope.t(), integer()) ::
           {:ok, MatterDocument.t()} | {:error, :not_found | Ecto.Changeset.t()}
-  def reject_matter_document(%Scope{user: %{id: user_id}}, matter_document_id) do
+  def reject_matter_document(%Scope{user: %{id: user_id}} = scope, matter_document_id) do
     case Repo.get_by(MatterDocument, id: matter_document_id, user_id: user_id) do
       nil ->
         {:error, :not_found}
 
       %MatterDocument{} = link ->
-        link
-        |> MatterDocument.changeset(%{
-          confirmed_at: nil,
-          rejected_at: DateTime.utc_now(:second)
-        })
-        |> Repo.update()
+        with {:ok, updated} <-
+               link
+               |> MatterDocument.changeset(%{
+                 confirmed_at: nil,
+                 rejected_at: DateTime.utc_now(:second)
+               })
+               |> Repo.update() do
+          mark_matter_briefs_stale_and_enqueue(scope, updated.matter_id, [updated.document_id])
+          {:ok, updated}
+        end
     end
   end
 
   @doc "Unlinks a document from a matter without modifying source document or review facts."
   @spec unlink_document(Scope.t(), integer(), integer()) ::
           {:ok, MatterDocument.t()} | {:error, :not_found}
-  def unlink_document(%Scope{user: %{id: user_id}}, matter_id, document_id) do
+  def unlink_document(%Scope{user: %{id: user_id}} = scope, matter_id, document_id) do
     case Repo.get_by(MatterDocument,
            matter_id: matter_id,
            document_id: document_id,
            user_id: user_id
          ) do
-      nil -> {:error, :not_found}
-      %MatterDocument{} = link -> Repo.delete(link)
+      nil ->
+        {:error, :not_found}
+
+      %MatterDocument{} = link ->
+        with {:ok, deleted} <- Repo.delete(link) do
+          mark_matter_briefs_stale_and_enqueue(scope, matter_id, [document_id])
+          {:ok, deleted}
+        end
     end
   end
 
@@ -475,6 +506,7 @@ defmodule ZaimuTomo.Matters do
 
       with {:ok, rel} <-
              rel_attrs |> DocumentRelationship.user_relationship_changeset() |> Repo.insert() do
+        invalidate_and_enqueue_briefs(user_id, [source_id, target_id])
         {:ok, Repo.preload(rel, [:source_document, :target_document])}
       end
     end
@@ -557,7 +589,7 @@ defmodule ZaimuTomo.Matters do
     end)
   end
 
-  @doc "Confirms a suggested relationship owned by `scope.user`."
+  @doc "Confirms a suggested relationship owned by `scope.user`, marking both documents' briefs stale."
   @spec confirm_relationship(Scope.t(), integer()) ::
           {:ok, DocumentRelationship.t()} | {:error, :not_found | Ecto.Changeset.t()}
   def confirm_relationship(%Scope{user: %{id: user_id}}, relationship_id) do
@@ -570,6 +602,11 @@ defmodule ZaimuTomo.Matters do
                rel
                |> DocumentRelationship.decide_relationship_changeset(:confirm)
                |> Repo.update() do
+          invalidate_and_enqueue_briefs(user_id, [
+            updated.source_document_id,
+            updated.target_document_id
+          ])
+
           {:ok, Repo.preload(updated, [:source_document, :target_document])}
         end
     end
@@ -584,10 +621,33 @@ defmodule ZaimuTomo.Matters do
         {:error, :not_found}
 
       %DocumentRelationship{} = rel ->
-        rel
-        |> DocumentRelationship.decide_relationship_changeset(:reject)
-        |> Repo.update()
+        with {:ok, updated} <-
+               rel
+               |> DocumentRelationship.decide_relationship_changeset(:reject)
+               |> Repo.update() do
+          invalidate_and_enqueue_briefs(user_id, [
+            updated.source_document_id,
+            updated.target_document_id
+          ])
+
+          {:ok, updated}
+        end
     end
+  end
+
+  defp mark_matter_briefs_stale_and_enqueue(%Scope{user: %{id: user_id}} = scope, matter_id, ids) do
+    all_ids = confirmed_document_ids_in_matter(scope, matter_id) ++ ids
+    invalidate_and_enqueue_briefs(user_id, all_ids)
+  end
+
+  defp invalidate_and_enqueue_briefs(user_id, doc_ids) do
+    invalidated = Briefs.mark_stale_for_documents(doc_ids)
+
+    Enum.each(invalidated, fn doc_id ->
+      _ = DocumentIntelligence.enqueue_for_document(doc_id, user_id, skip_interpretation: true)
+    end)
+
+    :ok
   end
 
   defp fetch_scoped_doc(_scope, nil), do: {:error, :not_found}

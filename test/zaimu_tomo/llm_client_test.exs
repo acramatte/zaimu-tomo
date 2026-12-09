@@ -1040,7 +1040,7 @@ defmodule ZaimuTomo.LLMClientTest do
       end
     end
 
-    test "resolves :interpreter workflow role and token limits" do
+    test "resolves :interpreter and :explainer workflow roles and token limits" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
         verifier: [backend: :flm, model: "phi4-mini-it:4b"],
@@ -1049,6 +1049,12 @@ defmodule ZaimuTomo.LLMClientTest do
           model: "ibm-granite/granite-4.2-8b",
           max_tokens: 2048,
           receive_timeout: 90_000
+        ],
+        explainer: [
+          backend: :nousresearch,
+          model: "qwen/qwen3.6-35b-a3b",
+          max_tokens: 3072,
+          receive_timeout: 110_000
         ]
       )
 
@@ -1056,10 +1062,15 @@ defmodule ZaimuTomo.LLMClientTest do
       assert LLMClient.model_for(:interpreter) == "ibm-granite/granite-4.2-8b"
       assert LLMClient.interpreter_max_tokens() == 2048
       assert LLMClient.interpreter_receive_timeout() == 90_000
+
+      assert LLMClient.backend_for(:explainer) == :nousresearch
+      assert LLMClient.model_for(:explainer) == "qwen/qwen3.6-35b-a3b"
+      assert LLMClient.explainer_max_tokens() == 3072
+      assert LLMClient.explainer_receive_timeout() == 110_000
     end
   end
 
-  describe "interpret_document/1" do
+  describe "interpret_document/1 and explain_document/1" do
     setup do
       for key <- [:ollama, :langfuse, :ai_workflow] do
         original = Application.get_env(:zaimu_tomo, key)
@@ -1082,7 +1093,8 @@ defmodule ZaimuTomo.LLMClientTest do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :ollama, model: "extractor"],
         verifier: [backend: :ollama, model: "verifier"],
-        interpreter: [backend: :ollama, model: "interpreter-test", max_tokens: 2048]
+        interpreter: [backend: :ollama, model: "interpreter-test", max_tokens: 2048],
+        explainer: [backend: :ollama, model: "explainer-test", max_tokens: 3072]
       )
 
       :ok
@@ -1150,6 +1162,43 @@ defmodule ZaimuTomo.LLMClientTest do
       assert body["max_tokens"] == 2048
       assert [%{"content" => prompt}] = body["messages"]
       assert prompt =~ "Provisorische Steuerrechnung 2026"
+    end
+
+    test "sends the explain-document prompt with summary_citation_excerpt_ids schema and returns metadata" do
+      test_pid = self()
+      brief_json = ZaimuTomo.IntelligenceFixtures.valid_brief_payload(7, 11)
+
+      Req.Test.stub(:intelligence_llm_stub, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:explainer_req, Jason.decode!(body)})
+
+        Req.Test.json(conn, %{
+          id: "explain-1",
+          model: "explainer-test",
+          choices: [
+            %{
+              index: 0,
+              message: %{role: "assistant", content: Jason.encode!(brief_json)},
+              finish_reason: "stop"
+            }
+          ],
+          usage: %{prompt_tokens: 30, completion_tokens: 50, total_tokens: 80}
+        })
+      end)
+
+      assert {:ok, candidate, meta} =
+               LLMClient.explain_document(%{"source_document" => %{"document_id" => 7}})
+
+      assert candidate["summary_citation_excerpt_ids"] == [11]
+      assert meta["explainer_model"] == "explainer-test"
+      assert meta["explainer_backend"] == "ollama"
+      assert meta["prompt_name"] == "explain-document"
+
+      assert_receive {:explainer_req, body}
+      assert body["model"] == "explainer-test"
+      assert body["max_tokens"] == 3072
+      required = body["response_format"]["json_schema"]["schema"]["required"]
+      assert "summary_citation_excerpt_ids" in required
     end
   end
 end
