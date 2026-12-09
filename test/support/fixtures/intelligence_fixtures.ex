@@ -202,6 +202,51 @@ defmodule ZaimuTomo.IntelligenceFixtures do
     %{matter: matter, final_2025: final_2025, provisional_2026: provisional_2026}
   end
 
+  @doc """
+  Builds a contract-valid explainer brief payload citing `{doc_id, excerpt_id}`,
+  merged with optional `overrides` so tests never repeat large JSON literals.
+  """
+  def valid_brief_payload(doc_id, excerpt_id, overrides \\ %{}) do
+    defaults = %{
+      "summary" => "2025 final reconciliation from Steueramt Zürich requesting CHF 1,240.00.",
+      "summary_citation_excerpt_ids" => [excerpt_id],
+      "current_document_role" => "reconciliation",
+      "issuer" => "Steueramt Zürich",
+      "subject_label" => "Alex Example",
+      "periods" => [
+        %{
+          "kind" => "tax_year",
+          "label" => "Tax year 2025",
+          "start_date" => "2025-01-01",
+          "end_date" => "2025-12-31",
+          "citation_excerpt_ids" => [excerpt_id]
+        }
+      ],
+      "current_obligations" => [
+        %{
+          "amount_cents" => 124_000,
+          "currency" => "CHF",
+          "due_date" => "2026-04-30",
+          "reference" => "ZH-ST-2025-8841",
+          "description" => "Final 2025 balance",
+          "citation_excerpt_ids" => [excerpt_id]
+        }
+      ],
+      "relationship_explanations" => [],
+      "unknowns" => ["No payment confirmation found."],
+      "evidence" => [
+        %{
+          "document_id" => doc_id,
+          "text_excerpt_id" => excerpt_id,
+          "claim" => "Final reconciliation CHF 1,240.00",
+          "support_level" => "confirmed"
+        }
+      ]
+    }
+
+    Map.merge(defaults, stringify_keys(overrides))
+  end
+
   defp maybe_put(map, _key, nil), do: map
   defp maybe_put(map, key, val), do: Map.put(map, key, val)
 

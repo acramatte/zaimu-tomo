@@ -368,6 +368,17 @@ defmodule ZaimuTomo.LangfuseTest do
       assert interp_prompt.content =~ "Steueramt Zürich 2025"
       assert interp_prompt.content =~ "document_role"
 
+      assert {:ok, explain_prompt} =
+               Langfuse.fetch_prompt("explain-document", %{
+                 evidence_pack_json: ~s({"source_document":{"document_id":1}})
+               })
+
+      assert explain_prompt.id == "local:explain-document"
+      assert explain_prompt.content =~ "summary_citation_excerpt_ids"
+      assert explain_prompt.content =~ ~s("document_id":1)
+
+      assert :ok = Langfuse.create_brief_score("trace-disabled", 1)
+
       assert {:ok, :done} =
                Langfuse.trace_intelligence_span(
                  "interpret-document",

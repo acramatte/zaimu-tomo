@@ -13,7 +13,7 @@ defmodule ZaimuTomo.LLMClient do
   alias ZaimuTomo.Statements.ParsedStatement
 
   @backends [:ollama, :flm, :mistral, :nousresearch]
-  @roles [:extractor, :verifier, :interpreter]
+  @roles [:extractor, :verifier, :interpreter, :explainer]
   @account_types FinancialAccount.account_types()
 
   @default_extractor_max_tokens 8192
@@ -22,6 +22,8 @@ defmodule ZaimuTomo.LLMClient do
   @default_verifier_receive_timeout 120_000
   @default_interpreter_max_tokens 4096
   @default_interpreter_receive_timeout 120_000
+  @default_explainer_max_tokens 4096
+  @default_explainer_receive_timeout 120_000
 
   @nullable_string {:or, [:string, nil]}
   @nullable_integer {:or, [:integer, nil]}
@@ -89,7 +91,68 @@ defmodule ZaimuTomo.LLMClient do
     confidence: [type: @nullable_float]
   ]
 
-  @type role :: :extractor | :verifier | :interpreter
+  @brief_schema [
+    summary: [type: :string, required: true],
+    summary_citation_excerpt_ids: [type: {:list, :integer}, required: true],
+    current_document_role: [type: {:in, DocumentInterpretation.document_roles()}, required: true],
+    subject_label: [type: @nullable_string],
+    issuer: [type: @nullable_string],
+    periods: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            label: [type: :string, required: true],
+            start_date: [type: @nullable_string],
+            end_date: [type: @nullable_string],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    current_obligations: [
+      type:
+        {:list,
+         {:map,
+          [
+            amount_cents: [type: @nullable_integer],
+            currency: [type: @nullable_string],
+            due_date: [type: @nullable_string],
+            reference: [type: @nullable_string],
+            description: [type: @nullable_string],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    relationship_explanations: [
+      type:
+        {:list,
+         {:map,
+          [
+            related_document_id: [type: @nullable_integer],
+            relationship_type: [type: @nullable_string],
+            support_level: [type: {:in, ["confirmed", "inferred"]}, required: true],
+            explanation: [type: :string, required: true],
+            citation_excerpt_ids: [type: {:list, :integer}, required: true]
+          ]}},
+      required: true
+    ],
+    unknowns: [type: {:list, :string}, required: true],
+    evidence: [
+      type:
+        {:list,
+         {:map,
+          [
+            document_id: [type: :integer, required: true],
+            text_excerpt_id: [type: :integer, required: true],
+            claim: [type: :string, required: true],
+            support_level: [type: {:in, ["confirmed", "inferred"]}, required: true]
+          ]}},
+      required: true
+    ]
+  ]
+
+  @type role :: :extractor | :verifier | :interpreter | :explainer
   @type backend :: :ollama | :flm | :mistral | :nousresearch
   @type role_config :: [
           backend: backend() | String.t(),
@@ -100,7 +163,8 @@ defmodule ZaimuTomo.LLMClient do
   @type workflow_config :: [
           extractor: role_config(),
           verifier: role_config(),
-          interpreter: role_config()
+          interpreter: role_config(),
+          explainer: role_config()
         ]
   @type backend_config :: [
           provider: atom(),
@@ -783,6 +847,25 @@ defmodule ZaimuTomo.LLMClient do
     end
   end
 
+  @doc """
+  Generates a structured Document Brief candidate from a bounded Evidence Pack
+  payload using the configured `:explainer` backend and the `explain-document`
+  prompt.
+
+  Callers must validate the returned map and all citation IDs against the scoped
+  `EvidencePack` via `BriefContract.validate/2` before persistence.
+  """
+  @spec explain_document(map()) :: {:ok, map(), map()} | {:error, term()}
+  def explain_document(evidence_pack_payload) when is_map(evidence_pack_payload) do
+    generate_role_object(
+      :explainer,
+      :explain_document,
+      "explain-document",
+      %{evidence_pack_json: Jason.encode!(evidence_pack_payload)},
+      @brief_schema
+    )
+  end
+
   @doc false
   @spec interpreter_max_tokens() :: pos_integer()
   def interpreter_max_tokens, do: role_max_tokens(:interpreter, @default_interpreter_max_tokens)
@@ -792,10 +875,27 @@ defmodule ZaimuTomo.LLMClient do
   def interpreter_receive_timeout,
     do: role_receive_timeout(:interpreter, @default_interpreter_receive_timeout)
 
+  @doc false
+  @spec explainer_max_tokens() :: pos_integer()
+  def explainer_max_tokens, do: role_max_tokens(:explainer, @default_explainer_max_tokens)
+
+  @doc false
+  @spec explainer_receive_timeout() :: pos_integer()
+  def explainer_receive_timeout,
+    do: role_receive_timeout(:explainer, @default_explainer_receive_timeout)
+
   defp role_request_opts(:interpreter) do
     [
       max_tokens: interpreter_max_tokens(),
       receive_timeout: interpreter_receive_timeout(),
+      max_retries: 0
+    ]
+  end
+
+  defp role_request_opts(:explainer) do
+    [
+      max_tokens: explainer_max_tokens(),
+      receive_timeout: explainer_receive_timeout(),
       max_retries: 0
     ]
   end

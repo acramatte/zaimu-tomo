@@ -106,6 +106,16 @@ defmodule ZaimuTomo.DocumentEvidence do
     end
   end
 
+  @doc "Returns `true` when `document_id` has persisted OCR text owned by `scope.user`."
+  @spec has_text?(Scope.t(), integer() | String.t()) :: boolean()
+  def has_text?(%Scope{user: %{id: user_id}}, document_id) do
+    Repo.exists?(
+      from(dt in DocumentText,
+        where: dt.user_id == ^user_id and dt.document_id == ^document_id
+      )
+    )
+  end
+
   @doc """
   Returns the latest `DocumentText` (with ordered `:excerpts`) for a document
   owned by `scope`, or `nil` when absent or inaccessible.

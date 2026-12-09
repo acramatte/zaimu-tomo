@@ -12,13 +12,19 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
 
   alias ZaimuTomo.Accounting
   alias ZaimuTomo.Accounting.TaxDeductionClaim
+  alias ZaimuTomo.DocumentEvidence
+  alias ZaimuTomo.DocumentIntelligence
+  alias ZaimuTomo.DocumentIntelligence.Briefs
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.ExtractedData
   alias ZaimuTomo.Documents
+  alias ZaimuTomo.Matters
+  alias ZaimuTomo.Matters.DocumentRelationship
   alias ZaimuTomo.MediaPreview
   alias ZaimuTomo.Review
   alias ZaimuTomo.Review.ReviewDecision
   alias ZaimuTomoWeb.DocumentLive.Duplicates
+  alias ZaimuTomoWeb.DocumentLive.IntelligenceComponents
 
   @data_fields ~w(issuer amount currency invoice_date invoice_number reason_for_payment)
   # journal_entries.amount_cents is a 4-byte integer.
@@ -29,6 +35,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     if connected?(socket) do
       Documents.subscribe_documents(socket.assigns.current_scope)
       DocumentProcessing.subscribe_events(socket.assigns.current_scope)
+      DocumentIntelligence.subscribe(socket.assigns.current_scope)
     end
 
     document = Documents.get_document_with_content!(socket.assigns.current_scope, id)
@@ -41,7 +48,14 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       |> assign(:preview_kind, preview_kind(document))
       |> assign(:categories, Accounting.list_categories(socket.assigns.current_scope))
       |> assign(:show_rejection_form, false)
+      |> assign(:show_interpretation_form?, false)
       |> assign(:feedback_value, nil)
+      # The mode the reader picked; until then the page follows the document.
+      |> assign(:chosen_mode, nil)
+      |> assign(:link_query, "")
+      |> assign(:link_type, "references")
+      |> assign(:matched_matters, [])
+      |> assign(:matched_documents, [])
       |> load_document(document)
 
     if connected?(socket), do: schedule_refresh(socket)
@@ -52,7 +66,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:6px">
       <.link
         :if={@from_journal?}
         id="invoice-back-to-journal"
@@ -62,23 +76,45 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
         ← Journal entries
       </.link>
       <.link :if={!@from_journal?} class="btn sm" navigate={~p"/documents"}>← Documents</.link>
-      <span id="invoice-status">
+      <span :if={!@letter?} id="invoice-status">
         <.status_pill
           status={Review.document_status(@processing_state, @extracted_content)}
           run={@run}
         />
       </span>
       <button
-        :if={@processing_state in [:failed, :stuck]}
+        :if={!@letter? and @processing_state in [:failed, :stuck]}
         type="button"
         phx-click="retry_processing"
         class="btn sm"
       >
         <.icon name="hero-arrow-path" class="w-4 h-4" /> Retry processing
       </button>
+      <IntelligenceComponents.matter_pills linked_matters={@linked_matters} />
     </div>
-    <h1 class="view-title" style="margin-top:8px">{@page_title}</h1>
-    <p class="view-sub">{subtitle(@stage, @data, @document)}</p>
+    <h1 class="view-title" style="margin-top:8px;overflow-wrap:anywhere">{@page_title}</h1>
+    <p :if={!@interpretation_state.effective} class="view-sub">
+      {subtitle(@stage, @data, @document)}
+    </p>
+    <IntelligenceComponents.interpretation_line
+      interpretation_state={@interpretation_state}
+      show_correction_form?={@show_interpretation_form?}
+      correction_values={@interpretation_correction_values}
+    />
+
+    <IntelligenceComponents.mode_tabs mode={@mode} suggestion_count={@suggestion_count} />
+
+    <IntelligenceComponents.matter_strip
+      :if={@mode == :context}
+      document={@document}
+      linked_matters={@linked_matters}
+      timeline={@timeline}
+      relationships={@relationships}
+      matched_matters={@matched_matters}
+      matched_documents={@matched_documents}
+      link_query={@link_query}
+      link_type={@link_type}
+    />
 
     <div class="review-layout">
       <aside class="card review-doc" id="review-document-viewer">
@@ -151,7 +187,23 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
           </div>
         </section>
 
-        <ol class="invoice-steps" id="invoice-steps" aria-label="Invoice progress">
+        <IntelligenceComponents.brief_card
+          :if={@mode == :context}
+          document={@document}
+          stage={@stage}
+          processing_state={@processing_state}
+          has_ocr_text?={@has_ocr_text?}
+          brief={@brief}
+          brief_running?={@brief_running?}
+          citations_by_excerpt_id={@citations_by_excerpt_id}
+        />
+
+        <ol
+          :if={@mode == :accounting and !@letter?}
+          class="invoice-steps"
+          id="invoice-steps"
+          aria-label="Invoice progress"
+        >
           <li :for={{label, state} <- steps(@stage)} class={"invoice-step #{state}"}>
             <span class="invoice-step-dot" aria-hidden="true">
               <.icon :if={state == "done"} name="hero-check" class="w-3 h-3" />
@@ -161,190 +213,199 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
           </li>
         </ol>
 
-        <section
-          :if={@verification_pending? && @stage == :check}
-          id="invoice-verifying"
-          class="card"
-        >
-          <div class="muted" style="display:flex;align-items:center;gap:10px">
-            <span class="spinner"></span> Verifying the extraction against the document.
-          </div>
-          <div
-            :if={retry_note(@verification_run)}
-            id="invoice-verification-retry"
-            class="mt-2 text-[color:var(--info)]"
+        <%= if @mode == :accounting do %>
+          <section
+            :if={@verification_pending? && @stage == :check}
+            id="invoice-verifying"
+            class="card"
           >
-            {retry_note(@verification_run)}
-          </div>
-        </section>
+            <div class="muted" style="display:flex;align-items:center;gap:10px">
+              <span class="spinner"></span> Verifying the extraction against the document.
+            </div>
+            <div
+              :if={retry_note(@verification_run)}
+              id="invoice-verification-retry"
+              class="mt-2 text-[color:var(--info)]"
+            >
+              {retry_note(@verification_run)}
+            </div>
+          </section>
 
-        <section :if={@verification && @stage == :check} class="card" style="border-color:var(--warn)">
-          <div class="card-head" style="margin-bottom:10px">
-            <div class="card-title">Verifier flagged this extraction</div>
-            <.status_pill status="review" />
-          </div>
-          <div class="detail-row">
-            <div class="name muted">Verifier result</div>
-            <div>{verification_status_label(@verification["status"])}</div>
-          </div>
-          <div :if={@verification["field_issues"]} class="detail-row">
-            <div class="name muted">Flagged fields</div>
-            <div class="mono dim">{@verification["field_issues"]}</div>
-          </div>
-          <div class="detail-row">
-            <div class="name muted">Reason</div>
-            <div>{@verification["reason"]}</div>
-          </div>
-        </section>
-
-        <section :if={@typesafe_shadow && @stage == :check} class="card">
-          <div class="card-head" style="margin-bottom:10px">
-            <div class="card-title">Quality checks</div>
-            <.status_pill status={typesafe_pill_status(@typesafe_shadow["status"])} />
-          </div>
-          <p class="muted" style="margin:0;font-size:12px">
-            Independent check: {typesafe_status_label(@typesafe_shadow["status"])}. It does not change posting.
-          </p>
-          <details class="quality-check-details" style="margin-top:10px">
-            <summary>View independent check</summary>
-            <div class="detail-row" style="margin-top:10px">
-              <div class="name muted">Jev result</div>
-              <div>{typesafe_status_label(@typesafe_shadow["status"])}</div>
+          <section
+            :if={@verification && @stage == :check}
+            class="card"
+            style="border-color:var(--warn)"
+          >
+            <div class="card-head" style="margin-bottom:10px">
+              <div class="card-title">Verifier flagged this extraction</div>
+              <.status_pill status="review" />
             </div>
-            <div :if={@typesafe_shadow["model"]} class="detail-row">
-              <div class="name muted">Model</div>
-              <div class="mono dim">{@typesafe_shadow["model"]}</div>
+            <div class="detail-row">
+              <div class="name muted">Verifier result</div>
+              <div>{verification_status_label(@verification["status"])}</div>
             </div>
-            <div :if={@typesafe_shadow["max_error_probability"]} class="detail-row">
-              <div class="name muted">Highest error probability</div>
-              <div class="mono dim">
-                {format_probability(@typesafe_shadow["max_error_probability"])}
-              </div>
-            </div>
-            <div :if={@typesafe_shadow["review_threshold"]} class="detail-row">
-              <div class="name muted">Review threshold</div>
-              <div class="mono dim">{format_probability(@typesafe_shadow["review_threshold"])}</div>
-            </div>
-            <div :if={@typesafe_shadow["field_issues"]} class="detail-row">
+            <div :if={@verification["field_issues"]} class="detail-row">
               <div class="name muted">Flagged fields</div>
-              <div class="mono dim">{@typesafe_shadow["field_issues"]}</div>
+              <div class="mono dim">{@verification["field_issues"]}</div>
             </div>
-            <div :if={@typesafe_shadow["error"]} class="detail-row">
-              <div class="name muted">Error</div>
-              <div class="mono dim">{@typesafe_shadow["error"]}</div>
+            <div class="detail-row">
+              <div class="name muted">Reason</div>
+              <div>{@verification["reason"]}</div>
             </div>
-            <div :if={typesafe_field_probabilities(@typesafe_shadow) != []} class="detail-row">
-              <div class="name muted">Field probabilities</div>
-              <div class="mono dim">
-                {typesafe_field_probabilities(@typesafe_shadow)
-                |> Enum.map_join(" · ", fn {field, probability} ->
-                  "#{field} #{format_probability(probability)}"
-                end)}
+          </section>
+
+          <section :if={@typesafe_shadow && @stage == :check} class="card">
+            <div class="card-head" style="margin-bottom:10px">
+              <div class="card-title">Quality checks</div>
+              <.status_pill status={typesafe_pill_status(@typesafe_shadow["status"])} />
+            </div>
+            <p class="muted" style="margin:0;font-size:12px">
+              Independent check: {typesafe_status_label(@typesafe_shadow["status"])}. It does not change posting.
+            </p>
+            <details class="quality-check-details" style="margin-top:10px">
+              <summary>View independent check</summary>
+              <div class="detail-row" style="margin-top:10px">
+                <div class="name muted">Jev result</div>
+                <div>{typesafe_status_label(@typesafe_shadow["status"])}</div>
               </div>
+              <div :if={@typesafe_shadow["model"]} class="detail-row">
+                <div class="name muted">Model</div>
+                <div class="mono dim">{@typesafe_shadow["model"]}</div>
+              </div>
+              <div :if={@typesafe_shadow["max_error_probability"]} class="detail-row">
+                <div class="name muted">Highest error probability</div>
+                <div class="mono dim">
+                  {format_probability(@typesafe_shadow["max_error_probability"])}
+                </div>
+              </div>
+              <div :if={@typesafe_shadow["review_threshold"]} class="detail-row">
+                <div class="name muted">Review threshold</div>
+                <div class="mono dim">
+                  {format_probability(@typesafe_shadow["review_threshold"])}
+                </div>
+              </div>
+              <div :if={@typesafe_shadow["field_issues"]} class="detail-row">
+                <div class="name muted">Flagged fields</div>
+                <div class="mono dim">{@typesafe_shadow["field_issues"]}</div>
+              </div>
+              <div :if={@typesafe_shadow["error"]} class="detail-row">
+                <div class="name muted">Error</div>
+                <div class="mono dim">{@typesafe_shadow["error"]}</div>
+              </div>
+              <div :if={typesafe_field_probabilities(@typesafe_shadow) != []} class="detail-row">
+                <div class="name muted">Field probabilities</div>
+                <div class="mono dim">
+                  {typesafe_field_probabilities(@typesafe_shadow)
+                  |> Enum.map_join(" · ", fn {field, probability} ->
+                    "#{field} #{format_probability(probability)}"
+                  end)}
+                </div>
+              </div>
+            </details>
+          </section>
+
+          <div
+            :if={@stage == :check and @duplicates.candidates != []}
+            id="duplicate-panel"
+            class="card"
+            style="border-color:var(--warn)"
+          >
+            <%!-- Enter submits with the first submit button in document order, so
+            this one goes before the confirmations: Enter must never confirm. --%>
+            <button
+              :if={@pending_verdict}
+              id="invoice-default-submit"
+              class="sr-only"
+              type="submit"
+              form="invoice-form"
+              tabindex="-1"
+              aria-hidden="true"
+            >
+              Post
+            </button>
+            <div class="card-title" style="margin-bottom:6px">
+              {Duplicates.title(@duplicates.verdict)}
             </div>
-          </details>
-        </section>
-
-        <div
-          :if={@stage == :check and @duplicates.candidates != []}
-          id="duplicate-panel"
-          class="card"
-          style="border-color:var(--warn)"
-        >
-          <%!-- Enter submits with the first submit button in document order, so
-          this one goes before the confirmations: Enter must never confirm. --%>
-          <button
-            :if={@pending_verdict}
-            id="invoice-default-submit"
-            class="sr-only"
-            type="submit"
-            form="invoice-form"
-            tabindex="-1"
-            aria-hidden="true"
-          >
-            Post
-          </button>
-          <div class="card-title" style="margin-bottom:6px">
-            {Duplicates.title(@duplicates.verdict)}
+            <div class="muted" style="font-size:14px;margin-bottom:10px">
+              <%= case @duplicates.verdict do %>
+                <% :same_file_blocked -> %>
+                  This is the same uploaded file as a recorded entry, and the invoice details match it. Reject this duplicate review.
+                <% :file_reuse -> %>
+                  Same file as the entry posted on {Duplicates.file_match_posted_on(@duplicates)}. Is this a reused bill for a new period?
+                <% :invoice_number -> %>
+                  This invoice number is already recorded for this issuer. Correct the data below or reject the document.
+                <% _ -> %>
+                  An invoice with the same issuer, date, amount, and currency was already recorded. Verify the document before posting.
+              <% end %>
+            </div>
+            <.duplicate_candidate
+              :for={%{entry: entry, reason: reason} <- @duplicates.candidates}
+              candidate={entry}
+              reason={reason}
+            />
+            <button
+              :if={@pending_verdict == :possible}
+              class="btn sm primary"
+              type="submit"
+              form="invoice-form"
+              name="confirm"
+              value="possible"
+              phx-disable-with="Posting…"
+            >
+              Post anyway
+            </button>
+            <button
+              :if={@pending_verdict == :file_reuse}
+              id="confirm-file-reuse"
+              class="btn sm primary"
+              type="submit"
+              form="invoice-form"
+              name="confirm"
+              value="file_reuse"
+              phx-disable-with="Posting…"
+            >
+              Yes, post as a reused bill
+            </button>
           </div>
-          <div class="muted" style="font-size:14px;margin-bottom:10px">
-            <%= case @duplicates.verdict do %>
-              <% :same_file_blocked -> %>
-                This is the same uploaded file as a recorded entry, and the invoice details match it. Reject this duplicate review.
-              <% :file_reuse -> %>
-                Same file as the entry posted on {Duplicates.file_match_posted_on(@duplicates)}. Is this a reused bill for a new period?
-              <% :invoice_number -> %>
-                This invoice number is already recorded for this issuer. Correct the data below or reject the document.
-              <% _ -> %>
-                An invoice with the same issuer, date, amount, and currency was already recorded. Verify the document before posting.
-            <% end %>
-          </div>
-          <.duplicate_candidate
-            :for={%{entry: entry, reason: reason} <- @duplicates.candidates}
-            candidate={entry}
-            reason={reason}
-          />
-          <button
-            :if={@pending_verdict == :possible}
-            class="btn sm primary"
-            type="submit"
-            form="invoice-form"
-            name="confirm"
-            value="possible"
-            phx-disable-with="Posting…"
-          >
-            Post anyway
-          </button>
-          <button
-            :if={@pending_verdict == :file_reuse}
-            id="confirm-file-reuse"
-            class="btn sm primary"
-            type="submit"
-            form="invoice-form"
-            name="confirm"
-            value="file_reuse"
-            phx-disable-with="Posting…"
-          >
-            Yes, post as a reused bill
-          </button>
-        </div>
 
-        <%= case @stage do %>
-          <% :processing -> %>
-            <.processing_card
-              document={@document}
-              processing_state={@processing_state}
-              run={@run}
-            />
-          <% :check -> %>
-            <.check_card
-              values={@values}
-              original={@original_values}
-              changed={@changed}
-              amount_error={@amount_error}
-              categories={@categories}
-              trace?={@trace?}
-              feedback_value={@feedback_value}
-              show_rejection_form={@show_rejection_form}
-              rejection_form={@rejection_form}
-            />
-          <% :posted -> %>
-            <.posted_card
-              data={@data}
-              changes={@changes}
-              review_decision={@review_decision}
-              entry={@entry}
-              values={@values}
-              categories={@categories}
-              document={@document}
-              extracted_content={@extracted_content}
-            />
-          <% :rejected -> %>
-            <.rejected_card
-              review_decision={@review_decision}
-              document={@document}
-              extracted_content={@extracted_content}
-            />
+          <%= case @stage do %>
+            <% :processing -> %>
+              <.processing_card
+                document={@document}
+                processing_state={@processing_state}
+                run={@run}
+                letter?={@letter?}
+              />
+            <% :check -> %>
+              <.check_card
+                values={@values}
+                original={@original_values}
+                changed={@changed}
+                amount_error={@amount_error}
+                categories={@categories}
+                trace?={@trace?}
+                feedback_value={@feedback_value}
+                show_rejection_form={@show_rejection_form}
+                rejection_form={@rejection_form}
+              />
+            <% :posted -> %>
+              <.posted_card
+                data={@data}
+                changes={@changes}
+                review_decision={@review_decision}
+                entry={@entry}
+                values={@values}
+                categories={@categories}
+                document={@document}
+                extracted_content={@extracted_content}
+              />
+            <% :rejected -> %>
+              <.rejected_card
+                review_decision={@review_decision}
+                document={@document}
+                extracted_content={@extracted_content}
+              />
+          <% end %>
         <% end %>
       </div>
     </div>
@@ -356,6 +417,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   attr :document, :map, required: true
   attr :processing_state, :atom, required: true
   attr :run, DocumentProcessing.Run, default: nil
+  attr :letter?, :boolean, default: false
 
   defp processing_card(assigns) do
     assigns =
@@ -381,6 +443,11 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
             Processing stalled. No OCR run is active; retry processing to try again.
           <% :failed -> %>
             {failure_message(@document)}
+            <div :if={@letter?} style="margin-top:12px">
+              <button type="button" phx-click="retry_processing" class="btn sm">
+                <.icon name="hero-arrow-path" class="w-4 h-4" /> Retry processing
+              </button>
+            </div>
           <% _ -> %>
             No extracted data available
         <% end %>
@@ -909,6 +976,217 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     end
   end
 
+  def handle_event("refresh_brief", _params, socket) do
+    %{current_scope: scope, document: document, interpretation_state: interp} = socket.assigns
+    skip_interp? = not is_nil(interp.effective)
+
+    with {:ok, _brief} <- Briefs.mark_pending(scope, document.id),
+         {:ok, _job} <-
+           DocumentIntelligence.enqueue_for_document(document.id, scope.user.id,
+             force: true,
+             skip_interpretation: skip_interp?
+           ) do
+      {:noreply, socket |> put_flash(:info, "Draft explanation refresh queued") |> reload()}
+    else
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not start brief refresh")}
+    end
+  end
+
+  def handle_event("brief_feedback", %{"helpful" => helpful}, socket)
+      when helpful in ["true", "false"] do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    case Briefs.record_feedback(scope, document.id, helpful == "true") do
+      {:ok, _brief} ->
+        {:noreply, socket |> put_flash(:info, "Feedback saved") |> reload()}
+
+      {:error, _reason} ->
+        {:noreply, put_flash(socket, :error, "Could not save feedback")}
+    end
+  end
+
+  def handle_event("set_mode", %{"mode" => mode}, socket)
+      when mode in ["context", "accounting"] do
+    mode = String.to_existing_atom(mode)
+    {:noreply, socket |> assign(:chosen_mode, mode) |> assign_mode()}
+  end
+
+  def handle_event("link_search", %{"link_search" => params}, socket) do
+    query = params["query"] || ""
+    type = params["relationship_type"]
+
+    valid_type =
+      if type in DocumentRelationship.relationship_types(), do: type, else: "references"
+
+    {:noreply,
+     socket
+     |> assign(:link_query, query)
+     |> assign(:link_type, valid_type)
+     |> assign_link_search_results(query)}
+  end
+
+  def handle_event("toggle_interpretation_form", _params, socket) do
+    {:noreply,
+     assign(socket, :show_interpretation_form?, !socket.assigns.show_interpretation_form?)}
+  end
+
+  def handle_event("save_interpretation_correction", %{"interpretation" => params}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    attrs = %{
+      "document_role" => blank_to_nil(params["document_role"]),
+      "document_date" => blank_to_nil(params["document_date"]),
+      "issuer" => blank_to_nil(params["issuer"]),
+      "subject_label" => blank_to_nil(params["subject_label"])
+    }
+
+    case DocumentIntelligence.save_user_interpretation(scope, document.id, attrs) do
+      {:ok, _interp} ->
+        {:noreply,
+         socket
+         |> assign(:show_interpretation_form?, false)
+         |> put_flash(:info, "Interpretation correction saved")
+         |> reload()}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not save correction: #{error_summary(changeset)}")}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Document not found")}
+    end
+  end
+
+  def handle_event("link_existing_matter", %{"matter_id" => matter_id}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    run_scoped_id_action(
+      socket,
+      matter_id,
+      "Linked to matter",
+      "Could not link to matter",
+      fn id ->
+        Matters.link_document(scope, id, document.id)
+      end
+    )
+  end
+
+  def handle_event("create_and_link_matter", %{"title" => title}, socket) do
+    %{current_scope: scope, document: document, interpretation_state: interp} = socket.assigns
+    attrs = %{"title" => String.trim(title), "kind" => new_matter_kind(interp.effective)}
+
+    with {:ok, matter} <- Matters.create_matter(scope, attrs),
+         {:ok, _link} <- Matters.link_document(scope, matter.id, document.id) do
+      {:noreply,
+       socket
+       |> clear_link_search()
+       |> put_flash(:info, "Matter created and linked")
+       |> reload()}
+    else
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not create matter: #{error_summary(changeset)}")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Could not create matter")}
+    end
+  end
+
+  def handle_event("confirm_matter_link", %{"id" => link_id}, socket) do
+    run_scoped_id_action(
+      socket,
+      link_id,
+      "Matter link confirmed",
+      "Could not confirm matter link",
+      &Matters.confirm_matter_document(socket.assigns.current_scope, &1)
+    )
+  end
+
+  def handle_event("reject_matter_link", %{"id" => link_id}, socket) do
+    run_scoped_id_action(
+      socket,
+      link_id,
+      "Matter suggestion rejected",
+      "Could not reject matter suggestion",
+      &Matters.reject_matter_document(socket.assigns.current_scope, &1)
+    )
+  end
+
+  def handle_event("unlink_matter", %{"matter_id" => matter_id}, socket) do
+    %{current_scope: scope, document: document} = socket.assigns
+
+    run_scoped_id_action(
+      socket,
+      matter_id,
+      "Unlinked from matter",
+      "Could not unlink from matter",
+      &Matters.unlink_document(scope, &1, document.id)
+    )
+  end
+
+  def handle_event("connect_document", %{"id" => target_id}, socket) do
+    %{current_scope: scope, document: document, link_type: type} = socket.assigns
+
+    attrs = %{
+      "source_document_id" => document.id,
+      "target_document_id" => target_id,
+      "relationship_type" => type
+    }
+
+    case Matters.create_relationship(scope, attrs) do
+      {:ok, _rel} ->
+        {:noreply,
+         socket
+         |> clear_link_search()
+         |> put_flash(:info, "Document relationship saved")
+         |> reload()}
+
+      {:error, %Ecto.Changeset{} = changeset} ->
+        {:noreply,
+         put_flash(socket, :error, "Could not link documents: #{error_summary(changeset)}")}
+
+      {:error, :not_found} ->
+        {:noreply, put_flash(socket, :error, "Target document not found")}
+    end
+  end
+
+  def handle_event("confirm_relationship", %{"id" => rel_id}, socket) do
+    run_scoped_id_action(
+      socket,
+      rel_id,
+      "Relationship confirmed",
+      "Could not confirm relationship",
+      &Matters.confirm_relationship(socket.assigns.current_scope, &1)
+    )
+  end
+
+  def handle_event("reject_relationship", %{"id" => rel_id}, socket) do
+    run_scoped_id_action(
+      socket,
+      rel_id,
+      "Relationship suggestion rejected",
+      "Could not reject relationship",
+      &Matters.reject_relationship(socket.assigns.current_scope, &1)
+    )
+  end
+
+  defp run_scoped_id_action(socket, raw_id, ok_flash, error_flash, fun) do
+    with {id, ""} <- Integer.parse(to_string(raw_id)),
+         {:ok, _} <- fun.(id) do
+      {:noreply, socket |> clear_link_search() |> put_flash(:info, ok_flash) |> reload()}
+    else
+      _ -> {:noreply, put_flash(socket, :error, error_flash)}
+    end
+  end
+
+  defp clear_link_search(socket) do
+    socket
+    |> assign(:link_query, "")
+    |> assign(:matched_matters, [])
+    |> assign(:matched_documents, [])
+  end
+
   # ── PubSub and refresh ─────────────────────────────────────────────────────
 
   @impl true
@@ -943,7 +1221,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   end
 
   def handle_info(:refresh_processing, socket) do
-    socket = reload(socket)
+    socket = reload_from_timer(socket)
     schedule_refresh(socket)
     {:noreply, socket}
   end
@@ -1073,10 +1351,25 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
         socket.assigns.document.id
       )
 
-    load_document(socket, document)
+    load_document(socket, document, refresh_intelligence?: true)
   end
 
-  defp load_document(socket, document) do
+  defp reload_from_timer(socket) do
+    prev_state = socket.assigns.processing_state
+    brief_pending? = match?(%{status: "pending"}, socket.assigns[:brief])
+
+    document =
+      Documents.get_document_with_content!(
+        socket.assigns.current_scope,
+        socket.assigns.document.id
+      )
+
+    next_state = DocumentProcessing.processing_state(document)
+    refresh_intel? = next_state != prev_state or brief_pending?
+    load_document(socket, document, refresh_intelligence?: refresh_intel?)
+  end
+
+  defp load_document(socket, document, opts \\ [refresh_intelligence?: true]) do
     processing_state = DocumentProcessing.processing_state(document)
     run = DocumentProcessing.live_runs([document.id])[document.id]
     verification_run = DocumentProcessing.live_verification_runs([document.id])[document.id]
@@ -1088,27 +1381,127 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
     original = if rd, do: rd.original_data || %ExtractedData{}, else: %ExtractedData{}
     original_values = data_values(original)
 
+    socket =
+      socket
+      |> assign(:document, document)
+      |> assign(:processing_state, processing_state)
+      |> assign(:run, run)
+      |> assign(:stage, stage)
+      |> assign(:extracted_content, ec)
+      |> assign(:review_decision, rd)
+      |> assign(:entry, entry)
+      |> assign(:data, data)
+      |> assign(:page_title, title(data, document))
+      |> assign(:changes, if(rd, do: ExtractedData.changes(original, data), else: []))
+      |> assign(:trace?, is_binary(ec && ec.trace_id))
+      |> assign(:verification, verifier_feedback(ec))
+      |> assign(:verification_pending?, match?(%{verification_status: "pending"}, ec))
+      |> assign(:verification_run, verification_run)
+      |> assign(:typesafe_shadow, typesafe_shadow(ec))
+      |> assign(:original_values, original_values)
+      |> assign(:rejection_form, to_form(%{}, as: :review_decision))
+      |> assign(:amount_error, nil)
+      |> assign_values(initial_values(socket, stage, original_values, rd))
+      |> assign_current_duplicates()
+
+    if Keyword.get(opts, :refresh_intelligence?, true) do
+      assign_intelligence(socket, document)
+    else
+      socket
+    end
+  end
+
+  defp assign_intelligence(socket, document) do
+    scope = socket.assigns.current_scope
+    has_ocr_text? = DocumentEvidence.has_text?(scope, document.id)
+    %{brief: brief, citations_by_excerpt_id: citations} = Briefs.get_brief(scope, document.id)
+
+    brief_running? =
+      match?(%{status: "pending"}, brief) and DocumentIntelligence.live_job?(document.id)
+
+    interp_state = DocumentIntelligence.get_effective_interpretation(scope, document.id)
+    linked_matters = Matters.list_matters_for_document(scope, document.id)
+    relationships = Matters.list_relationships_for_document(scope, document.id)
+
     socket
-    |> assign(:document, document)
-    |> assign(:processing_state, processing_state)
-    |> assign(:run, run)
-    |> assign(:stage, stage)
-    |> assign(:extracted_content, ec)
-    |> assign(:review_decision, rd)
-    |> assign(:entry, entry)
-    |> assign(:data, data)
-    |> assign(:page_title, title(data, document))
-    |> assign(:changes, if(rd, do: ExtractedData.changes(original, data), else: []))
-    |> assign(:trace?, is_binary(ec && ec.trace_id))
-    |> assign(:verification, verifier_feedback(ec))
-    |> assign(:verification_pending?, match?(%{verification_status: "pending"}, ec))
-    |> assign(:verification_run, verification_run)
-    |> assign(:typesafe_shadow, typesafe_shadow(ec))
-    |> assign(:original_values, original_values)
-    |> assign(:rejection_form, to_form(%{}, as: :review_decision))
-    |> assign(:amount_error, nil)
-    |> assign_values(initial_values(socket, stage, original_values, rd))
-    |> assign_current_duplicates()
+    |> assign(:has_ocr_text?, has_ocr_text?)
+    |> assign(:brief, brief)
+    |> assign(:brief_running?, brief_running?)
+    |> assign(:citations_by_excerpt_id, citations)
+    |> assign(:interpretation_state, interp_state)
+    |> assign(:interpretation_correction_values, correction_values_for(interp_state.effective))
+    |> assign(:linked_matters, linked_matters)
+    |> assign(:relationships, relationships)
+    |> assign(:letter?, letter?(socket.assigns.processing_state, interp_state.effective))
+    |> assign(
+      :suggestion_count,
+      Enum.count(linked_matters, &(&1.link_state == :suggested)) +
+        Enum.count(relationships, &(&1.status == "suggested"))
+    )
+    |> assign_link_search_results(socket.assigns.link_query)
+    |> assign_mode()
+  end
+
+  defp assign_link_search_results(socket, query) do
+    scope = socket.assigns.current_scope
+    document_id = socket.assigns.document.id
+
+    if String.trim(query) == "" do
+      socket
+      |> assign(:matched_matters, [])
+      |> assign(:matched_documents, [])
+    else
+      linked_matter_ids = Enum.map(socket.assigns.linked_matters, & &1.matter.id)
+
+      socket
+      |> assign(
+        :matched_matters,
+        Matters.search_linkable_matters(scope, linked_matter_ids, query, 5)
+      )
+      |> assign(
+        :matched_documents,
+        Documents.search_connectable_documents(scope, document_id, query, 5)
+      )
+    end
+  end
+
+  defp letter?(:failed, %{document_role: role}) when role != "invoice", do: true
+  defp letter?(_processing_state, _effective), do: false
+
+  defp assign_mode(socket) do
+    mode =
+      socket.assigns.chosen_mode || if(socket.assigns.letter?, do: :context, else: :accounting)
+
+    timeline =
+      case {mode, socket.assigns.linked_matters} do
+        {:context, [primary | _]} ->
+          Matters.matter_timeline(socket.assigns.current_scope, primary.matter.id)
+
+        _ ->
+          []
+      end
+
+    socket |> assign(:mode, mode) |> assign(:timeline, timeline)
+  end
+
+  defp new_matter_kind(%{document_role: role})
+       when role in ["tax_assessment", "provisional_tax_bill", "reconciliation"],
+       do: "tax"
+
+  defp new_matter_kind(_effective), do: "other"
+
+  defp correction_values_for(nil) do
+    %{"document_role" => "other", "document_date" => "", "issuer" => "", "subject_label" => ""}
+  end
+
+  defp correction_values_for(effective) do
+    %{
+      "document_role" => effective.document_role || "other",
+      "document_date" =>
+        if(effective.document_date, do: Date.to_iso8601(effective.document_date), else: ""),
+      "issuer" => effective.issuer || "",
+      "subject_label" => effective.subject_label || ""
+    }
   end
 
   # A refresh while the form is open (a PubSub broadcast) keeps what the

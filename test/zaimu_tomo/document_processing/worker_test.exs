@@ -479,6 +479,28 @@ defmodule ZaimuTomo.DocumentProcessing.WorkerTest do
       assert doc_text.extracted_content_id == content.id
       assert doc_text.body == "Invoice #101 total CHF 42.00"
       assert length(doc_text.excerpts) == 1
+      refute_enqueued(worker: ZaimuTomo.DocumentIntelligence.Worker)
+
+      prev = Application.get_env(:zaimu_tomo, :document_intelligence_enabled, false)
+      Application.put_env(:zaimu_tomo, :document_intelligence_enabled, true)
+      on_exit(fn -> Application.put_env(:zaimu_tomo, :document_intelligence_enabled, prev) end)
+
+      doc_enabled = document_fixture(scope, %{filename: "enabled.pdf"})
+
+      assert {:ok, _} =
+               Worker.persist_and_emit_success(
+                 doc_enabled,
+                 extracted_data(),
+                 raw_ocr,
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      assert_enqueued(
+        worker: ZaimuTomo.DocumentIntelligence.Worker,
+        args: %{document_id: doc_enabled.id, user_id: scope.user.id}
+      )
     end
 
     test "persists OCR text when invoice extraction fails after OCR succeeded, and skips when OCR itself failed" do

@@ -11,8 +11,9 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
     * `:status` writes in modules referencing `JournalEntry` / `"journal_entries"`,
       `TaxDeductionClaim` / `"tax_deduction_claims"`,
       `DocumentInterpretation` / `"document_interpretations"`,
-      `FinancialMatter` / `"financial_matters"`, or
-      `DocumentRelationship` / `"document_relationships"` are restricted to their
+      `FinancialMatter` / `"financial_matters"`,
+      `DocumentRelationship` / `"document_relationships"`, or
+      `DocumentBrief` / `"document_briefs"` are restricted to their
       respective schema modules
 
   Complements the PostgreSQL triggers (which enforce transitions across all SQL
@@ -76,6 +77,13 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
         "lib/zaimu_tomo/matters/document_relationship.ex"
       ],
       ref_pattern: ~r/\bDocumentRelationship\b|"document_relationships"/
+    },
+    %{
+      fields: [:status],
+      allowed_files: [
+        "lib/zaimu_tomo/document_intelligence/document_brief.ex"
+      ],
+      ref_pattern: ~r/\bDocumentBrief\b|"document_briefs"/
     }
   ]
 

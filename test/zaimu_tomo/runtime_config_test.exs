@@ -18,6 +18,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     TYPESAFE_MAX_CONCURRENCY
     OBAN_DOCUMENTS_CONCURRENCY
     OBAN_STATEMENTS_CONCURRENCY
+    OBAN_INTELLIGENCE_CONCURRENCY
     DOCUMENT_INTELLIGENCE_ENABLED
     LANGFUSE_PUBLIC_KEY
     LANGFUSE_SECRET_KEY
@@ -79,11 +80,14 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert oban_queues[:documents] == 2
   end
 
-  test "sizes the statements queue from OBAN_STATEMENTS_CONCURRENCY, one by default" do
+  test "sizes the statements and intelligence queues from env vars, one by default" do
     assert read_oban_queues()[:statements] == 1
+    assert read_oban_queues()[:intelligence] == 1
 
     System.put_env("OBAN_STATEMENTS_CONCURRENCY", "3")
+    System.put_env("OBAN_INTELLIGENCE_CONCURRENCY", "2")
     assert read_oban_queues()[:statements] == 3
+    assert read_oban_queues()[:intelligence] == 2
 
     System.put_env("OBAN_STATEMENTS_CONCURRENCY", "0")
 
@@ -140,8 +144,9 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert OCRJob in workers
     assert ExtractJob in workers
     assert TypeSafeVerification.Worker in workers
+    assert ZaimuTomo.DocumentIntelligence.Worker in workers
 
-    for worker <- [OCRJob, ExtractJob] do
+    for worker <- [OCRJob, ExtractJob, ZaimuTomo.DocumentIntelligence.Worker] do
       timeout_ms = worker.timeout(%Oban.Job{})
       assert is_integer(timeout_ms) and timeout_ms > 0
       assert rescue_after_ms > timeout_ms
