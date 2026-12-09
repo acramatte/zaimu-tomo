@@ -10,10 +10,10 @@ set -Eeuo pipefail
 trap 'status=$?; echo "--- setup failed at line $LINENO after ${SECONDS}s (exit $status)" >&2; exit "$status"' ERR
 
 # Keep in sync with every .github/workflows/*.yml job and Dockerfile.
-OTP_VERSION="28.5.0.7"
-OTP_SHA256="38f507761691e3bc4bf4f23eda7f03390341864e71c37555de501695d8bae308"
-ELIXIR_VERSION="1.20.0"
-ELIXIR_SHA256="fd73368afaf63698e72b1d30631253622c6420c2ed9d064d17d84ceef2a3aa2a"
+OTP_VERSION="28.5.0.10"
+OTP_SHA256="86f4f4999e4dc7a655fa09055818f75bdb84457b469cfbf2e038c526d312aa66"
+ELIXIR_VERSION="1.20.5"
+ELIXIR_SHA256="47720f3b11a66bbebeeabb4af045c35084b3f9544bb82d9e67d78d3f77e45c09"
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$repo_root"

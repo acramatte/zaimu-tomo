@@ -1,10 +1,13 @@
 # syntax=docker/dockerfile:1
 
-ARG ELIXIR_VERSION=1.20.0
-ARG OTP_VERSION=28
+# Keep in sync with .agents/setup and every .github/workflows/*.yml job.
+# hexpm/elixir pins the exact OTP patch; the official elixir:*-otp-28 tag lags
+# behind OTP security releases.
+ARG ELIXIR_VERSION=1.20.5
+ARG OTP_VERSION=28.5.0.10
 ARG DEBIAN_VERSION=trixie-slim
 
-ARG BUILDER_IMAGE=elixir:${ELIXIR_VERSION}-otp-${OTP_VERSION}
+ARG BUILDER_IMAGE=hexpm/elixir:${ELIXIR_VERSION}-erlang-${OTP_VERSION}-debian-trixie-20261123-slim@sha256:cbb56e2dbdb08989d6655e8a1c862d5fb735470c6a1fa1623545be655931c64f
 ARG RUNNER_IMAGE=debian:${DEBIAN_VERSION}
 
 FROM ${BUILDER_IMAGE} AS builder
