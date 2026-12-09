@@ -8,6 +8,7 @@ defmodule ZaimuTomo.Release do
   alias ZaimuTomo.Datasets.Builder, as: DatasetBuilder
   alias ZaimuTomo.Datasets.Exporters, as: DatasetExporters
   alias ZaimuTomo.Datasets.LangfusePublisher
+  alias ZaimuTomo.DocumentEvidence
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.Storage.{Migration, Verification}
 
@@ -93,6 +94,13 @@ defmodule ZaimuTomo.Release do
     Enum.each(groups, &print_stuck_group/1)
 
     dispatch_recovery(Keyword.get(opts, :confirm, false), groups)
+  end
+
+  def backfill_document_texts!(opts \\ []) do
+    start_app()
+    {:ok, summary} = DocumentEvidence.backfill_from_extractions(opts)
+    IO.puts(DocumentEvidence.format_backfill_summary(summary))
+    summary
   end
 
   defp dispatch_recovery(true, groups) do

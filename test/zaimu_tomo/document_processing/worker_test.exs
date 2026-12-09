@@ -455,6 +455,122 @@ defmodule ZaimuTomo.DocumentProcessing.WorkerTest do
     end
   end
 
+  describe "document evidence persistence and savepoint exception safety" do
+    test "persists OCR text and excerpts on extraction success" do
+      scope = user_scope_fixture(user_fixture())
+      document = document_fixture(scope, %{})
+
+      raw_ocr = %{
+        "model" => "mistral-ocr-2505",
+        "pages" => [%{"index" => 0, "markdown" => "Invoice #101 total CHF 42.00"}]
+      }
+
+      assert {:ok, content} =
+               Worker.persist_and_emit_success(
+                 document,
+                 extracted_data(),
+                 raw_ocr,
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      assert {:ok, doc_text} = ZaimuTomo.DocumentEvidence.fetch_text(scope, document.id)
+      assert doc_text.extracted_content_id == content.id
+      assert doc_text.body == "Invoice #101 total CHF 42.00"
+      assert length(doc_text.excerpts) == 1
+    end
+
+    test "persists OCR text when invoice extraction fails after OCR succeeded, and skips when OCR itself failed" do
+      scope = user_scope_fixture(user_fixture())
+      letter = document_fixture(scope, %{filename: "tax-letter.pdf"})
+      broken = document_fixture(scope, %{filename: "broken.pdf"})
+
+      raw_ocr = %{
+        "model" => "mistral-ocr-2505",
+        "pages" => [
+          %{"index" => 0, "markdown" => "Steueramt Zürich — Definitive Veranlagung 2025"}
+        ]
+      }
+
+      assert {:ok, failed_after_ocr} =
+               Worker.persist_and_emit_failure(
+                 letter,
+                 {:validation_failed, %{amount_to_pay_cents: ["can't be blank"]}},
+                 nil,
+                 raw_ocr_response: raw_ocr
+               )
+
+      assert failed_after_ocr.status == "failed"
+      assert {:ok, doc_text} = ZaimuTomo.DocumentEvidence.fetch_text(scope, letter.id)
+      assert doc_text.extracted_content_id == failed_after_ocr.id
+      assert doc_text.body =~ "Definitive Veranlagung 2025"
+
+      assert {:ok, _failed_before_ocr} =
+               Worker.persist_and_emit_failure(broken, {:ocr_upload_failed, :enoent})
+
+      assert {:error, :not_found} = ZaimuTomo.DocumentEvidence.fetch_text(scope, broken.id)
+    end
+
+    test "commits extraction and review decision even if evidence persistence raises or aborts a Postgres query" do
+      scope = user_scope_fixture(user_fixture())
+      doc_pg_err = document_fixture(scope, %{filename: "pg-err.pdf"})
+      doc_raise = document_fixture(scope, %{filename: "raise.pdf"})
+
+      raw_ocr = %{
+        "model" => "mistral-ocr-2505",
+        "pages" => [%{"index" => 0, "markdown" => "Invoice #102 total CHF 99.00"}]
+      }
+
+      # 1. Real Postgrex exception raised inside DocumentEvidence.persist_from_ocr_response/2
+      #    (aborts the PostgreSQL subtransaction; savepoint rollback must recover outer tx)
+      Repo.query!("""
+      CREATE FUNCTION pg_temp.crash_document_texts_insert() RETURNS trigger AS $$
+      BEGIN
+        RAISE EXCEPTION 'simulated evidence storage crash' USING ERRCODE = 'division_by_zero';
+      END
+      $$ LANGUAGE plpgsql
+      """)
+
+      Repo.query!(
+        "CREATE TRIGGER crash_document_texts_insert BEFORE INSERT ON document_texts " <>
+          "FOR EACH ROW EXECUTE FUNCTION pg_temp.crash_document_texts_insert()"
+      )
+
+      assert {:ok, content_1} =
+               Worker.persist_and_emit_success(
+                 doc_pg_err,
+                 extracted_data(),
+                 raw_ocr,
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      assert Repo.get!(ExtractedContent, content_1.id).status == "success"
+      assert Repo.get_by!(ReviewDecision, extracted_content_id: content_1.id)
+      assert {:error, :not_found} = ZaimuTomo.DocumentEvidence.fetch_text(scope, doc_pg_err.id)
+
+      Repo.query!("DROP TRIGGER crash_document_texts_insert ON document_texts")
+
+      # 2. Pure Elixir RuntimeError inside savepoint must also roll back to savepoint and commit
+      assert {:ok, content_2} =
+               Worker.persist_and_emit_failure(
+                 doc_raise,
+                 {:validation_failed, %{currency: ["can't be blank"]}},
+                 nil,
+                 raw_ocr_response: raw_ocr,
+                 persist_evidence_fn: fn _content, _raw ->
+                   raise "unexpected segmenter crash"
+                 end
+               )
+
+      assert Repo.get!(ExtractedContent, content_2.id).status == "failed"
+      assert Repo.get_by!(ReviewDecision, extracted_content_id: content_2.id)
+      assert {:error, :not_found} = ZaimuTomo.DocumentEvidence.fetch_text(scope, doc_raise.id)
+    end
+  end
+
   defp insert_failed_extraction(document) do
     ExtractedContentContext.create_extracted_content(%{
       document_id: document.id,
