@@ -56,6 +56,64 @@ defmodule ZaimuTomo.Documents do
   end
 
   @doc """
+  Returns lightweight `%{id: id, filename: filename}` rows for select pickers
+  without loading extraction blobs or review associations.
+  """
+  @spec list_document_options(Scope.t(), keyword()) :: [%{id: integer(), filename: String.t()}]
+  def list_document_options(%Scope{} = scope, opts \\ []) do
+    exclude_ids = Keyword.get(opts, :exclude_ids, [])
+    limit = Keyword.get(opts, :limit, 200)
+
+    base =
+      from(d in Document,
+        where: d.user_id == ^scope.user.id,
+        order_by: [desc: d.inserted_at, desc: d.id],
+        limit: ^limit,
+        select: %{id: d.id, filename: d.filename}
+      )
+
+    base =
+      if exclude_ids == [],
+        do: base,
+        else: where(base, [d], d.id not in ^exclude_ids)
+
+    Repo.all(base)
+  end
+
+  @doc """
+  Searches a user's connectable documents by filename substring without loading
+  extraction payloads. Returns `[]` for blank queries.
+  """
+  @spec search_connectable_documents(Scope.t(), integer(), String.t(), pos_integer()) :: [
+          %{id: integer(), filename: String.t()}
+        ]
+  def search_connectable_documents(%Scope{} = scope, exclude_document_id, query, limit \\ 5)
+      when is_integer(exclude_document_id) and is_binary(query) and is_integer(limit) do
+    case String.trim(query) do
+      "" ->
+        []
+
+      trimmed ->
+        pattern = "%" <> escape_ilike(trimmed) <> "%"
+
+        from(d in Document,
+          where:
+            d.user_id == ^scope.user.id and
+              d.id != ^exclude_document_id and
+              ilike(d.filename, ^pattern),
+          order_by: [desc: d.inserted_at, desc: d.id],
+          limit: ^limit,
+          select: %{id: d.id, filename: d.filename}
+        )
+        |> Repo.all()
+    end
+  end
+
+  defp escape_ilike(term) do
+    String.replace(term, ~r/([%_\\])/, "\\\\\\1")
+  end
+
+  @doc """
   Returns every persisted document object key in a stable order.
 
   This is intentionally unscoped because storage maintenance commands verify

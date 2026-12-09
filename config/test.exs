@@ -77,3 +77,7 @@ config :zaimu_tomo, :processing_refresh_interval_ms, 20
 # Avoid background DB queries from :telemetry_poller competing with the SQL
 # sandbox in tests; operational measurements are invoked directly in tests.
 config :zaimu_tomo, :telemetry_db_polling, false
+
+# Keep automatic post-OCR document intelligence off by default in tests so
+# invoice/OCR/E2E suites stay isolated unless a test explicitly enables it.
+config :zaimu_tomo, :document_intelligence_enabled, false

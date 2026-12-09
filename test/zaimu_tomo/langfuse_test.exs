@@ -356,4 +356,24 @@ defmodule ZaimuTomo.LangfuseTest do
       assert output == %{"status" => "failed"}
     end
   end
+
+  describe "document intelligence prompt and spans" do
+    test "compiles local interpret-document prompt without network access and no-ops disabled spans" do
+      assert {:ok, interp_prompt} =
+               Langfuse.fetch_prompt("interpret-document", %{
+                 ocr_markdown: "Steueramt Zürich 2025"
+               })
+
+      assert interp_prompt.id == "local:interpret-document"
+      assert interp_prompt.content =~ "Steueramt Zürich 2025"
+      assert interp_prompt.content =~ "document_role"
+
+      assert {:ok, :done} =
+               Langfuse.trace_intelligence_span(
+                 "interpret-document",
+                 %{"document_id" => "1"},
+                 fn -> {:ok, :done} end
+               )
+    end
+  end
 end

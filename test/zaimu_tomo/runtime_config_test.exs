@@ -18,6 +18,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     TYPESAFE_MAX_CONCURRENCY
     OBAN_DOCUMENTS_CONCURRENCY
     OBAN_STATEMENTS_CONCURRENCY
+    DOCUMENT_INTELLIGENCE_ENABLED
     LANGFUSE_PUBLIC_KEY
     LANGFUSE_SECRET_KEY
     LANGFUSE_BASE_URL
@@ -89,6 +90,23 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert_raise ArgumentError,
                  "OBAN_STATEMENTS_CONCURRENCY must be an integer greater than or equal to 1",
                  &read_oban_queues/0
+  end
+
+  test "toggles document_intelligence_enabled from DOCUMENT_INTELLIGENCE_ENABLED, true by default" do
+    assert read_runtime_config() |> get_in([:zaimu_tomo, :document_intelligence_enabled]) == true
+
+    for falsy <- ~w(false 0 no FALSE) do
+      System.put_env("DOCUMENT_INTELLIGENCE_ENABLED", falsy)
+
+      assert read_runtime_config() |> get_in([:zaimu_tomo, :document_intelligence_enabled]) ==
+               false
+    end
+
+    System.put_env("DOCUMENT_INTELLIGENCE_ENABLED", "maybe")
+
+    assert_raise ArgumentError,
+                 "DOCUMENT_INTELLIGENCE_ENABLED must be true or false",
+                 &read_runtime_config/0
   end
 
   test "rejects malformed review thresholds" do

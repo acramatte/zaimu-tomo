@@ -4,6 +4,7 @@ defmodule ZaimuTomo.LLMClient do
   """
   require Logger
 
+  alias ZaimuTomo.DocumentIntelligence.DocumentInterpretation
   alias ZaimuTomo.DocumentProcessing.ErrorClassification
   alias ZaimuTomo.DocumentProcessing.ExtractedData
   alias ZaimuTomo.DocumentProcessing.VerificationResult
@@ -12,15 +13,19 @@ defmodule ZaimuTomo.LLMClient do
   alias ZaimuTomo.Statements.ParsedStatement
 
   @backends [:ollama, :flm, :mistral, :nousresearch]
+  @roles [:extractor, :verifier, :interpreter]
   @account_types FinancialAccount.account_types()
 
   @default_extractor_max_tokens 8192
   @default_extractor_receive_timeout 120_000
   @default_verifier_max_tokens 4096
   @default_verifier_receive_timeout 120_000
+  @default_interpreter_max_tokens 4096
+  @default_interpreter_receive_timeout 120_000
 
   @nullable_string {:or, [:string, nil]}
   @nullable_integer {:or, [:integer, nil]}
+  @nullable_float {:or, [:float, nil]}
 
   @statement_line_schema [
     booking_date: [type: :string, required: true, doc: "YYYY-MM-DD"],
@@ -42,7 +47,49 @@ defmodule ZaimuTomo.LLMClient do
     lines: [type: {:list, {:map, @statement_line_schema}}, required: true]
   ]
 
-  @type role :: :extractor | :verifier
+  @interpretation_schema [
+    document_role: [type: {:in, DocumentInterpretation.document_roles()}, required: true],
+    document_date: [type: @nullable_string, doc: "YYYY-MM-DD"],
+    issuer: [type: @nullable_string],
+    subject_label: [type: @nullable_string],
+    reference_numbers: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            value: [type: :string, required: true]
+          ]}},
+      required: false
+    ],
+    periods: [
+      type:
+        {:list,
+         {:map,
+          [
+            kind: [type: :string, required: true],
+            start_date: [type: @nullable_string],
+            end_date: [type: @nullable_string],
+            label: [type: :string, required: true]
+          ]}},
+      required: false
+    ],
+    obligations: [
+      type:
+        {:list,
+         {:map,
+          [
+            amount_cents: [type: @nullable_integer],
+            currency: [type: @nullable_string],
+            due_date: [type: @nullable_string],
+            reference: [type: @nullable_string]
+          ]}},
+      required: false
+    ],
+    confidence: [type: @nullable_float]
+  ]
+
+  @type role :: :extractor | :verifier | :interpreter
   @type backend :: :ollama | :flm | :mistral | :nousresearch
   @type role_config :: [
           backend: backend() | String.t(),
@@ -50,7 +97,11 @@ defmodule ZaimuTomo.LLMClient do
           max_tokens: pos_integer() | nil,
           receive_timeout: pos_integer() | nil
         ]
-  @type workflow_config :: [extractor: role_config(), verifier: role_config()]
+  @type workflow_config :: [
+          extractor: role_config(),
+          verifier: role_config(),
+          interpreter: role_config()
+        ]
   @type backend_config :: [
           provider: atom(),
           base_url: String.t(),
@@ -647,6 +698,108 @@ defmodule ZaimuTomo.LLMClient do
     ]
   end
 
+  @doc """
+  Classifies a document and extracts structured metadata from OCR markdown
+  using the configured `:interpreter` backend and the `interpret-document`
+  prompt.
+  """
+  @spec interpret_document(String.t()) :: {:ok, map(), map()} | {:error, term()}
+  def interpret_document(ocr_markdown) when is_binary(ocr_markdown) do
+    with {:ok, object, meta} <-
+           generate_role_object(
+             :interpreter,
+             :interpret_document,
+             "interpret-document",
+             %{ocr_markdown: ocr_markdown},
+             @interpretation_schema
+           ),
+         :ok <- validate_interpretation_object(object) do
+      {:ok, object, meta}
+    end
+  end
+
+  defp validate_interpretation_object(object) do
+    changeset = DocumentInterpretation.payload_changeset(object)
+
+    if changeset.valid? do
+      :ok
+    else
+      errors = changeset_errors_to_string(changeset)
+      Logger.error("[LLM] Document interpretation failed validation: #{inspect(errors)}")
+      {:error, {:validation_failed, errors}}
+    end
+  end
+
+  defp generate_role_object(role, operation, prompt_name, prompt_vars, schema) do
+    config = backend_config!(role)
+    model = req_llm_model!(config)
+    opts = Keyword.merge(req_llm_opts(config), role_request_opts(role))
+    Logger.info("[LLM] Running #{prompt_name} with #{backend_summary(role, config)}")
+
+    case Langfuse.fetch_prompt(prompt_name, prompt_vars) do
+      {:ok, prompt} ->
+        span_llm(operation, role, model, fn ->
+          run_role_generation(role, prompt_name, model, prompt, schema, opts, config)
+        end)
+
+      {:error, reason} ->
+        Logger.error("[LLM] #{prompt_name} prompt fetch failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp run_role_generation(role, prompt_name, model, prompt, schema, opts, config) do
+    case Langfuse.trace_llm_generation(prompt_name, model.id, prompt, fn ->
+           ReqLLM.generate_object(model, prompt.content, schema, opts)
+         end) do
+      {:ok, response} ->
+        case structured_object(response) do
+          {:ok, object} ->
+            meta = %{
+              "#{role}_model" => model.id,
+              "#{role}_backend" => Atom.to_string(backend_for(role)),
+              "prompt_name" => prompt.name,
+              "prompt_version" => prompt.version
+            }
+
+            {:ok, object, meta}
+
+          {:error, :no_structured_output} ->
+            Logger.error(
+              "[LLM] #{role} response missing structured object with #{backend_summary(role, config)}"
+            )
+
+            {:error, :missing_structured_output}
+        end
+
+      {:error, reason} ->
+        failure = request_failure(reason)
+
+        Logger.error(
+          "[LLM] #{prompt_name} request failed with #{backend_summary(role, config)}: #{inspect(failure)}"
+        )
+
+        {:error, failure}
+    end
+  end
+
+  @doc false
+  @spec interpreter_max_tokens() :: pos_integer()
+  def interpreter_max_tokens, do: role_max_tokens(:interpreter, @default_interpreter_max_tokens)
+
+  @doc false
+  @spec interpreter_receive_timeout() :: pos_integer()
+  def interpreter_receive_timeout,
+    do: role_receive_timeout(:interpreter, @default_interpreter_receive_timeout)
+
+  defp role_request_opts(:interpreter) do
+    [
+      max_tokens: interpreter_max_tokens(),
+      receive_timeout: interpreter_receive_timeout(),
+      max_retries: 0
+    ]
+  end
+
   defp role_max_tokens(role, default) do
     case role_config!(role) |> Keyword.get(:max_tokens) do
       max_tokens when is_integer(max_tokens) and max_tokens > 0 -> max_tokens
@@ -663,13 +816,13 @@ defmodule ZaimuTomo.LLMClient do
 
   @doc false
   @spec backend_for(role()) :: backend()
-  def backend_for(role) when role in [:extractor, :verifier] do
+  def backend_for(role) when role in @roles do
     role_config!(role) |> Keyword.fetch!(:backend) |> normalize_backend()
   end
 
   @doc false
   @spec model_for(role()) :: String.t()
-  def model_for(role) when role in [:extractor, :verifier] do
+  def model_for(role) when role in @roles do
     role_config!(role) |> Keyword.fetch!(:model)
   end
 
