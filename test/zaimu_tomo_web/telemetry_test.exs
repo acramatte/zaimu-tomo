@@ -306,6 +306,9 @@ defmodule ZaimuTomoWeb.TelemetryTest do
         req_options: [plug: {Req.Test, stub_name}, retry: false]
       )
 
+      # LANGFUSE_* env vars enable Langfuse at runtime; use the local prompts.
+      Application.put_env(:zaimu_tomo, :langfuse, enabled: false, environment: "test")
+
       assert {:error, {:llm_request_failed, %{status: 503}}} =
                LLMClient.extract_invoice_with_meta("Invoice text", "CHF")
 
