@@ -24,6 +24,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   durable `OCRJob` for retry.
   """
 
+  alias ZaimuTomo.DocumentEvidence
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.DocumentOCR
   alias ZaimuTomo.DocumentProcessing.ExtractedContentContext
@@ -44,8 +45,10 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
 
   Returns `{:ok, %ExtractedContent{}}` when a success row was persisted,
   `{:error, :already_processed | :document_deleted}` when the terminal write
-  was superseded or the document is gone, or `{:error, reason}` without
-  persisting anything so the caller can retry or record a single failure.
+  was superseded or the document is gone, `{:error, {:after_ocr, reason, raw_ocr_response}}`
+  when OCR succeeded but invoice extraction failed (so the caller can still
+  persist the OCR source text on the terminal failure write), or `{:error, reason}`
+  without persisting anything so the caller can retry or record a single failure.
   """
   def run(%{
         document: %{object_key: object_key} = document,
@@ -59,18 +62,22 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
         {:ok, temporary_path} ->
           try do
             with {:ok, ^temporary_path} <- Storage.get_object(object_key, temporary_path),
-                 {:ok, markdown, raw_llm_response} <- DocumentOCR.process(temporary_path),
-                 {:ok, extracted_data, extraction_meta} <-
-                   ZaimuTomo.LLMClient.extract_invoice_with_meta(markdown, currency_hint) do
-              persist_and_emit_success(
-                document,
-                extracted_data,
-                raw_llm_response,
-                trace_id,
-                currency_hint,
-                extraction_meta,
-                expected_extraction_id
-              )
+                 {:ok, markdown, raw_llm_response} <- DocumentOCR.process(temporary_path) do
+              case ZaimuTomo.LLMClient.extract_invoice_with_meta(markdown, currency_hint) do
+                {:ok, extracted_data, extraction_meta} ->
+                  persist_and_emit_success(
+                    document,
+                    extracted_data,
+                    raw_llm_response,
+                    trace_id,
+                    currency_hint,
+                    extraction_meta,
+                    expected_extraction_id
+                  )
+
+                {:error, reason} ->
+                  {:error, {:after_ocr, reason, raw_llm_response}}
+              end
             end
           after
             File.rm(temporary_path)
@@ -83,9 +90,10 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   end
 
   @doc """
-  Appends a success row with its pending review and verification, enqueues
-  the `VerificationJob` (and the TypeSafe shadow when enabled), then
-  broadcasts `:success`.
+  Appends a success row with its pending review and verification, persists
+  durable OCR source text whenever OCR pages are present, enqueues the
+  `VerificationJob` (and the TypeSafe shadow when enabled), then broadcasts
+  `:success`.
   """
   def persist_and_emit_success(
         document,
@@ -122,6 +130,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
         # between commit and enqueue.
         enqueue_verification(content)
         enqueue_typesafe_shadow(content, currency_hint)
+        persist_evidence(content, raw_llm_response, [])
         content
       else
         {:error, changeset} -> Repo.rollback({:persistence_failed, changeset.errors})
@@ -156,7 +165,8 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   end
 
   @doc """
-  Appends a failed extraction and its failed review decision, then broadcasts
+  Appends a failed extraction and its failed review decision, persists OCR
+  source text when `raw_ocr_response` is provided in `opts`, then broadcasts
   `:failed`.
 
   Returns `{:error, :already_processed}` when a newer row exists than
@@ -165,6 +175,8 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   processing started that run after the discard and expects the current row.
   """
   def persist_and_emit_failure(document, error, expected_extraction_id \\ nil, opts \\ []) do
+    raw_ocr_response = Keyword.get(opts, :raw_ocr_response)
+
     error_details = %{
       "type" => error_type(error),
       "message" => error_message(error),
@@ -179,6 +191,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
       user_id: document.user_id,
       # Empty map - will fail validation as expected
       extracted_data: %{},
+      raw_llm_response: raw_ocr_response,
       analysis: %{
         "error" => "Extraction failed",
         "attempted_at" => DateTime.utc_now()
@@ -195,6 +208,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
 
       with {:ok, content} <- ExtractedContentContext.create_extracted_content(extraction_params),
            {:ok, _review_decision} <- Review.create_failed_decision(content, error) do
+        persist_evidence(content, raw_ocr_response, opts)
         content
       else
         {:error, changeset} -> Repo.rollback({:persistence_failed, changeset.errors})
@@ -304,6 +318,52 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
       end
     else
       Logger.debug("[TypeSafe] Shadow verification skipped")
+    end
+  end
+
+  # Evidence persistence is strictly fail-open AND exception-safe: any changeset
+  # error, Postgrex error, or raised exception rolls back only to the savepoint
+  # so invoice extraction and failure recording can never be aborted by it.
+  defp persist_evidence(content, raw_ocr_response, opts) when is_map(raw_ocr_response) do
+    persist_fn =
+      Keyword.get(opts, :persist_evidence_fn, &DocumentEvidence.persist_from_ocr_response/2)
+
+    _ =
+      run_in_savepoint(
+        "document_evidence_persist",
+        "[DocumentEvidence] OCR text persistence for document #{content.document_id}",
+        fn -> persist_fn.(content, raw_ocr_response) end
+      )
+
+    :ok
+  end
+
+  defp persist_evidence(_content, _raw_ocr_response, _opts), do: :ok
+
+  defp run_in_savepoint(savepoint, label, fun) do
+    Repo.query!("SAVEPOINT #{savepoint}")
+
+    try do
+      case fun.() do
+        {:error, reason} ->
+          Repo.query!("ROLLBACK TO SAVEPOINT #{savepoint}")
+          Logger.warning("#{label} failed: #{inspect(reason)}")
+          :error
+
+        other ->
+          Repo.query!("RELEASE SAVEPOINT #{savepoint}")
+          {:ok, other}
+      end
+    rescue
+      exception ->
+        Repo.query!("ROLLBACK TO SAVEPOINT #{savepoint}")
+        Logger.warning("#{label} raised #{inspect(exception.__struct__)}")
+        :error
+    catch
+      kind, _reason ->
+        Repo.query!("ROLLBACK TO SAVEPOINT #{savepoint}")
+        Logger.warning("#{label} threw #{inspect(kind)}")
+        :error
     end
   end
 

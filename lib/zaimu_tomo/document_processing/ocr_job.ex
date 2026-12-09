@@ -76,29 +76,50 @@ defmodule ZaimuTomo.DocumentProcessing.OCRJob do
   defp handle_result({:error, :document_deleted}, _document, _job),
     do: {:cancel, :document_deleted}
 
+  defp handle_result({:error, {:after_ocr, reason, raw_ocr_response}}, document, job) do
+    handle_failure(
+      ErrorClassification.classify(reason),
+      final_attempt?(job),
+      document,
+      reason,
+      Map.get(job.args, "supersedes_extraction_id"),
+      raw_ocr_response
+    )
+  end
+
   defp handle_result({:error, reason}, document, job) do
     handle_failure(
       ErrorClassification.classify(reason),
       final_attempt?(job),
       document,
       reason,
-      Map.get(job.args, "supersedes_extraction_id")
+      Map.get(job.args, "supersedes_extraction_id"),
+      nil
     )
   end
 
   # Transient and not the final attempt: retry without persisting anything.
   # Oban keeps only a bounded, body-free summary of the reason.
-  defp handle_failure(:transient, false, _document, reason, _expected_extraction_id) do
+  defp handle_failure(
+         :transient,
+         false,
+         _document,
+         reason,
+         _expected_extraction_id,
+         _raw_ocr_response
+       ) do
     {:error, ErrorClassification.summarize(reason)}
   end
 
   # Permanent (any attempt) or transient on the final attempt: record one failure.
-  defp handle_failure(class, _final?, document, reason, expected_extraction_id) do
-    record_failure(class, document, reason, expected_extraction_id)
+  defp handle_failure(class, _final?, document, reason, expected_extraction_id, raw_ocr_response) do
+    record_failure(class, document, reason, expected_extraction_id, raw_ocr_response)
   end
 
-  defp record_failure(class, document, reason, expected_extraction_id) do
-    case Worker.persist_and_emit_failure(document, reason, expected_extraction_id) do
+  defp record_failure(class, document, reason, expected_extraction_id, raw_ocr_response) do
+    opts = if is_map(raw_ocr_response), do: [raw_ocr_response: raw_ocr_response], else: []
+
+    case Worker.persist_and_emit_failure(document, reason, expected_extraction_id, opts) do
       {:ok, _content} ->
         Logger.warning(
           "[OCR] Processing failed for document #{document.id} (#{class}): " <>
