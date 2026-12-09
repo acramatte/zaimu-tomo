@@ -81,6 +81,9 @@ defmodule ZaimuTomoWeb.Router do
       live "/documents/:id", DocumentLive.Show, :show
       live "/documents/:id/edit", DocumentLive.Form, :edit
 
+      live "/matters", MatterLive.Index, :index
+      live "/matters/:id", MatterLive.Show, :show
+
       # The invoice page at /documents/:id replaced the review pages; keep
       # old links and bookmarks working.
       get "/reviews", ReviewRedirectController, :index

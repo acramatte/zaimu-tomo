@@ -65,6 +65,11 @@ env:
     AI_VERIFIER_MODEL: "qwen/qwen3.6-35b-a3b"
     AI_VERIFIER_MAX_TOKENS: <%= ENV.fetch("AI_VERIFIER_MAX_TOKENS", "4096") %>
     AI_VERIFIER_RECEIVE_TIMEOUT: "120000"
+    AI_INTERPRETER_BACKEND: <%= ENV.fetch("AI_INTERPRETER_BACKEND", "nousresearch") %>
+    AI_INTERPRETER_MODEL: <%= ENV.fetch("AI_INTERPRETER_MODEL", "ibm-granite/granite-4.2-8b") %>
+    AI_INTERPRETER_MAX_TOKENS: <%= ENV.fetch("AI_INTERPRETER_MAX_TOKENS", "4096") %>
+    AI_INTERPRETER_RECEIVE_TIMEOUT: <%= ENV.fetch("AI_INTERPRETER_RECEIVE_TIMEOUT", "120000") %>
+    DOCUMENT_INTELLIGENCE_ENABLED: <%= ENV.fetch("DOCUMENT_INTELLIGENCE_ENABLED", "true") %>
     MISTRAL_URL: "https://api.mistral.ai/v1"
     NOUSRESEARCH_URL: <%= ENV.fetch("NOUSRESEARCH_URL", "https://inference-api.nousresearch.com/v1") %>
     S3_ENDPOINT: "http://zaimu-tomo-rustfs:9000"

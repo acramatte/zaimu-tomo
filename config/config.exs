@@ -29,11 +29,14 @@ config :zaimu_tomo, :mistral,
   base_url: "https://api.mistral.ai/v1",
   api_key: nil
 
+config :zaimu_tomo, :document_intelligence_enabled, true
+
 # Base role defaults for local development. config/runtime.exs replaces this
 # configuration at boot from environment variables in every environment.
 config :zaimu_tomo, :ai_workflow,
   extractor: [backend: :flm, model: "gemma4-it:e4b"],
-  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096]
+  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096],
+  interpreter: [backend: :flm, model: "gemma4-it:e4b", max_tokens: 4096]
 
 config :zaimu_tomo, :typesafe,
   enabled: false,

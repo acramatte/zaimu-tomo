@@ -90,6 +90,23 @@ if config_env() != :test do
     total_timeout: parse_integer_env.("TYPESAFE_TOTAL_TIMEOUT", 10_000, 1),
     max_retries: parse_integer_env.("TYPESAFE_MAX_RETRIES", 0, 0)
 
+  document_intelligence_enabled? =
+    case System.get_env("DOCUMENT_INTELLIGENCE_ENABLED", "true")
+         |> String.trim()
+         |> String.downcase() do
+      val when val in ["true", "1", "yes"] ->
+        true
+
+      val when val in ["false", "0", "no"] ->
+        false
+
+      _invalid ->
+        raise ArgumentError,
+              "DOCUMENT_INTELLIGENCE_ENABLED must be true or false"
+    end
+
+  config :zaimu_tomo, :document_intelligence_enabled, document_intelligence_enabled?
+
   # The documents queue is bounded so OCR + LLM runs don't fan out. Local dev
   # with a single-NPU FLM backend should set OBAN_DOCUMENTS_CONCURRENCY=1.
   # The typesafe queue bounds concurrent TypeSafe shadow verification runs.
@@ -113,6 +130,8 @@ default_verifier =
     do: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b"],
     else: [backend: :flm, model: "phi4-mini-it:4b"]
 
+default_interpreter = default_extractor
+
 # The verifier is often a reasoning model (e.g. qwen/qwen3.6-35b-a3b) that
 # spends output tokens on chain-of-thought BEFORE emitting the structured
 # JSON. A small hard cap truncates it mid-reasoning (finish_reason: :length,
@@ -125,6 +144,8 @@ default_verifier_max_tokens = 4096
 # with finish_reason: :length and no structured object.
 default_extractor_max_tokens = 8192
 
+default_interpreter_max_tokens = 4096
+
 # Extraction responses are not streamed, so the whole generation must fit in one
 # receive window. ReqLLM's 30s default cuts off long generations.
 default_extractor_receive_timeout = 120_000
@@ -132,6 +153,8 @@ default_extractor_receive_timeout = 120_000
 # Verification responses are not streamed either, and the reasoning verifier
 # can run past the 30s default before emitting its JSON.
 default_verifier_receive_timeout = 120_000
+
+default_interpreter_receive_timeout = 120_000
 
 config :zaimu_tomo, :ai_workflow,
   extractor: [
@@ -157,6 +180,23 @@ config :zaimu_tomo, :ai_workflow,
       System.get_env(
         "AI_VERIFIER_RECEIVE_TIMEOUT",
         Integer.to_string(default_verifier_receive_timeout)
+      )
+      |> String.to_integer()
+  ],
+  interpreter: [
+    backend:
+      System.get_env("AI_INTERPRETER_BACKEND", Atom.to_string(default_interpreter[:backend])),
+    model: System.get_env("AI_INTERPRETER_MODEL", default_interpreter[:model]),
+    max_tokens:
+      System.get_env(
+        "AI_INTERPRETER_MAX_TOKENS",
+        Integer.to_string(default_interpreter_max_tokens)
+      )
+      |> String.to_integer(),
+    receive_timeout:
+      System.get_env(
+        "AI_INTERPRETER_RECEIVE_TIMEOUT",
+        Integer.to_string(default_interpreter_receive_timeout)
       )
       |> String.to_integer()
   ]

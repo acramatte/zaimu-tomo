@@ -8,8 +8,11 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
     * Statement `:extracted_at` / `:failure_code` writes (in modules referencing
       `Statement` or `"statements"`) are restricted to
       `ZaimuTomo.Statements.Statement` and `ZaimuTomo.Statements.ExtractJob`
-    * `:status` writes in modules referencing `JournalEntry` / `"journal_entries"`
-      or `TaxDeductionClaim` / `"tax_deduction_claims"` are restricted to their
+    * `:status` writes in modules referencing `JournalEntry` / `"journal_entries"`,
+      `TaxDeductionClaim` / `"tax_deduction_claims"`,
+      `DocumentInterpretation` / `"document_interpretations"`,
+      `FinancialMatter` / `"financial_matters"`, or
+      `DocumentRelationship` / `"document_relationships"` are restricted to their
       respective schema modules
 
   Complements the PostgreSQL triggers (which enforce transitions across all SQL
@@ -52,6 +55,27 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
       ],
       ref_pattern:
         ~r/\bJournalEntry\b|\bTaxDeductionClaim\b|"journal_entries"|"tax_deduction_claims"/
+    },
+    %{
+      fields: [:status],
+      allowed_files: [
+        "lib/zaimu_tomo/document_intelligence/document_interpretation.ex"
+      ],
+      ref_pattern: ~r/\bDocumentInterpretation\b|"document_interpretations"/
+    },
+    %{
+      fields: [:status],
+      allowed_files: [
+        "lib/zaimu_tomo/matters/financial_matter.ex"
+      ],
+      ref_pattern: ~r/\bFinancialMatter\b|"financial_matters"/
+    },
+    %{
+      fields: [:status],
+      allowed_files: [
+        "lib/zaimu_tomo/matters/document_relationship.ex"
+      ],
+      ref_pattern: ~r/\bDocumentRelationship\b|"document_relationships"/
     }
   ]
 

@@ -272,6 +272,51 @@ defmodule ZaimuTomo.RepoInvariantsTest do
          [
            "lib/zaimu_tomo/accounting.ex",
            "lib/zaimu_tomo/accounting/tax_deduction_claim.ex"
+         ]},
+        {"machine_ready_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence.ex",
+           "lib/zaimu_tomo/document_intelligence/document_interpretation.ex"
+         ]},
+        {"machine_failed_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence.ex",
+           "lib/zaimu_tomo/document_intelligence/document_interpretation.ex"
+         ]},
+        {"user_ready_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence.ex",
+           "lib/zaimu_tomo/document_intelligence/document_interpretation.ex"
+         ]},
+        {"supersede_interpretation_changeset(",
+         [
+           "lib/zaimu_tomo/document_intelligence.ex",
+           "lib/zaimu_tomo/document_intelligence/document_interpretation.ex"
+         ]},
+        {"create_matter_changeset(",
+         [
+           "lib/zaimu_tomo/matters.ex",
+           "lib/zaimu_tomo/matters/financial_matter.ex"
+         ]},
+        {"update_matter_changeset(",
+         [
+           "lib/zaimu_tomo/matters.ex",
+           "lib/zaimu_tomo/matters/financial_matter.ex"
+         ]},
+        {"user_relationship_changeset(",
+         [
+           "lib/zaimu_tomo/matters.ex",
+           "lib/zaimu_tomo/matters/document_relationship.ex"
+         ]},
+        {"machine_relationship_changeset(",
+         [
+           "lib/zaimu_tomo/matters.ex",
+           "lib/zaimu_tomo/matters/document_relationship.ex"
+         ]},
+        {"decide_relationship_changeset(",
+         [
+           "lib/zaimu_tomo/matters.ex",
+           "lib/zaimu_tomo/matters/document_relationship.ex"
          ]}
       ]
 

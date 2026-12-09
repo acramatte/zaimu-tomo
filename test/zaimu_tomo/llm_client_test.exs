@@ -1039,5 +1039,117 @@ defmodule ZaimuTomo.LLMClientTest do
         LLMClient.backend_for(:extractor)
       end
     end
+
+    test "resolves :interpreter workflow role and token limits" do
+      Application.put_env(:zaimu_tomo, :ai_workflow,
+        extractor: [backend: :flm, model: "gemma4-it:e4b"],
+        verifier: [backend: :flm, model: "phi4-mini-it:4b"],
+        interpreter: [
+          backend: "nousresearch",
+          model: "ibm-granite/granite-4.2-8b",
+          max_tokens: 2048,
+          receive_timeout: 90_000
+        ]
+      )
+
+      assert LLMClient.backend_for(:interpreter) == :nousresearch
+      assert LLMClient.model_for(:interpreter) == "ibm-granite/granite-4.2-8b"
+      assert LLMClient.interpreter_max_tokens() == 2048
+      assert LLMClient.interpreter_receive_timeout() == 90_000
+    end
+  end
+
+  describe "interpret_document/1" do
+    setup do
+      for key <- [:ollama, :langfuse, :ai_workflow] do
+        original = Application.get_env(:zaimu_tomo, key)
+
+        on_exit(fn ->
+          if original,
+            do: Application.put_env(:zaimu_tomo, key, original),
+            else: Application.delete_env(:zaimu_tomo, key)
+        end)
+      end
+
+      Application.put_env(:zaimu_tomo, :langfuse, enabled: false)
+
+      Application.put_env(:zaimu_tomo, :ollama,
+        provider: :ollama,
+        base_url: "http://llm.test/v1",
+        req_options: [plug: {Req.Test, :intelligence_llm_stub}, retry: false]
+      )
+
+      Application.put_env(:zaimu_tomo, :ai_workflow,
+        extractor: [backend: :ollama, model: "extractor"],
+        verifier: [backend: :ollama, model: "verifier"],
+        interpreter: [backend: :ollama, model: "interpreter-test", max_tokens: 2048]
+      )
+
+      :ok
+    end
+
+    test "sends the interpret-document prompt, validates schema, and returns metadata" do
+      test_pid = self()
+
+      Req.Test.stub(:intelligence_llm_stub, fn conn ->
+        {:ok, body, conn} = Plug.Conn.read_body(conn)
+        send(test_pid, {:interpreter_req, Jason.decode!(body)})
+
+        Req.Test.json(conn, %{
+          id: "interp-1",
+          model: "interpreter-test",
+          choices: [
+            %{
+              index: 0,
+              message: %{
+                role: "assistant",
+                content:
+                  Jason.encode!(%{
+                    "document_role" => "provisional_tax_bill",
+                    "document_date" => "2026-02-01",
+                    "issuer" => "Steueramt Zürich",
+                    "subject_label" => "Alex Example",
+                    "reference_numbers" => [%{"kind" => "tax_id", "value" => "ZH-2026-01"}],
+                    "periods" => [
+                      %{
+                        "label" => "2026",
+                        "kind" => "tax_year",
+                        "start_date" => "2026-01-01",
+                        "end_date" => "2026-12-31"
+                      }
+                    ],
+                    "obligations" => [
+                      %{
+                        "amount_cents" => 120_000,
+                        "currency" => "CHF",
+                        "due_date" => "2026-09-30",
+                        "reference" => "ZH-2026-01"
+                      }
+                    ],
+                    "confidence" => 0.91
+                  })
+              },
+              finish_reason: "stop"
+            }
+          ],
+          usage: %{prompt_tokens: 20, completion_tokens: 40, total_tokens: 60}
+        })
+      end)
+
+      assert {:ok, payload, meta} =
+               LLMClient.interpret_document("Provisorische Steuerrechnung 2026 CHF 1200.00")
+
+      assert payload["document_role"] == "provisional_tax_bill"
+      assert payload["issuer"] == "Steueramt Zürich"
+      assert meta["interpreter_model"] == "interpreter-test"
+      assert meta["interpreter_backend"] == "ollama"
+      assert meta["prompt_name"] == "interpret-document"
+
+      assert_receive {:interpreter_req, body}
+      assert body["model"] == "interpreter-test"
+      assert body["max_tokens"] == 2048
+      assert [%{"content" => prompt}] = body["messages"]
+      assert prompt =~ "Provisorische Steuerrechnung 2026"
+    end
   end
 end
