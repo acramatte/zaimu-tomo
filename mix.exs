@@ -72,7 +72,7 @@ defmodule ZaimuTomo.MixProject do
       {:postgrex, "~> 0.22"},
       {:phoenix_html, "~> 4.4"},
       {:phoenix_live_reload, "~> 1.2", only: :dev},
-      {:phoenix_live_view, "~> 1.2.12"},
+      {:phoenix_live_view, "~> 1.2.16"},
       {:lazy_html, ">= 0.1.0", only: :test},
       # Browser end-to-end tests: RUN_E2E=true mix test test/e2e
       {:phoenix_test_playwright, "~> 0.19.0", only: :test, runtime: false},
