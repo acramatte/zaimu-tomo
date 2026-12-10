@@ -2,7 +2,9 @@ for {mod, rel_path} <- [
       {ZaimuTomo.Credo.Check.NoLegacyHttpClient, "credo/checks/no_legacy_http_client.ex"},
       {ZaimuTomo.Credo.Check.NoHeroiconsModule, "credo/checks/no_heroicons_module.ex"},
       {ZaimuTomo.Credo.Check.SingleStatusWriter, "credo/checks/single_status_writer.ex"},
-      {ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce, "credo/checks/no_redundant_sql_coalesce.ex"}
+      {ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce, "credo/checks/no_redundant_sql_coalesce.ex"},
+      {ZaimuTomo.Credo.Check.NoDateTimeTermSort, "credo/checks/no_datetime_term_sort.ex"},
+      {ZaimuTomo.Credo.Check.NoSensitiveLogData, "credo/checks/no_sensitive_log_data.ex"}
     ],
     not Code.ensure_loaded?(mod) do
   Code.require_file(Path.expand("../../" <> rel_path, __DIR__))
@@ -16,10 +18,13 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   use ExUnit.Case, async: false
 
+  alias ZaimuTomo.Credo.Check.NoDateTimeTermSort
   alias ZaimuTomo.Credo.Check.NoHeroiconsModule
   alias ZaimuTomo.Credo.Check.NoLegacyHttpClient
   alias ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce
+  alias ZaimuTomo.Credo.Check.NoSensitiveLogData
   alias ZaimuTomo.Credo.Check.SingleStatusWriter
+  alias ZaimuTomo.PrGate.BlastRadius
 
   @repo_root Path.expand("../..", __DIR__)
 
@@ -526,6 +531,118 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         {output, status} = System.cmd("bash", ["-n", script], stderr_to_stdout: true)
         assert status == 0, "bash -n failed for #{rel}: #{output}"
       end
+    end
+
+    test "NoDateTimeTermSort Credo check flags 2-arity Enum.sort_by on temporal fields and allows explicit comparators" do
+      bad_sort =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.BadDateSort do
+            def direct(rows), do: Enum.sort_by(rows, & &1.inserted_at)
+            def piped(rows), do: rows |> Enum.sort_by(& &1.date)
+          end
+          """,
+          "lib/zaimu_tomo/bad_date_sort.ex"
+        )
+
+      assert length(NoDateTimeTermSort.run(bad_sort, [])) == 2
+
+      good_sort =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.GoodDateSort do
+            def ordered(rows), do: rows |> Enum.sort_by(& &1.inserted_at, {:desc, DateTime})
+            def non_temporal(rows), do: Enum.sort_by(rows, & &1.currency)
+            def formatted(rows), do: Enum.sort_by(rows, &Date.to_iso8601(&1.date))
+          end
+          """,
+          "lib/zaimu_tomo/good_date_sort.ex"
+        )
+
+      assert NoDateTimeTermSort.run(good_sort, []) == []
+    end
+
+    test "NoSensitiveLogData Credo check flags Logger interpolation or metadata of sensitive fields" do
+      bad_logs =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.BadLogs do
+            require Logger
+
+            def leak(doc, ocr_markdown) do
+              Logger.info("doc \#{doc.content_sha256}")
+              Logger.warning("fail", ocr_markdown: ocr_markdown)
+            end
+          end
+          """,
+          "lib/zaimu_tomo/bad_logs.ex"
+        )
+
+      assert length(NoSensitiveLogData.run(bad_logs, [])) == 2
+
+      good_logs =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.GoodLogs do
+            require Logger
+
+            def safe(doc) do
+              Logger.info("doc processed", document_id: doc.id)
+              Logger.error("missing_api_key")
+            end
+          end
+          """,
+          "lib/zaimu_tomo/good_logs.ex"
+        )
+
+      assert NoSensitiveLogData.run(good_logs, []) == []
+    end
+
+    test "new migrations keep zero-downtime forward-only safety unless marked # migration-safe:" do
+      migrations = Path.wildcard(Path.join(@repo_root, "priv/repo/migrations/*.exs"))
+
+      for migration <- migrations,
+          base = Path.basename(migration),
+          [_, ts] = Regex.run(~r/^(\d+)_/, base),
+          String.to_integer(ts) >= 20_261_210_000_000 do
+        content = File.read!(migration)
+        has_safe_marker? = String.contains?(content, "# migration-safe:")
+
+        unless has_safe_marker? do
+          refute Regex.match?(~r/\b(?:drop\s+table|remove\s+:|rename\s*\()/i, content),
+                 "#{base} contains destructive migration operation without `# migration-safe:` rationale"
+        end
+      end
+    end
+
+    test "PR Gate self-protects every safety-net file and avoids pull_request_target" do
+      safety_net_files = [
+        ".github/workflows/ci.yml",
+        ".github/workflows/pr-gate.yml",
+        ".credo.exs",
+        "credo/checks/single_status_writer.ex",
+        "credo/checks/no_datetime_term_sort.ex",
+        "credo/checks/no_sensitive_log_data.ex",
+        "test/zaimu_tomo/repo_invariants_test.exs",
+        "lib/zaimu_tomo/pr_gate/policy.ex",
+        "lib/zaimu_tomo/pr_gate/blast_radius.ex",
+        "lib/zaimu_tomo/pr_gate.ex",
+        "lib/mix/tasks/zaimu_tomo.pr_gate.ex"
+      ]
+
+      for path <- safety_net_files do
+        zone = BlastRadius.classify_zone(path)
+
+        assert zone == :safety_net,
+               "Expected #{path} to classify as :safety_net, got #{inspect(zone)}"
+
+        assert zone in BlastRadius.hard_hitl_zones()
+      end
+
+      pr_gate_yml = File.read!(Path.join(@repo_root, ".github/workflows/pr-gate.yml"))
+      refute pr_gate_yml |> strip_elixir_comments() |> String.contains?("pull_request_target")
+      assert pr_gate_yml =~ ~r/^\s*pull_request:/m
+      assert pr_gate_yml =~ "environment: pr-hitl-approval"
     end
   end
 

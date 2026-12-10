@@ -1,0 +1,206 @@
+name: PR Gate
+
+on:
+  # No branch filter: stacked PRs (base = parent feature branch) are gated too.
+  # Never use pull_request_target so untrusted fork code cannot access secrets.
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+env:
+  MIX_ENV: test
+
+jobs:
+  evaluate:
+    name: Blast-radius & Jev PR gate
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    outputs:
+      decision: ${{ steps.final.outputs.decision }}
+      tier: ${{ steps.final.outputs.tier }}
+      needs_rubric: ${{ steps.gate.outputs.needs_rubric }}
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          fetch-depth: 0
+
+      - name: Set up Elixir
+        id: beam
+        uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
+        with:
+          version-type: strict
+          elixir-version: "1.20.5"
+          otp-version: "28.5.0.10"
+
+      - name: Cache dependencies
+        uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: |
+            deps
+            _build
+          key: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
+
+      - name: Install dependencies
+        run: mix deps.get
+
+      - name: Run deterministic blast-radius & Jev gate
+        id: gate
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          TYPESAFE_URL: ${{ vars.TYPESAFE_URL || 'https://api.typesafe.ai' }}
+          TYPESAFE_MODEL: ${{ vars.TYPESAFE_MODEL || 'jev-latest' }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_BODY: ${{ github.event.pull_request.body }}
+          IS_FORK: ${{ github.event.pull_request.head.repo.fork }}
+        run: |
+          printf '%s' "$PR_BODY" > /tmp/pr_body.md
+
+          FORK_FLAG=""
+          if [ "$IS_FORK" = "true" ]; then
+            FORK_FLAG="--fork"
+          fi
+
+          mix zaimu_tomo.pr_gate \
+            --base "${{ github.event.pull_request.base.sha }}" \
+            --head "${{ github.event.pull_request.head.sha }}" \
+            --title "$PR_TITLE" \
+            --body-file /tmp/pr_body.md \
+            --author "${{ github.event.pull_request.user.login }}" \
+            $FORK_FLAG \
+            --output-json /tmp/pr_gate.json \
+            --output-md /tmp/pr_gate.md \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Run Tier-2 rubric critic when escalated by Jev
+        id: rubric
+        if: steps.gate.outputs.needs_rubric == 'true' && github.event.pull_request.head.repo.fork != true
+        env:
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
+          TYPESAFE_URL: ${{ vars.TYPESAFE_URL || 'https://api.typesafe.ai' }}
+          TYPESAFE_MODEL: ${{ vars.TYPESAFE_MODEL || 'jev-latest' }}
+          RUBRIC_LLM_API_KEY: ${{ secrets.RUBRIC_LLM_API_KEY }}
+          RUBRIC_LLM_BASE_URL: ${{ vars.RUBRIC_LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
+          RUBRIC_LLM_MODEL: ${{ vars.RUBRIC_LLM_MODEL || 'gemini-4-carbon' }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          if [ -n "$RUBRIC_LLM_API_KEY" ] && mix help zaimu_tomo.rubric_review >/dev/null 2>&1; then
+            mix zaimu_tomo.rubric_review \
+              --base "${{ github.event.pull_request.base.sha }}" \
+              --head "${{ github.event.pull_request.head.sha }}" \
+              --pr-body-file /tmp/pr_body.md \
+              --output-json /tmp/rubric_result.json \
+              --output-md /tmp/rubric_review.md
+
+            if [ -s /tmp/rubric_result.json ]; then
+              mix zaimu_tomo.pr_gate \
+                --base "${{ github.event.pull_request.base.sha }}" \
+                --head "${{ github.event.pull_request.head.sha }}" \
+                --title "$PR_TITLE" \
+                --body-file /tmp/pr_body.md \
+                --author "${{ github.event.pull_request.user.login }}" \
+                --rubric-json /tmp/rubric_result.json \
+                --output-json /tmp/pr_gate.json \
+                --output-md /tmp/pr_gate.md
+            fi
+          fi
+
+      - name: Export finalized gate decision
+        id: final
+        run: |
+          {
+            echo "decision=$(jq -r '.decision' /tmp/pr_gate.json)"
+            echo "tier=$(jq -r '.tier' /tmp/pr_gate.json)"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish step summary
+        run: |
+          if [ -s /tmp/pr_gate.md ]; then
+            cat /tmp/pr_gate.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upsert sticky PR gate comment and labels
+        if: github.event.pull_request.head.repo.fork != true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          DECISION: ${{ steps.final.outputs.decision }}
+        run: |
+          if [ -s /tmp/pr_gate.md ]; then
+            EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+              --paginate \
+              --jq '.[] | select(.body | contains("<!-- zaimu-tomo-pr-gate -->")) | .id' \
+              | head -n 1 || true)
+
+            if [ -n "$EXISTING_ID" ]; then
+              gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" \
+                -F body=@/tmp/pr_gate.md >/dev/null
+            else
+              gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" \
+                -F body=@/tmp/pr_gate.md >/dev/null
+            fi
+          fi
+
+          if [ "$DECISION" = "auto_merge" ]; then
+            gh pr edit "$PR_NUMBER" -R "$REPO" --add-label "gate:auto-approved" --remove-label "gate:needs-hitl" >/dev/null 2>&1 || true
+          else
+            gh pr edit "$PR_NUMBER" -R "$REPO" --add-label "gate:needs-hitl" --remove-label "gate:auto-approved" >/dev/null 2>&1 || true
+          fi
+
+  hitl-approval:
+    name: Human-in-the-loop PR approval
+    runs-on: ubuntu-26.04
+    needs: evaluate
+    if: needs.evaluate.outputs.decision != 'auto_merge'
+    environment: pr-hitl-approval
+
+    steps:
+      - name: Record human review approval
+        run: |
+          {
+            echo "### HITL Gate Approved"
+            echo "- **Decision:** \`${{ needs.evaluate.outputs.decision }}\`"
+            echo "- **Tier:** \`${{ needs.evaluate.outputs.tier }}\`"
+            echo "- **PR:** #${{ github.event.pull_request.number }} (${{ github.event.pull_request.title }})"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  pr-gate:
+    name: PR Gate
+    runs-on: ubuntu-26.04
+    needs: [evaluate, hitl-approval]
+    if: always()
+
+    steps:
+      - name: Verify gate outcome
+        env:
+          EVAL_RESULT: ${{ needs.evaluate.result }}
+          HITL_RESULT: ${{ needs.hitl-approval.result }}
+          DECISION: ${{ needs.evaluate.outputs.decision }}
+          TIER: ${{ needs.evaluate.outputs.tier }}
+        run: |
+          echo "evaluate=${EVAL_RESULT} hitl-approval=${HITL_RESULT} decision=${DECISION} tier=${TIER}"
+
+          if [ "$EVAL_RESULT" != "success" ]; then
+            echo "Gate evaluation job failed."
+            exit 1
+          fi
+
+          if [ "$DECISION" = "auto_merge" ] && [ "$HITL_RESULT" = "skipped" ]; then
+            echo "PR cleared for automated merge (tier=$TIER)."
+            exit 0
+          fi
+
+          if [ "$HITL_RESULT" = "success" ]; then
+            echo "PR approved via HITL gate (tier=$TIER)."
+            exit 0
+          fi
+
+          echo "PR Gate blocked: decision=$DECISION hitl=$HITL_RESULT."
+          exit 1
