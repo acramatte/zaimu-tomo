@@ -263,11 +263,48 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
       assert BlastRadius.summarize_lockfile_patch(nil) == ""
     end
 
-    test "collects diffs cleanly from local git history" do
-      assert {:ok, git_ctx} = BlastRadius.collect_from_git(@repo_root, "HEAD~1", "HEAD")
-      assert is_list(git_ctx.files)
-      assert git_ctx.files != []
-      assert is_binary(git_ctx.diff_body)
+    @tag :tmp_dir
+    test "collects diffs cleanly from local git history", %{tmp_dir: tmp_dir} do
+      File.mkdir_p!(Path.join(tmp_dir, "lib"))
+      sample_file = Path.join(tmp_dir, "lib/sample.ex")
+      lock_file = Path.join(tmp_dir, "mix.lock")
+
+      git!(tmp_dir, ["init"])
+      git!(tmp_dir, ["config", "user.name", "Test"])
+      git!(tmp_dir, ["config", "user.email", "test@example.com"])
+
+      File.write!(sample_file, "defmodule Sample do\n  def v, do: 1\nend\n")
+
+      File.write!(
+        lock_file,
+        ~s(%{\n  "req": {:hex, :req, "0.5.0", "aaa", [:mix], [], "hexpm", "bbb"},\n}\n)
+      )
+
+      git!(tmp_dir, ["add", "."])
+      git!(tmp_dir, ["commit", "-m", "initial commit"])
+
+      File.write!(sample_file, "defmodule Sample do\n  def v, do: 2\nend\n")
+
+      File.write!(
+        lock_file,
+        ~s(%{\n  "req": {:hex, :req, "0.5.1", "ccc", [:mix], [], "hexpm", "ddd"},\n}\n)
+      )
+
+      git!(tmp_dir, ["add", "."])
+      git!(tmp_dir, ["commit", "-m", "bump req"])
+
+      assert {:ok, git_ctx} = BlastRadius.collect_from_git(tmp_dir, "HEAD~1", "HEAD")
+      paths = Enum.map(git_ctx.files, & &1.path)
+      assert "lib/sample.ex" in paths
+      assert "mix.lock" in paths
+      assert git_ctx.diff_body =~ "lib/sample.ex"
+      assert git_ctx.diff_body =~ "--- mix.lock (summarized package version deltas)"
+      assert git_ctx.diff_body =~ "  req: 0.5.0 -> 0.5.1"
     end
+  end
+
+  defp git!(dir, args) do
+    {output, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true)
+    output
   end
 end
