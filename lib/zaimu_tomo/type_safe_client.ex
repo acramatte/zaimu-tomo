@@ -86,15 +86,17 @@ defmodule ZaimuTomo.TypeSafeClient do
     "invoice_number_supported" => %{
       type: :boolean,
       instructions:
-        "Does `extracted.invoice_number` match the document's invoice or receipt number in `ocr_markdown`?",
+        "Does `extracted.invoice_number` match the document's invoice, order, ticket, or receipt identifier in `ocr_markdown`?",
       criteria: %{
         true:
-          "The string in `extracted.invoice_number` matches the invoice, bill, or receipt number " <>
-            "printed on the document (such as Invoice Number, N° de facture, Rechnungsnummer, or Facture).",
+          "The value in `extracted.invoice_number` appears in the document as the invoice, bill, " <>
+            "receipt, order, booking, or ticket number (such as Invoice Number, N° de facture, " <>
+            "Rechnungsnummer, Order/Bestellnummer, Ticket/Quittungsnummer, or a document reference " <>
+            "when no separate invoice number is printed; minor case or spacing differences are acceptable).",
         false:
-          "The value cannot be found in the document, is altered, or copies a different identifier " <>
-            "(such as a customer/member number, account number, or payment reference like N° de référence) " <>
-            "when an explicit invoice number is printed."
+          "The value cannot be found in the document, is altered, or copies a customer/member/account " <>
+            "number or payment reference (such as N° de référence) even though the document prints a " <>
+            "different explicit invoice number (such as N° de facture or Invoice Number)."
       }
     }
   }

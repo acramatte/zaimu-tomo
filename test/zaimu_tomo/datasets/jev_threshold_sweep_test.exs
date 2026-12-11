@@ -508,7 +508,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
                replay_fun: replay_fun
              )
 
-    assert report.replay == %{attempted: 3, succeeded: 2, failed: 1, saved_path: saved_path}
+    assert report.replay == %{
+             attempted: 3,
+             succeeded: 2,
+             failed: 1,
+             error_counts: %{"timeout" => 1},
+             saved_path: saved_path
+           }
+
     assert report.evaluated_count == 2
     assert report.positive_count == 1
     assert report.negative_count == 1
@@ -517,7 +524,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     assert report.recommended_threshold == 0.70
 
     formatted = JevThresholdSweep.format_report(report)
-    assert formatted =~ "replay: 3 records evaluated live (2 ok, 1 failed)"
+    assert formatted =~ "replay: 3 records evaluated live (2 ok, 1 failed: timeout=1)"
     assert formatted =~ saved_path
 
     # Re-running offline on the saved replay JSONL produces identical metrics without calling Jev

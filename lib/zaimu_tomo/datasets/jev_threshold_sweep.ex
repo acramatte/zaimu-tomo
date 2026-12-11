@@ -75,6 +75,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           attempted: non_neg_integer(),
           succeeded: non_neg_integer(),
           failed: non_neg_integer(),
+          error_counts: %{String.t() => non_neg_integer()},
           saved_path: String.t() | nil
         }
 
@@ -303,30 +304,40 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         {put_record_shadow(record, normalize_replayed_shadow(shadow)), :ok}
 
       {:error, reason} ->
-        failed = %{"status" => "verification_failed", "error" => format_replay_error(reason)}
-        {put_record_shadow(record, failed), :failed}
+        error = format_replay_error(reason)
+        failed = %{"status" => "verification_failed", "error" => error}
+        {put_record_shadow(record, failed), {:failed, error}}
 
       :disabled ->
         failed = %{"status" => "verification_failed", "error" => "disabled"}
-        {put_record_shadow(record, failed), :failed}
+        {put_record_shadow(record, failed), {:failed, "disabled"}}
     end
   end
 
   defp unpack_replay_result({{:ok, {updated, outcome}}, _original}), do: {updated, outcome}
 
   defp unpack_replay_result({{:exit, reason}, original}) do
-    failed = %{"status" => "verification_failed", "error" => format_replay_error(reason)}
-    {put_record_shadow(original, failed), :failed}
+    error = format_replay_error(reason)
+    failed = %{"status" => "verification_failed", "error" => error}
+    {put_record_shadow(original, failed), {:failed, error}}
   end
 
   defp summarize_replay(results, save_path) do
     succeeded = Enum.count(results, &(elem(&1, 1) == :ok))
-    failed = Enum.count(results, &(elem(&1, 1) == :failed))
+
+    error_counts =
+      Enum.reduce(results, %{}, fn
+        {_record, {:failed, error}}, acc -> Map.update(acc, error, 1, &(&1 + 1))
+        _other, acc -> acc
+      end)
+
+    failed = error_counts |> Map.values() |> Enum.sum()
 
     %{
       attempted: succeeded + failed,
       succeeded: succeeded,
       failed: failed,
+      error_counts: error_counts,
       saved_path: save_path
     }
   end
@@ -1115,8 +1126,22 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp format_replay_line(nil), do: nil
 
   defp format_replay_line(replay) do
+    failed_part =
+      case Map.to_list(replay.error_counts) do
+        [] ->
+          "#{replay.failed} failed"
+
+        entries ->
+          breakdown =
+            entries
+            |> Enum.sort_by(&elem(&1, 0))
+            |> Enum.map_join(", ", fn {err, count} -> "#{err}=#{count}" end)
+
+          "#{replay.failed} failed: #{breakdown}"
+      end
+
     base =
-      "  replay: #{replay.attempted} records evaluated live (#{replay.succeeded} ok, #{replay.failed} failed)"
+      "  replay: #{replay.attempted} records evaluated live (#{replay.succeeded} ok, #{failed_part})"
 
     if replay.saved_path, do: base <> " | saved: #{replay.saved_path}", else: base
   end
@@ -1307,6 +1332,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "attempted" => replay.attempted,
       "succeeded" => replay.succeeded,
       "failed" => replay.failed,
+      "error_counts" => replay.error_counts,
       "saved_path" => replay.saved_path
     }
   end
