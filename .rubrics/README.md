@@ -6,10 +6,11 @@ to review pull requests alongside deterministic CI (`mix precommit`,
 
 ## How the two-layer model works
 
-1. **Repo rubrics (`.rubrics/*.yaml`)** — versioned pure-data invariants derived
-   from `docs/architecture.md` and real bug classes caught in past PR reviews.
+1. **Repo rubrics (`.rubrics/*.yaml`)** — versioned pure-data semantic invariants
+   derived from `ARCHITECTURE.md` and real bug classes caught in past PR reviews.
    Only files whose `paths:` globs match the PR's changed files are activated,
-   keeping every review focused (~6–15 active criteria).
+   keeping every review focused on domain judgment rather than mechanics already
+   enforced by Credo (`ZT001`–`ZT007`) and `RepoInvariantsTest`.
 2. **Optional pre-code task rubric** — written from the issue/plan *before*
    implementation (never generated from the finished diff to avoid self-grading).
    Include a fenced ```` ```yaml rubric ```` block in the PR description or pass
@@ -36,14 +37,14 @@ Validate all rubric YAML files (also verified automatically by `mix test` /
 `test/zaimu_tomo/rubrics_test.exs`):
 
 ```sh
-mix zaimu_tomo.rubric_review --validate-only
+MIX_ENV=test mix zaimu_tomo.rubric_review --validate-only
 ```
 
 Preview which rubrics match a branch diff and render the critic prompt (no API
 key required — useful for piping into any local coding/review agent):
 
 ```sh
-mix zaimu_tomo.rubric_review \
+MIX_ENV=test mix zaimu_tomo.rubric_review \
   --base origin/main --head HEAD --dry-run \
   --render-prompt /tmp/critic_prompt.md
 ```
@@ -52,25 +53,29 @@ Run a live review against any OpenAI-compatible chat-completions endpoint:
 
 ```sh
 RUBRIC_LLM_BASE_URL="https://generativelanguage.googleapis.com/v1beta/openai" \
-RUBRIC_LLM_MODEL="gemini-4-carbon" \
+RUBRIC_LLM_MODEL="..." \
 RUBRIC_LLM_API_KEY="..." \
-mix zaimu_tomo.rubric_review \
+MIX_ENV=test mix zaimu_tomo.rubric_review \
   --base origin/main --head HEAD \
+  --output-json /tmp/rubric_result.json \
   --output-md /tmp/review.md
 ```
 
-## CI setup (`.github/workflows/rubric-review.yml`)
+## CI setup (`.github/workflows/pr-gate.yml` Tier 2)
 
 - **Schema validation** runs automatically inside `ci.yml` (`mix test` →
   `ZaimuTomo.RubricsTest`), with zero extra jobs or runtimes.
-- **`rubric-review`** is advisory (`continue-on-error: true`) and shares the
-  same `erlef/setup-beam` + `deps`/`_build` cache key as `ci.yml`. Configure
-  these GitHub Actions secrets/variables to enable live PR comments:
+- **Tier-2 PR Gate escalation** runs inside [pr-gate.yml](../.github/workflows/pr-gate.yml)
+  only when TypeSafe Jev clears a gray-zone PR that requires semantic confirmation
+  (`ai_and_datasets` changes, `blast_radius.score >= 0.75`, `lib/` changes without tests,
+  or Jev recommending `ai_rubric_review`).
+- Promotion from Tier 2 to `:auto_merge` requires `final_score >= 0.90`, `0`
+  triggered penalties, and `0` failed criteria; otherwise PR Gate routes to
+  `environment: pr-hitl-approval`.
+- Configure these GitHub Actions secrets/variables to enable live Tier-2 evaluation:
   - Secret: `RUBRIC_LLM_API_KEY`
-  - Variables (optional defaults in workflow): `RUBRIC_LLM_BASE_URL`,
-    `RUBRIC_LLM_MODEL`
-- When `RUBRIC_LLM_API_KEY` is unset, the workflow exits early in step 1 without
-  installing Elixir or failing CI.
+  - Variables (recommended): `RUBRIC_LLM_BASE_URL`, `RUBRIC_LLM_MODEL`
+- When `RUBRIC_LLM_API_KEY` is unset, `pr-gate.yml` skips Tier 2 and fails closed to HITL.
 
 ## Keeping rubrics high-signal (the ratchet)
 

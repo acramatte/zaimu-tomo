@@ -1,6 +1,7 @@
 defmodule ZaimuTomo.RubricsTest do
   use ExUnit.Case, async: true
 
+  alias ZaimuTomo.PrGate.Policy
   alias ZaimuTomo.Rubrics
   alias ZaimuTomo.Rubrics.Yaml
 
@@ -31,7 +32,7 @@ defmodule ZaimuTomo.RubricsTest do
     ds_merged =
       Rubrics.select_and_merge(repo_rubrics, [
         "lib/zaimu_tomo/datasets/exporters.ex",
-        "docs/operations.md"
+        "ARCHITECTURE.md"
       ])
 
     assert ds_merged.matched_rubrics == ["datasets", "global", "ops_and_release"]
@@ -105,6 +106,100 @@ defmodule ZaimuTomo.RubricsTest do
     assert md =~ Rubrics.comment_marker()
     assert md =~ "45/100"
     assert md =~ "slop_train_in_eval"
+  end
+
+  test "JSON-serialized Rubrics output integrates directly with PR Gate Policy Tier-2 verdicts" do
+    merged = %{
+      matched_rubrics: ["ai_pipeline"],
+      criteria: [%{"id" => "prompt_schema_alignment", "rubric" => "ai_pipeline", "weight" => 1.0}],
+      penalties: [
+        %{"id" => "slop_alias_hardcoding", "rubric" => "ai_pipeline", "penalty" => -0.10}
+      ]
+    }
+
+    facts = %{
+      changed_files: ["lib/zaimu_tomo/llm_client.ex"],
+      file_count: 1,
+      zones: [:ai_and_datasets],
+      hard_hitl_zones: [],
+      hard_hitl_reasons: [],
+      fast_path_eligible?: false,
+      fast_path_reason: nil,
+      prod_files_changed: 1,
+      prod_lines_changed: 12,
+      test_files_changed: 1,
+      test_lines_deleted: 0,
+      cross_context_count: 1,
+      direct_dependents_count: 0,
+      transitive_dependents_count: 0,
+      impacted_modules: [],
+      lib_without_tests?: false
+    }
+
+    jev = %{
+      model: "jev-1.14.0",
+      usage: %{input_tokens: 800, output_tokens: 120, total_tokens: 920},
+      blast_radius: %{
+        score: 0.90,
+        normalized_score: 0.30,
+        confidence: 0.88,
+        probabilities: %{"0" => 0.2, "1" => 0.7, "2" => 0.1, "3" => 0.0}
+      },
+      hidden_risk: 0.05,
+      test_integrity_risk: 0.02,
+      intent_mismatch: 0.03,
+      recommended_gate: %{
+        choice: "ai_rubric_review",
+        confidence: 0.80,
+        probabilities: %{
+          "auto_merge" => 0.15,
+          "ai_rubric_review" => 0.80,
+          "human_review" => 0.05
+        }
+      }
+    }
+
+    pass_json =
+      Rubrics.score_critic_response(merged, %{
+        "summary" => "Clean schema alignment.",
+        "scores" => [
+          %{
+            "id" => "prompt_schema_alignment",
+            "score" => 1.0,
+            "status" => "pass",
+            "evidence" => "llm_client.ex:10"
+          }
+        ],
+        "penalties_triggered" => []
+      })
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    cleared = Policy.decide(facts, {:ok, jev}, pass_json)
+    assert cleared.decision == :auto_merge
+    assert cleared.tier == :tier2_rubric_cleared
+
+    penalty_json =
+      Rubrics.score_critic_response(merged, %{
+        "summary" => "Hardcodes moving alias.",
+        "scores" => [
+          %{
+            "id" => "prompt_schema_alignment",
+            "score" => 1.0,
+            "status" => "pass",
+            "evidence" => "llm_client.ex:10"
+          }
+        ],
+        "penalties_triggered" => [
+          %{"id" => "slop_alias_hardcoding", "evidence" => "llm_client.ex:25"}
+        ]
+      })
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    escalated = Policy.decide(facts, {:ok, jev}, penalty_json)
+    assert escalated.decision == :hitl_required
+    assert escalated.tier == :tier2_rubric_escalated
   end
 
   test "calls OpenAI-compatible critic endpoint over Req and decodes JSON" do

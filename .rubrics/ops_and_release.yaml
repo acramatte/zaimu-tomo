@@ -3,8 +3,8 @@ description: >
   Production operability, Elixir release compatibility, Oban eval-node safety,
   and migration/restore invariants.
 paths:
-  - "docs/operations.md"
-  - "docs/deployment.md"
+  - "ARCHITECTURE.md"
+  - "scripts/**"
   - "lib/zaimu_tomo/release.ex"
   - "rel/**"
   - "config/deploy.yml"
@@ -34,12 +34,9 @@ criteria:
     check: >
       Changes to migrations, DB triggers, or backfills stay safe for zero-downtime
       deploys (additive before destructive, idempotent online backfills) and
-      document data-only pg_dump / --disable-triggers caveats in docs/operations.md.
+      preserve the data-only pg_dump / --disable-triggers caveats documented in ARCHITECTURE.md.
 
 penalties:
   - id: slop_mix_in_prod_runbook
     penalty: -0.15
     check: Documents mix commands as production commands inside the release container.
-  - id: slop_secret_or_host_in_docs
-    penalty: -0.30
-    check: Commits real hostnames, IPs, credentials, port allocations, or backup destinations in docs.
