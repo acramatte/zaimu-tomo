@@ -76,9 +76,10 @@ MIX_ENV=test mix zaimu_tomo.rubric_review \
   triggered penalties, and `0` failed criteria; otherwise PR Gate routes to
   `environment: pr-hitl-approval`.
 - Configure these GitHub Actions secrets/variables to enable live Tier-2 evaluation:
-  - Secret: `RUBRIC_LLM_API_KEY`
-  - Variables (recommended): `RUBRIC_LLM_BASE_URL`, `RUBRIC_LLM_MODEL`
-- When `RUBRIC_LLM_API_KEY` is unset, `pr-gate.yml` skips Tier 2 and fails closed to HITL.
+  - Secret: `RUBRIC_LLM_API_KEY` (use a dedicated CI-only key with a hard spend cap)
+  - Variables (recommended): `RUBRIC_LLM_BASE_URL`, `RUBRIC_LLM_MODEL`, `RUBRIC_LLM_MAX_DIFF_CHARS` (default `48000`), `RUBRIC_LLM_MAX_OUTPUT_TOKENS` (default `2048`)
+- CI Tier-2 intentionally omits `--pr-body-file` so untrusted PR descriptions cannot inject rubric criteria; locally, task rubrics are strictly additive (they can never overwrite repo criteria/penalties or dilute repo scores).
+- When `RUBRIC_LLM_API_KEY` is unset, or if the critic errors / hits a spend cap, `pr-gate.yml` fails closed to `tier2_rubric_unavailable` (human review via `pr-hitl-approval`) rather than crashing the gate.
 
 ## Keeping rubrics high-signal (the ratchet)
 

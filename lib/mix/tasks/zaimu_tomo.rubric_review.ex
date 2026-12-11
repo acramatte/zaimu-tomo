@@ -18,7 +18,9 @@ defmodule Mix.Tasks.ZaimuTomo.RubricReview do
       `yaml rubric` block.
     * `--logs-file` — optional raw CI verification logs to include for the critic.
     * `--max-diff-chars` — max unified diff characters sent to the critic
-      (default `120000`).
+      (default `RUBRIC_LLM_MAX_DIFF_CHARS` or `48000`).
+    * `--max-output-tokens` — max completion tokens requested from the critic
+      (default `RUBRIC_LLM_MAX_OUTPUT_TOKENS` or `2048`).
     * `--validate-only` — validate all rubric YAML files and exit.
     * `--dry-run` — match rubrics and print JSON summary without calling the LLM.
     * `--render-prompt` — write the assembled critic prompt markdown to a file.
@@ -41,6 +43,7 @@ defmodule Mix.Tasks.ZaimuTomo.RubricReview do
     pr_body_file: :string,
     logs_file: :string,
     max_diff_chars: :integer,
+    max_output_tokens: :integer,
     validate_only: :boolean,
     dry_run: :boolean,
     render_prompt: :string,

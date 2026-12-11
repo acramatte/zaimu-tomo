@@ -18,7 +18,9 @@ defmodule ZaimuTomo.Rubrics do
   @valid_scores [0.0, 0.5, 1.0]
   @valid_statuses ~w(pass partial fail not_applicable)
   @excluded_diff_paths [":!mix.lock", ":!assets/package-lock.json"]
-  @default_max_diff_chars 120_000
+  @default_max_diff_chars 48_000
+  @default_max_output_tokens 2_048
+  @default_receive_timeout_ms 90_000
   @default_base_url "https://generativelanguage.googleapis.com/v1beta/openai"
   @default_model "gemini-4-carbon"
 
@@ -85,7 +87,8 @@ defmodule ZaimuTomo.Rubrics do
 
   @doc """
   Selects repo rubrics whose `paths` match `changed_files`, merges an optional
-  task rubric, and normalizes criterion weights to sum to `1.0`.
+  task rubric without allowing it to override any repo criterion or penalty,
+  and normalizes criterion weights to sum to `1.0`.
   """
   @spec select_and_merge([{Path.t(), map()}], [String.t()], map() | nil) :: map()
   def select_and_merge(repo_rubrics, changed_files, task_rubric \\ nil) do
@@ -94,10 +97,15 @@ defmodule ZaimuTomo.Rubrics do
       |> Enum.map(fn {_path, rubric} -> rubric end)
       |> Enum.filter(&rubric_matches?(&1, changed_files))
 
-    active = if task_rubric, do: matching ++ [task_rubric], else: matching
+    repo_acc =
+      Enum.reduce(matching, {[], [], %{}, [], %{}}, &merge_rubric(&1, "repo", true, &2))
 
     {matched_names, criteria_order, criteria_map, penalty_order, penalty_map} =
-      Enum.reduce(active, {[], [], %{}, [], %{}}, &merge_rubric/2)
+      if is_map(task_rubric) do
+        merge_rubric(task_rubric, "task", false, repo_acc)
+      else
+        repo_acc
+      end
 
     criteria =
       criteria_order
@@ -123,11 +131,15 @@ defmodule ZaimuTomo.Rubrics do
           | {:error, term()}
   def collect_git_context(repo_root, base, head, max_diff_chars \\ @default_max_diff_chars) do
     range = "#{base}...#{head}"
+    safe_diff = ["diff", "--no-ext-diff", "--no-textconv"]
 
-    with {:ok, names_raw} <- git_cmd(["diff", "--name-only", range], repo_root),
-         {:ok, stat_raw} <- git_cmd(["diff", "--stat", range], repo_root),
+    with {:ok, names_raw} <- git_cmd(safe_diff ++ ["--name-only", range], repo_root),
+         {:ok, stat_raw} <- git_cmd(safe_diff ++ ["--stat", range], repo_root),
          {:ok, diff_raw} <-
-           git_cmd(["diff", "--unified=3", range, "--", "." | @excluded_diff_paths], repo_root) do
+           git_cmd(
+             safe_diff ++ ["--unified=3", range, "--", "." | @excluded_diff_paths],
+             repo_root
+           ) do
       changed_files =
         names_raw
         |> String.split("\n", trim: true)
@@ -205,12 +217,20 @@ defmodule ZaimuTomo.Rubrics do
       |> Enum.filter(&is_map/1)
       |> Map.new(&{&1["id"], &1})
 
-    {evaluated_rev, weight_sum, weighted_score} =
-      Enum.reduce(merged.criteria, {[], 0.0, 0.0}, fn crit, acc ->
+    {evaluated_rev, weight_sum, weighted_score, repo_w_sum, repo_w_score} =
+      Enum.reduce(merged.criteria, {[], 0.0, 0.0, 0.0, 0.0}, fn crit, acc ->
         score_single_criterion(crit, Map.get(returned_scores, crit["id"]), acc)
       end)
 
-    base_score = if weight_sum > 0, do: weighted_score / weight_sum, else: 1.0
+    combined_base = if weight_sum > 0, do: weighted_score / weight_sum, else: 1.0
+
+    base_score =
+      if repo_w_sum > 0 do
+        min(combined_base, repo_w_score / repo_w_sum)
+      else
+        combined_base
+      end
+
     {triggered, penalty_total} = score_penalties(merged.penalties, raw_response)
     final_score = clamp(Float.round(base_score + penalty_total, 4), 0.0, 1.0)
 
@@ -267,11 +287,13 @@ defmodule ZaimuTomo.Rubrics do
     base_url = Keyword.get(opts, :base_url, @default_base_url) |> String.trim_trailing("/")
     api_key = Keyword.fetch!(opts, :api_key)
     model = Keyword.get(opts, :model, @default_model)
+    max_output_tokens = resolve_positive_int(opts[:max_output_tokens], @default_max_output_tokens)
     req_options = Keyword.get(opts, :req_options, [])
 
     payload = %{
       "model" => model,
       "temperature" => 0.0,
+      "max_tokens" => max_output_tokens,
       "response_format" => %{"type" => "json_object"},
       "messages" => messages
     }
@@ -285,7 +307,8 @@ defmodule ZaimuTomo.Rubrics do
             {"user-agent", "zaimu-tomo-rubric-review/1.0"}
           ],
           json: payload,
-          receive_timeout: 300_000
+          retry: false,
+          receive_timeout: @default_receive_timeout_ms
         ],
         req_options
       )
@@ -381,7 +404,12 @@ defmodule ZaimuTomo.Rubrics do
   defp run_review(repo_rubrics, task_rubric, repo_root, opts) do
     base = Keyword.get(opts, :base, "origin/main")
     head = Keyword.get(opts, :head, "HEAD")
-    max_chars = Keyword.get(opts, :max_diff_chars, @default_max_diff_chars)
+
+    max_chars =
+      resolve_positive_int(
+        opts[:max_diff_chars] || System.get_env("RUBRIC_LLM_MAX_DIFF_CHARS"),
+        @default_max_diff_chars
+      )
 
     with {:ok, git_ctx} <- collect_git_context(repo_root, base, head, max_chars) do
       merged = select_and_merge(repo_rubrics, git_ctx.changed_files, task_rubric)
@@ -433,6 +461,12 @@ defmodule ZaimuTomo.Rubrics do
     base_url = opts[:base_url] || System.get_env("RUBRIC_LLM_BASE_URL", @default_base_url)
     model = opts[:model] || System.get_env("RUBRIC_LLM_MODEL", @default_model)
 
+    max_output_tokens =
+      resolve_positive_int(
+        opts[:max_output_tokens] || System.get_env("RUBRIC_LLM_MAX_OUTPUT_TOKENS"),
+        @default_max_output_tokens
+      )
+
     if api_key == "" do
       {:ok, %{mode: :skipped, reason: :missing_api_key}}
     else
@@ -440,6 +474,7 @@ defmodule ZaimuTomo.Rubrics do
         api_key: api_key,
         base_url: base_url,
         model: model,
+        max_output_tokens: max_output_tokens,
         req_options: Keyword.get(opts, :req_options, [])
       ]
 
@@ -595,23 +630,36 @@ defmodule ZaimuTomo.Rubrics do
     end
   end
 
-  defp merge_rubric(rubric, {names, c_order, c_map, p_order, p_map}) do
+  defp merge_rubric(rubric, source, allow_override?, {names, c_order, c_map, p_order, p_map}) do
     name = rubric["name"]
 
     {c_order, c_map} =
-      Enum.reduce(rubric["criteria"] || [], {c_order, c_map}, &put_ordered(&1, name, &2))
+      Enum.reduce(
+        rubric["criteria"] || [],
+        {c_order, c_map},
+        &put_ordered(&1, name, source, allow_override?, &2)
+      )
 
     {p_order, p_map} =
-      Enum.reduce(rubric["penalties"] || [], {p_order, p_map}, &put_ordered(&1, name, &2))
+      Enum.reduce(
+        rubric["penalties"] || [],
+        {p_order, p_map},
+        &put_ordered(&1, name, source, allow_override?, &2)
+      )
 
     {[name | names], c_order, c_map, p_order, p_map}
   end
 
-  defp put_ordered(item, rubric_name, {order, map}) do
+  defp put_ordered(item, rubric_name, source, allow_override?, {order, map}) do
     id = item["id"]
-    entry = Map.put(item, "rubric", rubric_name)
-    next_order = if Map.has_key?(map, id), do: order, else: [id | order]
-    {next_order, Map.put(map, id, entry)}
+
+    if not allow_override? and Map.has_key?(map, id) do
+      {order, map}
+    else
+      entry = item |> Map.put("rubric", rubric_name) |> Map.put("source", source)
+      next_order = if Map.has_key?(map, id), do: order, else: [id | order]
+      {next_order, Map.put(map, id, entry)}
+    end
   end
 
   defp normalize_weights(criteria) do
@@ -626,7 +674,7 @@ defmodule ZaimuTomo.Rubrics do
 
   # -- Scoring & formatting helpers --
 
-  defp score_single_criterion(crit, nil, {acc, w_sum, w_score}) do
+  defp score_single_criterion(crit, nil, {acc, w_sum, w_score, repo_w_sum, repo_w_score}) do
     weight = crit["weight"] * 1.0
 
     row = %{
@@ -638,10 +686,13 @@ defmodule ZaimuTomo.Rubrics do
       evidence: "Missing from critic output."
     }
 
-    {[row | acc], w_sum + weight, w_score}
+    {next_repo_sum, next_repo_score} =
+      accumulate_repo_score(crit, weight, 0.0, repo_w_sum, repo_w_score)
+
+    {[row | acc], w_sum + weight, w_score, next_repo_sum, next_repo_score}
   end
 
-  defp score_single_criterion(crit, item, {acc, w_sum, w_score}) do
+  defp score_single_criterion(crit, item, {acc, w_sum, w_score, repo_w_sum, repo_w_score}) do
     weight = crit["weight"] * 1.0
     status = normalize_status(item["status"])
     score = if status == "not_applicable", do: 1.0, else: snap_score(item["score"])
@@ -657,9 +708,20 @@ defmodule ZaimuTomo.Rubrics do
     }
 
     if status == "not_applicable" do
-      {[row | acc], w_sum, w_score}
+      {[row | acc], w_sum, w_score, repo_w_sum, repo_w_score}
     else
-      {[row | acc], w_sum + weight, w_score + weight * score}
+      {next_repo_sum, next_repo_score} =
+        accumulate_repo_score(crit, weight, score, repo_w_sum, repo_w_score)
+
+      {[row | acc], w_sum + weight, w_score + weight * score, next_repo_sum, next_repo_score}
+    end
+  end
+
+  defp accumulate_repo_score(crit, weight, score, repo_w_sum, repo_w_score) do
+    if Map.get(crit, "source", "repo") == "repo" do
+      {repo_w_sum + weight, repo_w_score + weight * score}
+    else
+      {repo_w_sum, repo_w_score}
     end
   end
 
@@ -762,10 +824,23 @@ defmodule ZaimuTomo.Rubrics do
 
   defp clamp(val, lo, hi), do: val |> max(lo) |> min(hi)
 
+  defp resolve_positive_int(val, _default) when is_integer(val) and val > 0, do: val
+
+  defp resolve_positive_int(val, default) when is_binary(val) do
+    case Integer.parse(String.trim(val)) do
+      {parsed, ""} when parsed > 0 -> parsed
+      _ -> default
+    end
+  end
+
+  defp resolve_positive_int(_val, default), do: default
+
   # -- Git & IO helpers --
 
   defp git_cmd(args, repo_root) do
-    case System.cmd("git", args, cd: repo_root, stderr_to_stdout: true) do
+    safe_args = ["-c", "core.hooksPath=/dev/null", "--no-pager" | args]
+
+    case System.cmd("git", safe_args, cd: repo_root, stderr_to_stdout: true) do
       {output, 0} -> {:ok, output}
       {output, code} -> {:error, {:git_failed, code, String.trim(output)}}
     end
