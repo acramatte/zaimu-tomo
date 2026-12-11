@@ -3,74 +3,109 @@ defmodule ZaimuTomo.TypeSafeClient do
   Shadow verification of extracted invoice fields with TypeSafe System One.
 
   The generative verifier remains authoritative while this client records Jev's
-  independent per-field error probabilities for evaluation.
+  independent per-field error probabilities for evaluation. Each field is asked
+  as a direct positive support Noul (avoiding negated/compound phrasing) and
+  converted to an error probability (`1 - p`) for thresholding and reporting.
   """
 
   alias ZaimuTomo.DocumentProcessing.ExtractedData
 
   @questions %{
-    "amount_wrong" => %{
+    "amount_supported" => %{
       type: :boolean,
-      instructions: "Is `extracted.amount_to_pay_cents` wrong or unsupported by `ocr_markdown`?",
-      criteria: %{
-        true: "The amount payable in cents conflicts with, or cannot be found in, the document.",
-        false:
-          "The amount payable is supported by the document, allowing for ordinary currency formatting."
-      }
-    },
-    "invoice_date_wrong" => %{
-      type: :boolean,
-      instructions: "Is `extracted.invoice_date` wrong or unsupported by `ocr_markdown`?",
-      criteria: %{
-        true: "The extracted invoice date conflicts with, or cannot be found in, the document.",
-        false:
-          "The extracted invoice date is supported by the document, allowing for equivalent date formats."
-      }
-    },
-    "currency_wrong" => %{
-      type: :boolean,
-      instructions: "Is `extracted.currency` wrong given `ocr_markdown` and `currency_hint`?",
+      instructions:
+        "Does `extracted.amount_to_pay` match the invoice grand total including VAT in `ocr_markdown`?",
       criteria: %{
         true:
-          "The extracted currency conflicts with the payable amount or incorrectly resolves an ambiguous currency instead of using the hint.",
+          "The decimal value in `extracted.amount_to_pay` matches the invoice grand total including VAT " <>
+            "(or the sum of incl.-VAT line items if no total is printed; negative for a credit note or refund). " <>
+            "Already-paid receipts showing a 0.00 balance due (such as 'Montant dû 0.00' after 'Paiement effectué') " <>
+            "still match when `extracted.amount_to_pay` equals the invoice grand total. " <>
+            "Ordinary formatting differences (spaces, apostrophes, commas, trailing decimals) are equivalent.",
         false:
-          "The currency is supported by the document, using the hint only to resolve genuine ambiguity."
+          "The value in `extracted.amount_to_pay` is a subtotal, tax line, single line item, " <>
+            "balance due instead of the grand total, wrong number, wrong sign, or absent from the document."
       }
     },
-    "reason_for_payment_wrong" => %{
+    "invoice_date_supported" => %{
       type: :boolean,
-      instructions: "Is `extracted.reason_for_payment` wrong or unsupported by `ocr_markdown`?",
+      instructions:
+        "Does `extracted.invoice_date` match the invoice or receipt date in `ocr_markdown`?",
       criteria: %{
         true:
-          "The payment reason misstates the billed goods or services, or lacks support in the document.",
-        false: "The payment reason faithfully summarizes goods or services shown in the document."
+          "The YYYY-MM-DD date in `extracted.invoice_date` represents the same calendar date as the " <>
+            "invoice, issue, billing, or receipt date in the document (allowing DD.MM.YYYY, DD/MM/YYYY, " <>
+            "Month DD YYYY, and similar formats).",
+        false:
+          "The date conflicts with the document's invoice date (for example, uses a due date, " <>
+            "service period date, or wrong date) or cannot be found in the document."
       }
     },
-    "issuer_wrong" => %{
+    "currency_supported" => %{
       type: :boolean,
-      instructions: "Is `extracted.issuer` wrong or unsupported by `ocr_markdown`?",
+      instructions:
+        "Is `extracted.currency` the currency of the invoice grand total in `ocr_markdown` " <>
+          "(falling back to `currency_hint` only if no currency is printed for the total)?",
       criteria: %{
-        true: "The issuer conflicts with, or cannot be identified from, the document.",
-        false: "The issuer is supported by the document."
+        true:
+          "The invoice grand total is denominated in `extracted.currency` (including local symbols " <>
+            "or abbreviations such as Fr./SFr. for CHF, € for EUR, or $ with USD context for USD), " <>
+            "or the document prints no currency for the total and `extracted.currency` matches `currency_hint`. " <>
+            "Ignore unrelated currencies in legal footers such as company share capital.",
+        false:
+          "The invoice grand total is clearly denominated in a different currency than `extracted.currency` " <>
+            "(for example, USD/$ amounts extracted as CHF)."
       }
     },
-    "invoice_number_wrong" => %{
+    "reason_for_payment_supported" => %{
       type: :boolean,
-      instructions: "Is `extracted.invoice_number` wrong or unsupported by `ocr_markdown`?",
+      instructions:
+        "Does `extracted.reason_for_payment` accurately describe the billed goods or services in `ocr_markdown`?",
       criteria: %{
-        true: "The invoice number conflicts with, or cannot be found in, the document.",
-        false: "The invoice number is supported by the document."
+        true:
+          "The phrase faithfully names, condenses, or translates the specific goods, services, " <>
+            "subscription, or membership billed in the document.",
+        false:
+          "The phrase is generic boilerplate not grounded in the line items (such as 'Invoice for " <>
+            "products and services'), misstates what was billed, or invents items absent from the document."
+      }
+    },
+    "issuer_supported" => %{
+      type: :boolean,
+      instructions:
+        "Does `extracted.issuer` identify the merchant, vendor, or organization issuing the invoice in `ocr_markdown`?",
+      criteria: %{
+        true:
+          "The name in `extracted.issuer` accurately identifies the seller, provider, or billing " <>
+            "organization shown on the document (minor legal-suffix or spacing differences are acceptable).",
+        false:
+          "The name refers to the customer or recipient instead of the seller, names a different " <>
+            "organization, or cannot be identified from the document."
+      }
+    },
+    "invoice_number_supported" => %{
+      type: :boolean,
+      instructions:
+        "Does `extracted.invoice_number` match the document's invoice or receipt number in `ocr_markdown`?",
+      criteria: %{
+        true:
+          "The string in `extracted.invoice_number` matches the invoice, bill, or receipt number " <>
+            "printed on the document (such as Invoice Number, N° de facture, Rechnungsnummer, or Facture).",
+        false:
+          "The value cannot be found in the document, is altered, or copies a different identifier " <>
+            "(such as a customer/member number, account number, or payment reference like N° de référence) " <>
+            "when an explicit invoice number is printed."
       }
     }
   }
 
   @field_by_question %{
-    "amount_wrong" => "amount_to_pay_cents",
-    "invoice_date_wrong" => "invoice_date",
-    "currency_wrong" => "currency",
-    "reason_for_payment_wrong" => "reason_for_payment",
-    "issuer_wrong" => "issuer",
-    "invoice_number_wrong" => "invoice_number"
+    "amount_supported" => "amount_to_pay_cents",
+    "invoice_date_supported" => "invoice_date",
+    "currency_supported" => "currency",
+    "reason_for_payment_supported" => "reason_for_payment",
+    "issuer_supported" => "issuer",
+    "invoice_number_supported" => "invoice_number"
   }
 
   @field_order [
@@ -88,13 +123,15 @@ defmodule ZaimuTomo.TypeSafeClient do
   @spec enabled?() :: boolean()
   def enabled?, do: Keyword.get(config(), :enabled, false)
 
-  @spec verify_extraction(String.t(), extraction_payload(), String.t()) ::
+  @spec verify_extraction(String.t(), extraction_payload(), String.t(), keyword()) ::
           {:ok, shadow_result()} | {:error, term()} | :disabled
-  def verify_extraction(markdown, extracted_data, currency_hint)
-      when is_binary(markdown) and is_binary(currency_hint) do
-    config = config()
+  def verify_extraction(markdown, extracted_data, currency_hint, config_overrides \\ [])
 
-    if enabled?() do
+  def verify_extraction(markdown, extracted_data, currency_hint, config_overrides)
+      when is_binary(markdown) and is_binary(currency_hint) and is_list(config_overrides) do
+    config = Keyword.merge(config(), config_overrides)
+
+    if Keyword.get(config, :enabled, false) do
       with {:ok, api_key} <- api_key(config),
            {:ok, threshold} <- review_threshold(config),
            {:ok, extracted} <- normalize_extracted_data(extracted_data),
@@ -109,22 +146,36 @@ defmodule ZaimuTomo.TypeSafeClient do
     end
   end
 
-  def verify_extraction(_markdown, _extracted_data, _currency_hint),
+  def verify_extraction(_markdown, _extracted_data, _currency_hint, _config_overrides),
     do: {:error, :invalid_input}
 
   defp state(markdown, extracted, currency_hint) do
     %{
       "ocr_markdown" => markdown,
-      "extracted" => extracted,
+      "extracted" => put_decimal_amount(extracted),
       "currency_hint" => currency_hint
     }
   end
 
+  defp put_decimal_amount(%{"amount_to_pay_cents" => cents} = extracted) when is_integer(cents) do
+    Map.put(extracted, "amount_to_pay", format_cents(cents))
+  end
+
+  defp put_decimal_amount(extracted), do: extracted
+
+  defp format_cents(cents) when is_integer(cents) do
+    sign = if cents < 0, do: "-", else: ""
+    abs_cents = abs(cents)
+    whole = div(abs_cents, 100)
+    frac = abs_cents |> rem(100) |> Integer.to_string() |> String.pad_leading(2, "0")
+    "#{sign}#{whole}.#{frac}"
+  end
+
   # An optional field the extractor left empty has nothing to judge, and
-  # "lacks support in the document" would flag the absence itself.
+  # checking support for a missing value would flag the absence itself.
   @optional_field_questions %{
-    "invoice_number" => "invoice_number_wrong",
-    "reason_for_payment" => "reason_for_payment_wrong"
+    "invoice_number" => "invoice_number_supported",
+    "reason_for_payment" => "reason_for_payment_supported"
   }
 
   defp questions(extracted) do
@@ -196,7 +247,7 @@ defmodule ZaimuTomo.TypeSafeClient do
         %{"type" => "boolean", "probability" => probability}
         when is_number(probability) and probability >= 0 and probability <= 1 ->
           field = field_for_question(id)
-          {:cont, {:ok, Map.put(probabilities, field, probability / 1)}}
+          {:cont, {:ok, Map.put(probabilities, field, error_probability(probability))}}
 
         _other ->
           {:halt, {:error, :invalid_response}}
@@ -205,6 +256,13 @@ defmodule ZaimuTomo.TypeSafeClient do
   end
 
   defp parse_probabilities(_response, _questions), do: {:error, :invalid_response}
+
+  defp error_probability(support_probability) do
+    (1.0 - support_probability / 1)
+    |> Float.round(6)
+    |> max(0.0)
+    |> min(1.0)
+  end
 
   defp compose_result(response, probabilities, threshold) do
     issues =

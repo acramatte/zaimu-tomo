@@ -7,6 +7,11 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   S3 — and evaluates candidate `TYPESAFE_REVIEW_THRESHOLD` values against
   human-reviewed ground truth alongside the baseline LLM verifier.
 
+  With `replay: true`, re-scores eligible records live through
+  `ZaimuTomo.TypeSafeClient.verify_extraction/4` (including older records that
+  predate Jev shadow verification) so prompt or model changes can be measured
+  before updating production configuration.
+
   Outputs contain only aggregate metrics and non-PII identifiers
   (`document_id`, split, field names, and probabilities), never raw OCR text or
   financial values.
@@ -14,6 +19,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   alias ZaimuTomo.Datasets.Exporters
   alias ZaimuTomo.Storage
+  alias ZaimuTomo.TypeSafeClient
 
   @invoice_fields ~w(amount_to_pay_cents currency invoice_date invoice_number issuer reason_for_payment)
   @valid_splits ~w(train validation test)
@@ -35,6 +41,9 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     0.90
   ]
   @default_case_limit 15
+  @default_replay_concurrency 4
+  @max_replay_concurrency 16
+  @replay_task_timeout_ms 60_000
 
   @type sample :: %{
           document_id: term(),
@@ -62,6 +71,13 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           review_rate: float() | nil
         }
 
+  @type replay_summary :: %{
+          attempted: non_neg_integer(),
+          succeeded: non_neg_integer(),
+          failed: non_neg_integer(),
+          saved_path: String.t() | nil
+        }
+
   @type report :: %{
           source: String.t(),
           splits_filter: [String.t()] | :all,
@@ -73,6 +89,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           models: [String.t()],
           recorded_thresholds: [float()],
           skipped: %{atom() => non_neg_integer()},
+          replay: replay_summary() | nil,
           thresholds: [map()],
           verifier_baseline: map() | nil,
           recommended_threshold: float() | nil,
@@ -104,6 +121,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     * `:focus_threshold` — optional threshold in `0.0..1.0` used for per-field
       metrics and FN/FP diagnostics (defaults to the best F2 threshold).
     * `:case_limit` — maximum FN and FP examples included in the report (default `15`).
+    * `:replay` — when `true`, re-evaluates eligible records live via
+      `ZaimuTomo.TypeSafeClient.verify_extraction/4` before sweeping.
+    * `:model` — optional TypeSafe model override when `:replay` is `true`.
+    * `:concurrency` — parallel replay workers (`1..16`, default `4`).
+    * `:save_replay` — optional local path to save the replayed JSONL records so
+      subsequent sweeps can run offline without additional API calls.
+    * `:replay_fun` — optional 3-arity evaluator function `(markdown, candidate, currency_hint)`
+      used in tests instead of calling the live TypeSafe API.
     * `:output_json` — optional local file path to write the JSON report.
   """
   @spec sweep(keyword()) :: {:ok, report()} | {:error, term()}
@@ -124,21 +149,26 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          {:ok, thresholds} <- normalize_thresholds(Keyword.get(opts, :thresholds)),
          {:ok, focus_override} <- normalize_focus_threshold(Keyword.get(opts, :focus_threshold)),
          {:ok, case_limit} <-
-           normalize_case_limit(Keyword.get(opts, :case_limit, @default_case_limit)) do
+           normalize_case_limit(Keyword.get(opts, :case_limit, @default_case_limit)),
+         {:ok, concurrency} <-
+           normalize_concurrency(Keyword.get(opts, :concurrency, @default_replay_concurrency)),
+         {:ok, records, replay_summary} <-
+           maybe_replay_records(records, splits_filter, concurrency, opts) do
       thresholds = maybe_include_threshold(thresholds, focus_override)
       {samples, skipped} = extract_samples(records, splits_filter)
 
       report =
-        build_report(
-          Keyword.get(opts, :source, "in-memory"),
-          splits_filter,
-          length(records),
-          samples,
-          skipped,
-          thresholds,
-          focus_override,
-          case_limit
-        )
+        build_report(%{
+          source: Keyword.get(opts, :source, "in-memory"),
+          splits_filter: splits_filter,
+          total_records: length(records),
+          samples: samples,
+          skipped: skipped,
+          replay_summary: replay_summary,
+          thresholds: thresholds,
+          focus_override: focus_override,
+          case_limit: case_limit
+        })
 
       {:ok, report}
     end
@@ -152,6 +182,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     sections =
       [
         format_header(report),
+        format_replay_line(report.replay),
         format_skip_line(report.skipped),
         format_sweep_table(report),
         format_per_field_table(report),
@@ -183,6 +214,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "models" => report.models,
       "recorded_thresholds" => report.recorded_thresholds,
       "skipped" => Map.new(report.skipped, fn {k, v} -> {Atom.to_string(k), v} end),
+      "replay" => serialize_replay(report.replay),
       "recommended_threshold" => report.recommended_threshold,
       "focus_threshold" => report.focus_threshold,
       "verifier_baseline" => serialize_verifier_baseline(report.verifier_baseline),
@@ -193,18 +225,248 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     }
   end
 
+  # --- Live replay ---
+
+  defp maybe_replay_records(records, splits_filter, concurrency, opts) do
+    if Keyword.get(opts, :replay, false) do
+      run_replay(records, splits_filter, concurrency, opts)
+    else
+      {:ok, records, nil}
+    end
+  end
+
+  defp run_replay(records, splits_filter, concurrency, opts) do
+    with {:ok, replay_fun} <- resolve_replay_fun(opts) do
+      results =
+        records
+        |> Task.async_stream(
+          &replay_record(&1, splits_filter, replay_fun),
+          max_concurrency: concurrency,
+          timeout: @replay_task_timeout_ms,
+          ordered: true,
+          on_timeout: :kill_task
+        )
+        |> Enum.zip(records)
+        |> Enum.map(&unpack_replay_result/1)
+
+      updated_records = Enum.map(results, &elem(&1, 0))
+      summary = summarize_replay(results, Keyword.get(opts, :save_replay))
+
+      with :ok <- maybe_write_replayed_jsonl(summary.saved_path, updated_records) do
+        {:ok, updated_records, summary}
+      end
+    end
+  end
+
+  defp resolve_replay_fun(opts) do
+    case Keyword.get(opts, :replay_fun) do
+      fun when is_function(fun, 3) ->
+        {:ok, fun}
+
+      nil ->
+        build_live_replay_fun(Keyword.get(opts, :model))
+
+      other ->
+        {:error, {:invalid_replay_fun, other}}
+    end
+  end
+
+  defp build_live_replay_fun(model_override) do
+    if TypeSafeClient.enabled?() do
+      overrides =
+        if is_binary(model_override) and model_override != "",
+          do: [model: model_override],
+          else: []
+
+      {:ok,
+       fn markdown, candidate, currency_hint ->
+         TypeSafeClient.verify_extraction(markdown, candidate, currency_hint, overrides)
+       end}
+    else
+      {:error, :typesafe_not_configured}
+    end
+  end
+
+  defp replay_record(record, splits_filter, replay_fun) do
+    case replay_inputs(record, splits_filter) do
+      {:ok, markdown, candidate, currency_hint} ->
+        evaluate_replay_record(record, markdown, candidate, currency_hint, replay_fun)
+
+      :skip ->
+        {record, :skipped}
+    end
+  end
+
+  defp evaluate_replay_record(record, markdown, candidate, currency_hint, replay_fun) do
+    case replay_fun.(markdown, candidate, currency_hint) do
+      {:ok, shadow} when is_map(shadow) ->
+        {put_record_shadow(record, normalize_replayed_shadow(shadow)), :ok}
+
+      {:error, reason} ->
+        failed = %{"status" => "verification_failed", "error" => format_replay_error(reason)}
+        {put_record_shadow(record, failed), :failed}
+
+      :disabled ->
+        failed = %{"status" => "verification_failed", "error" => "disabled"}
+        {put_record_shadow(record, failed), :failed}
+    end
+  end
+
+  defp unpack_replay_result({{:ok, {updated, outcome}}, _original}), do: {updated, outcome}
+
+  defp unpack_replay_result({{:exit, reason}, original}) do
+    failed = %{"status" => "verification_failed", "error" => format_replay_error(reason)}
+    {put_record_shadow(original, failed), :failed}
+  end
+
+  defp summarize_replay(results, save_path) do
+    succeeded = Enum.count(results, &(elem(&1, 1) == :ok))
+    failed = Enum.count(results, &(elem(&1, 1) == :failed))
+
+    %{
+      attempted: succeeded + failed,
+      succeeded: succeeded,
+      failed: failed,
+      saved_path: save_path
+    }
+  end
+
+  defp replay_inputs(record, splits_filter) do
+    if eval_record?(record) do
+      eval_replay_inputs(record, splits_filter)
+    else
+      canonical_replay_inputs(record, splits_filter)
+    end
+  end
+
+  defp eval_replay_inputs(record, splits_filter) do
+    split = record["split"] || "unknown"
+    markdown = record["ocr_markdown"]
+    candidate = record["candidate_extraction"]
+
+    with :ok <- check_split(split, splits_filter),
+         :ok <- check_ocr_faithful(record["ocr_faithful"]),
+         {:ok, _issues} <- eval_expected_issues(record),
+         true <- is_binary(markdown) and String.trim(markdown) != "",
+         true <- is_map(candidate) do
+      {:ok, markdown, candidate, record["currency_hint"] || "CHF"}
+    else
+      _ -> :skip
+    end
+  end
+
+  defp canonical_replay_inputs(record, splits_filter) do
+    split = get_in(record, ["grouping", "split"]) || "unknown"
+    markdown = get_in(record, ["inputs", "ocr", "markdown"])
+
+    with :ok <- check_split(split, splits_filter),
+         :ok <- check_canonical_ground_truth(record),
+         :ok <- check_ocr_faithful(get_in(record, ["label", "ocr_faithful"])),
+         {:ok, _latest_run, candidate} <- latest_candidate(record),
+         true <- is_binary(markdown) and String.trim(markdown) != "" do
+      {:ok, markdown, candidate, get_in(record, ["inputs", "currency_hint"]) || "CHF"}
+    else
+      _ -> :skip
+    end
+  end
+
+  defp put_record_shadow(record, shadow) do
+    if eval_record?(record) do
+      Map.put(record, "baseline_jev", shadow)
+    else
+      put_latest_run_shadow(record, shadow)
+    end
+  end
+
+  defp put_latest_run_shadow(%{"processing_runs" => runs} = record, shadow) when is_list(runs) do
+    case last_success_index(runs) do
+      nil ->
+        record
+
+      idx ->
+        updated_runs =
+          List.update_at(runs, idx, fn run -> Map.put(run, "typesafe_shadow", shadow) end)
+
+        Map.put(record, "processing_runs", updated_runs)
+    end
+  end
+
+  defp put_latest_run_shadow(record, _shadow), do: record
+
+  defp last_success_index(runs) do
+    runs
+    |> Enum.with_index()
+    |> Enum.filter(fn {run, _idx} -> is_map(run) and run["status"] == "success" end)
+    |> List.last()
+    |> case do
+      {_run, idx} -> idx
+      nil -> nil
+    end
+  end
+
+  defp normalize_replayed_shadow(shadow) do
+    %{
+      "status" => shadow["status"],
+      "model" => shadow["model"],
+      "review_threshold" => shadow["review_threshold"],
+      "max_error_probability" => shadow["max_error_probability"],
+      "field_probabilities" => shadow["field_probabilities"],
+      "field_issues" => normalize_field_issues(shadow["field_issues"]),
+      "error" => shadow["error"],
+      "usage" => normalize_usage(shadow["usage"])
+    }
+  end
+
+  defp normalize_field_issues(nil), do: []
+  defp normalize_field_issues(""), do: []
+
+  defp normalize_field_issues(issues) when is_binary(issues) do
+    issues |> String.split(",", trim: true) |> Enum.map(&String.trim/1)
+  end
+
+  defp normalize_field_issues(issues) when is_list(issues), do: issues
+
+  defp normalize_usage(%_{} = struct), do: struct |> Map.from_struct() |> normalize_usage()
+
+  defp normalize_usage(map) when is_map(map) do
+    Map.new(map, fn
+      {k, v} when is_atom(k) -> {Atom.to_string(k), normalize_usage(v)}
+      {k, v} -> {k, normalize_usage(v)}
+    end)
+  end
+
+  defp normalize_usage(other), do: other
+
+  defp format_replay_error({:http, status}) when is_integer(status), do: "http_#{status}"
+  defp format_replay_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_replay_error(reason), do: inspect(reason)
+
+  defp maybe_write_replayed_jsonl(nil, _records), do: :ok
+
+  defp maybe_write_replayed_jsonl(path, records) when is_binary(path) do
+    body = Enum.map_join(records, "\n", &Jason.encode!/1) <> if(records == [], do: "", else: "\n")
+
+    with :ok <- File.mkdir_p(Path.dirname(path)),
+         :ok <- File.write(path, body) do
+      :ok
+    else
+      {:error, reason} -> {:error, {:replay_write_failed, path, reason}}
+    end
+  end
+
   # --- Report assembly ---
 
-  defp build_report(
-         source,
-         splits_filter,
-         total_records,
-         samples,
-         skipped,
-         thresholds,
-         focus_override,
-         case_limit
-       ) do
+  defp build_report(%{
+         source: source,
+         splits_filter: splits_filter,
+         total_records: total_records,
+         samples: samples,
+         skipped: skipped,
+         replay_summary: replay_summary,
+         thresholds: thresholds,
+         focus_override: focus_override,
+         case_limit: case_limit
+       }) do
     positive_count = Enum.count(samples, & &1.has_error?)
     negative_count = length(samples) - positive_count
     threshold_rows = Enum.map(thresholds, &evaluate_threshold(samples, &1))
@@ -233,6 +495,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         |> Enum.uniq()
         |> Enum.sort(),
       skipped: skipped,
+      replay: replay_summary,
       thresholds: threshold_rows,
       verifier_baseline: verifier_baseline,
       recommended_threshold: recommended,
@@ -781,6 +1044,11 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp normalize_case_limit(n) when is_integer(n) and n >= 0, do: {:ok, n}
   defp normalize_case_limit(other), do: {:error, {:invalid_case_limit, other}}
 
+  defp normalize_concurrency(n) when is_integer(n) and n >= 1 and n <= @max_replay_concurrency,
+    do: {:ok, n}
+
+  defp normalize_concurrency(other), do: {:error, {:invalid_concurrency, other}}
+
   defp parse_probability(raw) when is_binary(raw) do
     case Float.parse(String.trim(raw)) do
       {val, ""} when val >= 0 and val <= 1 -> {:ok, val}
@@ -842,6 +1110,15 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "  jev models: #{models_label} | recorded threshold(s): #{recorded_label}"
     ]
     |> Enum.join("\n")
+  end
+
+  defp format_replay_line(nil), do: nil
+
+  defp format_replay_line(replay) do
+    base =
+      "  replay: #{replay.attempted} records evaluated live (#{replay.succeeded} ok, #{replay.failed} failed)"
+
+    if replay.saved_path, do: base <> " | saved: #{replay.saved_path}", else: base
   end
 
   defp format_skip_line(skipped) do
@@ -1022,6 +1299,17 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   end
 
   # --- Serialization & math helpers ---
+
+  defp serialize_replay(nil), do: nil
+
+  defp serialize_replay(replay) do
+    %{
+      "attempted" => replay.attempted,
+      "succeeded" => replay.succeeded,
+      "failed" => replay.failed,
+      "saved_path" => replay.saved_path
+    }
+  end
 
   defp serialize_verifier_baseline(nil), do: nil
 
