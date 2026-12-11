@@ -56,6 +56,11 @@ defmodule ZaimuTomo.RepoInvariantsTest do
                                   "MIX_TEST_PARTITION",
                                   "OLLAMA_URL",
                                   "POSTGRES_PORT",
+                                  "RUBRIC_LLM_API_KEY",
+                                  "RUBRIC_LLM_BASE_URL",
+                                  "RUBRIC_LLM_MAX_DIFF_CHARS",
+                                  "RUBRIC_LLM_MAX_OUTPUT_TOKENS",
+                                  "RUBRIC_LLM_MODEL",
                                   "SOURCE_DIR"
                                 ])
 
@@ -653,7 +658,10 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         "lib/zaimu_tomo/pr_gate/diff_assembler.ex",
         "lib/zaimu_tomo/pr_gate/jev_client.ex",
         "lib/zaimu_tomo/pr_gate.ex",
-        "lib/mix/tasks/zaimu_tomo.pr_gate.ex"
+        "lib/mix/tasks/zaimu_tomo.pr_gate.ex",
+        ".rubrics/global.yaml",
+        "lib/zaimu_tomo/rubrics.ex",
+        "lib/mix/tasks/zaimu_tomo.rubric_review.ex"
       ]
 
       for path <- safety_net_files do
@@ -700,6 +708,12 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       assert String.contains?(blast_radius_src, "--no-ext-diff")
       assert String.contains?(blast_radius_src, "--no-textconv")
       assert String.contains?(blast_radius_src, "core.hooksPath=/dev/null")
+
+      rubrics_src = File.read!(Path.join(@repo_root, "lib/zaimu_tomo/rubrics.ex"))
+      assert String.contains?(rubrics_src, "--no-ext-diff")
+      assert String.contains?(rubrics_src, "--no-textconv")
+      assert String.contains?(rubrics_src, "core.hooksPath=/dev/null")
+      assert String.contains?(rubrics_src, "\"max_tokens\"")
     end
   end
 
