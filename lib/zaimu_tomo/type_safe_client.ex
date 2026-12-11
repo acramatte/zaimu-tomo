@@ -12,8 +12,8 @@ defmodule ZaimuTomo.TypeSafeClient do
 
   # Bump whenever `@questions` or the `state/3` projection changes so offline
   # sweeps and historical analytics can isolate scores from each prompt revision.
-  # Pre-versioned shadows (negated `*_wrong` questions without decimal amount)
-  # have `prompt_version: nil`.
+  # Shadows recorded before prompt versioning was introduced have
+  # `prompt_version: nil`.
   @prompt_version "v2"
 
   @questions %{

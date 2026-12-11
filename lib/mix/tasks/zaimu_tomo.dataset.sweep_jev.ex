@@ -109,6 +109,18 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
           "jev threshold sweep replay requires TYPESAFE_API_KEY to be set in the environment"
         )
 
+      {:error, {:prompt_version_not_found, requested, available}} ->
+        Mix.raise(
+          "no eligible records matched --prompt-version #{Enum.join(requested, ",")} " <>
+            "(available in slice: #{Enum.join(available, ", ")})"
+        )
+
+      {:error, {:incompatible_replay_prompt_version, requested, current}} ->
+        Mix.raise(
+          "--replay produces prompt version #{current}, which is excluded by " <>
+            "--prompt-version #{Enum.join(requested, ",")}"
+        )
+
       {:error, reason} ->
         Mix.raise("jev threshold sweep failed: #{inspect(reason)}")
     end

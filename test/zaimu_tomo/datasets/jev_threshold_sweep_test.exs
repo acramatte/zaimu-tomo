@@ -655,6 +655,79 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     assert from_saved.prompt_versions == ["v2"]
   end
 
+  @tag :tmp_dir
+  test "rejects malformed, reserved-in-list, wrong-case, and unmatched --prompt-version filters",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "mixed.jsonl")
+
+    records = [
+      canonical_record(601, "train",
+        review_status: "approved",
+        ground_truth: invoice(1000, "CHF", "2026-10-01", "INV-601", "Coop", "Groceries"),
+        run_output: invoice(1000, "CHF", "2026-10-01", "INV-601", "Coop", "Groceries"),
+        field_probabilities: %{"currency" => 0.15}
+      ),
+      canonical_record(602, "train",
+        review_status: "approved",
+        prompt_version: "v2",
+        ground_truth: invoice(2000, "CHF", "2026-10-02", "INV-602", "Migros", "Groceries"),
+        run_output: invoice(2000, "CHF", "2026-10-02", "INV-602", "Migros", "Groceries"),
+        field_probabilities: %{"currency" => 0.10}
+      )
+    ]
+
+    write_jsonl(path, records)
+
+    # All invalid/ambiguous filter strings fail with :invalid_prompt_version
+    for bad <- ["all,", "v2,all", "ALL", "V2", "Unversioned", " all", "all ", "", "v2,"] do
+      assert {:error, {:invalid_prompt_version, _}} =
+               JevThresholdSweep.evaluate_records(records, prompt_version: bad),
+             "expected #{inspect(bad)} to be rejected"
+    end
+
+    # Syntactically valid version tag matching 0 records fails loudly with available versions
+    assert {:error, {:prompt_version_not_found, ["v3"], ["unversioned", "v2"]}} =
+             JevThresholdSweep.evaluate_records(records, prompt_version: "v3")
+
+    assert_raise Mix.Error,
+                 ~r/no eligible records matched --prompt-version v3.*unversioned, v2/,
+                 fn ->
+                   SweepJev.run(["--input", path, "--prompt-version", "v3"])
+                 end
+
+    # Clean-only (0 ground-truth errors) mixed-version slice still emits the mixed-version warning
+    assert {:ok, clean_mixed} = JevThresholdSweep.evaluate_records(records, thresholds: [0.50])
+    assert clean_mixed.positive_count == 0
+    assert clean_mixed.prompt_versions == ["unversioned", "v2"]
+
+    formatted = JevThresholdSweep.format_report(clean_mixed)
+    assert formatted =~ "no ground-truth error cases"
+    assert formatted =~ "mixed Jev prompt versions (unversioned, v2)"
+
+    # Live replay with an incompatible --prompt-version fails fast before calling TypeSafe
+    original = Application.fetch_env!(:zaimu_tomo, :typesafe)
+    test_pid = self()
+
+    Application.put_env(:zaimu_tomo, :typesafe,
+      enabled: true,
+      api_key: "test-key",
+      evaluator: fn _model, _state, _questions, _opts ->
+        send(test_pid, :typesafe_called)
+        {:error, :unexpected}
+      end
+    )
+
+    on_exit(fn -> Application.put_env(:zaimu_tomo, :typesafe, original) end)
+
+    assert {:error, {:incompatible_replay_prompt_version, ["unversioned"], "v2"}} =
+             JevThresholdSweep.evaluate_records(records,
+               replay: true,
+               prompt_version: "unversioned"
+             )
+
+    refute_received :typesafe_called
+  end
+
   defp write_jsonl(path, rows) do
     File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
   end

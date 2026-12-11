@@ -24,6 +24,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   @invoice_fields ~w(amount_to_pay_cents currency invoice_date invoice_number issuer reason_for_payment)
   @valid_splits ~w(train validation test)
   @version_regex ~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/
+  @prompt_version_regex ~r/\A[a-z0-9][a-z0-9._-]*\z/
   @default_thresholds [
     0.05,
     0.10,
@@ -123,8 +124,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     * `:splits` — optional list of split names (`"train"`, `"validation"`, `"test"`)
       to include; omit or pass `:all` to evaluate all splits.
     * `:prompt_version` — optional Jev prompt version filter (e.g. `"v2"`,
-      `"unversioned"`, comma-separated string, or list); omit or pass `:all` to
-      include all prompt versions.
+      `"unversioned"`, comma-separated lowercase tags, or list); omit or pass
+      `:all` / `"all"` to include all prompt versions.
     * `:thresholds` — optional list of candidate thresholds in `0.0..1.0`.
     * `:focus_threshold` — optional threshold in `0.0..1.0` used for per-field
       metrics and FN/FP diagnostics (defaults to the best F2 threshold).
@@ -163,9 +164,17 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          {:ok, concurrency} <-
            normalize_concurrency(Keyword.get(opts, :concurrency, @default_replay_concurrency)),
          {:ok, records, replay_summary} <-
-           maybe_replay_records(records, splits_filter, concurrency, opts) do
+           maybe_replay_records(records, splits_filter, prompt_version_filter, concurrency, opts),
+         {samples, skipped, available_versions} =
+           extract_samples(records, splits_filter, prompt_version_filter),
+         :ok <-
+           check_prompt_version_matches(
+             samples,
+             skipped,
+             prompt_version_filter,
+             available_versions
+           ) do
       thresholds = maybe_include_threshold(thresholds, focus_override)
-      {samples, skipped} = extract_samples(records, splits_filter, prompt_version_filter)
 
       report =
         build_report(%{
@@ -236,16 +245,16 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   # --- Live replay ---
 
-  defp maybe_replay_records(records, splits_filter, concurrency, opts) do
+  defp maybe_replay_records(records, splits_filter, prompt_version_filter, concurrency, opts) do
     if Keyword.get(opts, :replay, false) do
-      run_replay(records, splits_filter, concurrency, opts)
+      run_replay(records, splits_filter, prompt_version_filter, concurrency, opts)
     else
       {:ok, records, nil}
     end
   end
 
-  defp run_replay(records, splits_filter, concurrency, opts) do
-    with {:ok, replay_fun} <- resolve_replay_fun(opts) do
+  defp run_replay(records, splits_filter, prompt_version_filter, concurrency, opts) do
+    with {:ok, replay_fun} <- resolve_replay_fun(prompt_version_filter, opts) do
       results =
         records
         |> Task.async_stream(
@@ -267,16 +276,31 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp resolve_replay_fun(opts) do
+  defp resolve_replay_fun(prompt_version_filter, opts) do
     case Keyword.get(opts, :replay_fun) do
       fun when is_function(fun, 3) ->
         {:ok, fun}
 
       nil ->
-        build_live_replay_fun(Keyword.get(opts, :model))
+        case check_live_replay_prompt_version(prompt_version_filter) do
+          :ok -> build_live_replay_fun(Keyword.get(opts, :model))
+          {:error, _reason} = err -> err
+        end
 
       other ->
         {:error, {:invalid_replay_fun, other}}
+    end
+  end
+
+  defp check_live_replay_prompt_version(:all), do: :ok
+
+  defp check_live_replay_prompt_version(allowed) when is_list(allowed) do
+    current = TypeSafeClient.prompt_version()
+
+    if current in allowed do
+      :ok
+    else
+      {:error, {:incompatible_replay_prompt_version, allowed, current}}
     end
   end
 
@@ -768,16 +792,31 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       no_field_probabilities: 0
     }
 
-    {rev_samples, skipped} =
-      Enum.reduce(records, {[], initial_skipped}, fn record, {acc, skip_acc} ->
+    {rev_samples, skipped, available_set} =
+      Enum.reduce(records, {[], initial_skipped, MapSet.new()}, fn record,
+                                                                   {acc, skip_acc, seen} ->
         case extract_sample(record, splits_filter, prompt_version_filter) do
-          {:ok, sample} -> {[sample | acc], skip_acc}
-          {:skip, reason} -> {acc, Map.update!(skip_acc, reason, &(&1 + 1))}
+          {:ok, sample} ->
+            {[sample | acc], skip_acc, MapSet.put(seen, sample.prompt_version)}
+
+          {:skip, {:prompt_version_filtered, version}} ->
+            {acc, Map.update!(skip_acc, :prompt_version_filtered, &(&1 + 1)),
+             MapSet.put(seen, version)}
+
+          {:skip, reason} ->
+            {acc, Map.update!(skip_acc, reason, &(&1 + 1)), seen}
         end
       end)
 
-    {Enum.reverse(rev_samples), skipped}
+    {Enum.reverse(rev_samples), skipped, available_set |> MapSet.to_list() |> Enum.sort()}
   end
+
+  defp check_prompt_version_matches([], %{prompt_version_filtered: n}, filter, available)
+       when is_list(filter) and n > 0 do
+    {:error, {:prompt_version_not_found, filter, available}}
+  end
+
+  defp check_prompt_version_matches(_samples, _skipped, _filter, _available), do: :ok
 
   defp extract_sample(record, splits_filter, prompt_version_filter) do
     if eval_record?(record) do
@@ -864,7 +903,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp check_prompt_version(_version, :all), do: :ok
 
   defp check_prompt_version(version, allowed),
-    do: if(version in allowed, do: :ok, else: {:skip, :prompt_version_filtered})
+    do: if(version in allowed, do: :ok, else: {:skip, {:prompt_version_filtered, version}})
 
   defp check_ocr_faithful(false), do: {:skip, :ocr_unfaithful}
   defp check_ocr_faithful(_other), do: :ok
@@ -1050,16 +1089,22 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp normalize_prompt_versions("all"), do: {:ok, :all}
 
   defp normalize_prompt_versions(raw) when is_binary(raw) do
-    raw
-    |> String.split(",", trim: true)
-    |> Enum.map(&String.trim/1)
-    |> normalize_prompt_versions()
+    if raw == "" or String.trim(raw) != raw do
+      {:error, {:invalid_prompt_version, raw}}
+    else
+      raw
+      |> String.split(",")
+      |> Enum.map(&String.trim/1)
+      |> normalize_prompt_versions()
+    end
   end
 
   defp normalize_prompt_versions(versions) when is_list(versions) and versions != [] do
     valid? =
       Enum.all?(versions, fn val ->
-        is_binary(val) and Regex.match?(@version_regex, val)
+        is_binary(val) and
+          val != "all" and
+          Regex.match?(@prompt_version_regex, val)
       end)
 
     if valid? do
@@ -1374,8 +1419,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp format_recommendation(%{evaluated_count: 0}), do: nil
 
-  defp format_recommendation(%{recommended_threshold: nil, positive_count: 0}) do
-    "Recommendation: no ground-truth error cases in this slice, so recall cannot be calibrated here."
+  defp format_recommendation(%{recommended_threshold: nil, positive_count: 0} = report) do
+    base =
+      "Recommendation: no ground-truth error cases in this slice, so recall cannot be calibrated here."
+
+    tips = [mixed_prompt_version_tip(report)] |> Enum.reject(&is_nil/1)
+    Enum.join([base | tips], "\n")
   end
 
   defp format_recommendation(report) do
