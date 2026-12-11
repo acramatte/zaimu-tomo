@@ -40,6 +40,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
 
   test "keeps TypeSafe disabled for a blank API key and accepts threshold boundaries" do
     System.put_env("TYPESAFE_API_KEY", "")
+    assert read_typesafe_config()[:review_threshold] == 0.5
 
     for threshold <- ["0", "1"] do
       System.put_env("TYPESAFE_REVIEW_THRESHOLD", threshold)
