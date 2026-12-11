@@ -84,7 +84,8 @@ config :zaimu_tomo, :flm,
 config :zaimu_tomo, :nousresearch,
   provider: :openai,
   base_url: "https://inference-api.nousresearch.com/v1",
-  api_key: nil
+  api_key: nil,
+  structured_output_mode: :json_schema
 
 config :zaimu_tomo, :langfuse,
   enabled: false,

@@ -30,15 +30,17 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationResultTest do
       assert result["field_issues"] == "amount_to_pay_cents,currency"
     end
 
-    test "omits blank optional field issues" do
-      assert {:ok, result} =
-               VerificationResult.parse(%{
-                 "status" => "verified",
-                 "reason" => "Grounded.",
-                 "field_issues" => "  "
-               })
+    test "omits blank or nil optional field issues" do
+      for blank <- ["  ", "", nil] do
+        assert {:ok, result} =
+                 VerificationResult.parse(%{
+                   "status" => "verified",
+                   "reason" => "Grounded.",
+                   "field_issues" => blank
+                 })
 
-      refute Map.has_key?(result, "field_issues")
+        refute Map.has_key?(result, "field_issues")
+      end
     end
 
     test "normalizes status casing, surrounding whitespace, spaces, and hyphens" do

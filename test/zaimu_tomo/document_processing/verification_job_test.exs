@@ -19,7 +19,9 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJobTest do
     def init(test_pid), do: test_pid
 
     def call(conn, test_pid) do
+      {:ok, body, conn} = Plug.Conn.read_body(conn)
       send(test_pid, :verifier_request)
+      send(test_pid, {:verifier_request_body, Jason.decode!(body)})
 
       case :persistent_term.get({__MODULE__, :answer}) do
         {:status, status} ->
@@ -169,9 +171,43 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJobTest do
       answer({:content, "I could not decide."})
     end
 
-    test "is retried the first time", %{content: content} do
+    test "is retried the first time at greedy temperature", %{content: content} do
       capture_log(fn -> assert {:error, "invalid_verifier_output"} = perform(content) end)
       assert reload(content).verification_status == "pending"
+      assert_received {:verifier_request_body, %{"temperature" => temperature}}
+      assert temperature == 0.0
+    end
+
+    test "bumps sampling temperature on the retry after an unreadable answer",
+         %{content: content} do
+      answer(verdict("verified"))
+
+      assert :ok =
+               perform(content,
+                 attempt: 2,
+                 meta: %{"invalid_outputs" => 1, "last_error" => "invalid_verifier_output"}
+               )
+
+      assert reload(content).verification_status == "verified"
+      assert_received {:verifier_request_body, %{"temperature" => 0.2}}
+    end
+
+    test "keeps greedy temperature when retrying a transient error without prior invalid outputs",
+         %{content: content} do
+      answer(verdict("verified"))
+
+      assert :ok =
+               perform(content,
+                 attempt: 2,
+                 meta: %{
+                   "invalid_outputs" => 0,
+                   "last_error" => "verifier_request_failed:http_503"
+                 }
+               )
+
+      assert reload(content).verification_status == "verified"
+      assert_received {:verifier_request_body, %{"temperature" => temperature}}
+      assert temperature == 0.0
     end
 
     test "gives up the second time, even after another error in between",
@@ -193,6 +229,7 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJobTest do
       assert content.verification_status == "verification_failed"
       assert content.analysis["verification"]["error"] == "invalid_verifier_output"
       assert content.analysis["verification"]["invalid_outputs"] == 2
+      assert_received {:verifier_request_body, %{"temperature" => 0.2}}
     end
   end
 

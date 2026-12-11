@@ -572,6 +572,115 @@ defmodule ZaimuTomo.LLMClientTest do
 
       assert credit_note.amount_to_pay_cents == -4500
     end
+
+    test "sends native json_schema with strict nullable fields and verifier status enum when configured" do
+      original_config = Application.fetch_env!(:zaimu_tomo, :nousresearch)
+      original_langfuse = Application.fetch_env!(:zaimu_tomo, :langfuse)
+
+      on_exit(fn ->
+        Application.put_env(:zaimu_tomo, :nousresearch, original_config)
+        Application.put_env(:zaimu_tomo, :langfuse, original_langfuse)
+      end)
+
+      assert Keyword.get(original_config, :structured_output_mode) == :json_schema
+
+      server =
+        start_supervised!({Bandit, plug: {OllamaStub, self()}, ip: {127, 0, 0, 1}, port: 0})
+
+      {:ok, {_address, port}} = ThousandIsland.listener_info(server)
+      Application.put_env(:zaimu_tomo, :langfuse, enabled: false)
+
+      Application.put_env(:zaimu_tomo, :nousresearch,
+        provider: :openai,
+        base_url: "http://127.0.0.1:#{port}/v1",
+        api_key: "test-key",
+        structured_output_mode: :json_schema
+      )
+
+      Application.put_env(:zaimu_tomo, :ai_workflow,
+        extractor: [backend: :nousresearch, model: "extractor-no-reason"],
+        verifier: [backend: :nousresearch, model: "verifier"]
+      )
+
+      assert {:ok, extracted} = LLMClient.extract_invoice("Coop invoice", "CHF")
+      assert extracted.reason_for_payment == nil
+
+      assert_receive {:ollama_request, "/v1/chat/completions", _headers, extractor_body}
+      refute Map.has_key?(extractor_body, "tool_choice")
+      refute Map.has_key?(extractor_body, "tools")
+      assert extractor_body["response_format"]["type"] == "json_schema"
+      assert extractor_body["response_format"]["json_schema"]["strict"] == true
+      extractor_props = extractor_body["response_format"]["json_schema"]["schema"]["properties"]
+      assert extractor_props["invoice_number"]["type"] == ["string", "null"]
+      assert extractor_props["reason_for_payment"]["type"] == ["string", "null"]
+
+      assert {:ok, %{"status" => "verified"}} =
+               LLMClient.verify_extraction("Coop invoice", extracted, temperature: 0.2)
+
+      assert_receive {:ollama_request, "/v1/chat/completions", _headers, verifier_body}
+      refute Map.has_key?(verifier_body, "tool_choice")
+      refute Map.has_key?(verifier_body, "tools")
+      assert verifier_body["temperature"] == 0.2
+      assert verifier_body["response_format"]["type"] == "json_schema"
+      assert verifier_body["response_format"]["json_schema"]["strict"] == true
+      verifier_props = verifier_body["response_format"]["json_schema"]["schema"]["properties"]
+
+      assert verifier_props["status"]["enum"] == ["verified", "needs_review", "rejected"]
+      assert verifier_props["field_issues"]["type"] == ["string", "null"]
+    end
+
+    test "retains decoded raw_object when verifier response fails contract validation" do
+      original_config = Application.fetch_env!(:zaimu_tomo, :nousresearch)
+      original_langfuse = Application.fetch_env!(:zaimu_tomo, :langfuse)
+
+      on_exit(fn ->
+        Application.put_env(:zaimu_tomo, :nousresearch, original_config)
+        Application.put_env(:zaimu_tomo, :langfuse, original_langfuse)
+      end)
+
+      Application.put_env(:zaimu_tomo, :langfuse, enabled: false)
+
+      Application.put_env(:zaimu_tomo, :nousresearch,
+        provider: :openai,
+        base_url: "http://llm.test/v1",
+        api_key: "test-key",
+        structured_output_mode: :json_schema,
+        req_options: [plug: {Req.Test, __MODULE__}, retry: false]
+      )
+
+      Application.put_env(:zaimu_tomo, :ai_workflow,
+        extractor: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b"],
+        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
+      )
+
+      garbled = %{
+        "status" => "verified\n</parameter Registering Renewal Fee\"",
+        "reason" => "All extracted values match.",
+        "field_issues" => ""
+      }
+
+      Req.Test.stub(__MODULE__, fn conn ->
+        Req.Test.json(conn, %{
+          id: "test",
+          model: "meta/muse-ember",
+          choices: [
+            %{
+              index: 0,
+              message: %{role: "assistant", content: Jason.encode!(garbled)},
+              finish_reason: "stop"
+            }
+          ],
+          usage: %{prompt_tokens: 10, completion_tokens: 10, total_tokens: 20}
+        })
+      end)
+
+      ExUnit.CaptureLog.capture_log(fn ->
+        assert {:error, {:invalid_verifier_output, %{"raw_object" => ^garbled}}} =
+                 LLMClient.verify_extraction("Invoice total: CHF 12.00", %{
+                   "amount_to_pay_cents" => 1200
+                 })
+      end)
+    end
   end
 
   defp use_openai_stub_extractor(model) do
@@ -809,12 +918,12 @@ defmodule ZaimuTomo.LLMClientTest do
 
     test "resolves independently configured nousresearch models" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: "nousresearch", model: "ibm-granite/granite-4.2-8b"],
-        verifier: [backend: "nousresearch", model: "qwen/qwen3.6-35b-a3b"]
+        extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
+        verifier: [backend: "nousresearch", model: "meta/muse-ember"]
       )
 
-      assert LLMClient.model_for(:extractor) == "ibm-granite/granite-4.2-8b"
-      assert LLMClient.model_for(:verifier) == "qwen/qwen3.6-35b-a3b"
+      assert LLMClient.model_for(:extractor) == "qwen/qwen4-35b-a3b"
+      assert LLMClient.model_for(:verifier) == "meta/muse-ember"
     end
 
     test "requires every role to configure its model" do
@@ -830,7 +939,7 @@ defmodule ZaimuTomo.LLMClientTest do
   describe "extractor_max_tokens/0" do
     test "reads the per-role max_tokens when configured" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: :nousresearch, model: "ibm-granite/granite-4.2-8b", max_tokens: 6000],
+        extractor: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b", max_tokens: 6000],
         verifier: [backend: :flm, model: "phi4-mini-it:4b"]
       )
 
@@ -963,7 +1072,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "reads the per-role max_tokens when configured" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b", max_tokens: 8192]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember", max_tokens: 8192]
       )
 
       assert LLMClient.verifier_max_tokens() == 8192
@@ -972,7 +1081,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "falls back to a reasoning-friendly default when max_tokens is unset" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b"]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
       )
 
       assert LLMClient.verifier_max_tokens() == 4096
@@ -1021,8 +1130,8 @@ defmodule ZaimuTomo.LLMClientTest do
 
     test "accepts nousresearch as extractor and verifier backend" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: "nousresearch", model: "ibm-granite/granite-4.2-8b"],
-        verifier: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b"]
+        extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
+        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
       )
 
       assert LLMClient.backend_for(:extractor) == :nousresearch

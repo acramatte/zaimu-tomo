@@ -17,9 +17,10 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
     * a transient failure (`ErrorClassification.classify/1`) before the final
       attempt returns `{:error, code}`, and Oban tries again after 30 s,
       2 min, then 10 min;
-    * an unreadable verifier answer is retried once: `AttemptOutcomes` counts
-      it in `meta["invalid_outputs"]`, and a second one records
-      `verification_failed`.
+    * an unreadable verifier answer is retried once at a non-zero sampling
+      temperature (so a deterministic greedy failure is not replayed):
+      `AttemptOutcomes` counts it in `meta["invalid_outputs"]`, and a second
+      one records `verification_failed`.
 
   A raise inside the attempt is recorded as `unclassified`. A job timeout or a
   Lifeline discard on the final attempt runs no job code, so `AttemptOutcomes`
@@ -45,6 +46,7 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
 
   @backoff_seconds %{1 => 30, 2 => 120, 3 => 600}
   @invalid_output "invalid_verifier_output"
+  @invalid_output_retry_temperature 0.2
 
   @doc """
   Builds the job for a freshly saved extraction, joining the caller's trace.
@@ -70,9 +72,14 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
   def perform(%Oban.Job{args: %{"extracted_content_id" => extraction_id} = args} = job) do
     Langfuse.with_trace_parent(Map.get(args, "traceparent"), fn ->
       case ExtractedContentContext.get_by_id(extraction_id) do
-        nil -> {:cancel, :extracted_content_deleted}
-        %{verification_status: "pending"} = content -> content |> verify() |> handle(content, job)
-        _decided -> {:cancel, :already_recorded}
+        nil ->
+          {:cancel, :extracted_content_deleted}
+
+        %{verification_status: "pending"} = content ->
+          content |> verify(job) |> handle(content, job)
+
+        _decided ->
+          {:cancel, :already_recorded}
       end
     end)
   end
@@ -93,9 +100,14 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
     })
   end
 
-  defp verify(content) do
+  defp verify(content, job) do
+    opts =
+      if invalid_outputs(job) > 0,
+        do: [temperature: @invalid_output_retry_temperature],
+        else: []
+
     with {:ok, markdown, _raw} <- DocumentOCR.extract_markdown(content.raw_llm_response) do
-      LLMClient.verify_extraction(markdown, content.extracted_data)
+      LLMClient.verify_extraction(markdown, content.extracted_data, opts)
     end
   rescue
     exception ->
