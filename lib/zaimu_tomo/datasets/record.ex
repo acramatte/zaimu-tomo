@@ -303,6 +303,7 @@ defmodule ZaimuTomo.Datasets.Record do
     %{
       "status" => shadow["status"],
       "model" => shadow["model"],
+      "prompt_version" => shadow["prompt_version"],
       "review_threshold" => shadow["review_threshold"],
       "max_error_probability" => shadow["max_error_probability"],
       "field_probabilities" => shadow["field_probabilities"],

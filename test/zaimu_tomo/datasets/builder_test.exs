@@ -72,6 +72,7 @@ defmodule ZaimuTomo.Datasets.BuilderTest do
             "typesafe_shadow" => %{
               "status" => "verified",
               "model" => "jev-1.14.0",
+              "prompt_version" => "v2",
               "review_threshold" => 0.7,
               "max_error_probability" => 0.12,
               "field_probabilities" => %{"amount_to_pay_cents" => 0.05}
@@ -299,6 +300,7 @@ defmodule ZaimuTomo.Datasets.BuilderTest do
     assert r1["label"]["human_thumbs"] == true
     assert hd(r1["processing_runs"])["extraction"]["model"] == "ibm-granite/granite-4.2-8b"
     assert hd(r1["processing_runs"])["typesafe_shadow"]["max_error_probability"] == 0.12
+    assert hd(r1["processing_runs"])["typesafe_shadow"]["prompt_version"] == "v2"
 
     # Doc 2: personal enrichment keeps faithful original_data in extracted_faithful
     r2 = by_id[doc2.id]

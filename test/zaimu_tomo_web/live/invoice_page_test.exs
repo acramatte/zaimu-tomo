@@ -649,6 +649,7 @@ defmodule ZaimuTomoWeb.InvoicePageTest do
               "typesafe_shadow" => %{
                 "status" => "needs_review",
                 "model" => "jev-latest",
+                "prompt_version" => "v2",
                 "max_error_probability" => 0.91,
                 "review_threshold" => 0.7,
                 "field_issues" => "amount_to_pay_cents,issuer",
@@ -664,6 +665,8 @@ defmodule ZaimuTomoWeb.InvoicePageTest do
       refute html =~ "Verifier flagged this extraction"
       assert html =~ "Quality checks"
       assert html =~ "Independent check: Needs review"
+      assert html =~ "Prompt version"
+      assert html =~ "v2"
       assert html =~ "amount_to_pay_cents 0.91"
       assert has_element?(live, "#post-invoice")
       assert has_element?(live, "button", "Reject")

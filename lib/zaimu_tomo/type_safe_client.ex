@@ -10,6 +10,12 @@ defmodule ZaimuTomo.TypeSafeClient do
 
   alias ZaimuTomo.DocumentProcessing.ExtractedData
 
+  # Bump whenever `@questions` or the `state/3` projection changes so offline
+  # sweeps and historical analytics can isolate scores from each prompt revision.
+  # Shadows recorded before prompt versioning was introduced have
+  # `prompt_version: nil`.
+  @prompt_version "v2"
+
   @questions %{
     "amount_supported" => %{
       type: :boolean,
@@ -124,6 +130,10 @@ defmodule ZaimuTomo.TypeSafeClient do
 
   @spec enabled?() :: boolean()
   def enabled?, do: Keyword.get(config(), :enabled, false)
+
+  @doc "Current revision identifier for Jev evaluation questions and state projection."
+  @spec prompt_version() :: String.t()
+  def prompt_version, do: @prompt_version
 
   @spec verify_extraction(String.t(), extraction_payload(), String.t(), keyword()) ::
           {:ok, shadow_result()} | {:error, term()} | :disabled
@@ -282,6 +292,7 @@ defmodule ZaimuTomo.TypeSafeClient do
       "max_error_probability" => probabilities |> Map.values() |> Enum.max(),
       "review_threshold" => threshold,
       "model" => response.model,
+      "prompt_version" => @prompt_version,
       "usage" => response.usage
     }
     |> maybe_put_field_issues(issues)

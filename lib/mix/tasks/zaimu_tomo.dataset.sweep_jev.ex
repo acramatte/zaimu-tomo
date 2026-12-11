@@ -25,6 +25,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--version` — dataset version tag (required with `--from-s3`).
     * `--splits` — comma-separated split filter (`train,validation`, `test`, or
       `all`; default `all`).
+    * `--prompt-version` — comma-separated Jev prompt version filter (for
+      example `v2`, `unversioned`, or `all`; default `all`).
     * `--thresholds` — comma-separated candidate thresholds in `0..1`.
     * `--focus-threshold` — threshold in `0..1` used for per-field metrics and
       missed/false-positive diagnostics (default: best F2 threshold).
@@ -47,9 +49,9 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   @usage """
   usage: mix zaimu_tomo.dataset.sweep_jev \
   (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
-  [--splits LIST] [--thresholds LIST] [--focus-threshold FLOAT] \
-  [--case-limit N] [--replay] [--model MODEL] [--concurrency N] \
-  [--save-replay PATH] [--output-json PATH]
+  [--splits LIST] [--prompt-version LIST] [--thresholds LIST] \
+  [--focus-threshold FLOAT] [--case-limit N] [--replay] [--model MODEL] \
+  [--concurrency N] [--save-replay PATH] [--output-json PATH]
   """
 
   @switches [
@@ -58,6 +60,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     s3_key: :string,
     version: :string,
     splits: :string,
+    prompt_version: :string,
     thresholds: :string,
     focus_threshold: :string,
     case_limit: :integer,
@@ -104,6 +107,18 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
       {:error, :typesafe_not_configured} ->
         Mix.raise(
           "jev threshold sweep replay requires TYPESAFE_API_KEY to be set in the environment"
+        )
+
+      {:error, {:prompt_version_not_found, requested, available}} ->
+        Mix.raise(
+          "no eligible records matched --prompt-version #{Enum.join(requested, ",")} " <>
+            "(available in slice: #{Enum.join(available, ", ")})"
+        )
+
+      {:error, {:incompatible_replay_prompt_version, requested, current}} ->
+        Mix.raise(
+          "--replay produces prompt version #{current}, which is excluded by " <>
+            "--prompt-version #{Enum.join(requested, ",")}"
         )
 
       {:error, reason} ->

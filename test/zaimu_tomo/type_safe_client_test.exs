@@ -50,6 +50,8 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     assert shadow["max_error_probability"] == 0.2
     assert shadow["field_probabilities"]["invoice_date"] == 0.2
     assert shadow["model"] == "jev-latest"
+    assert shadow["prompt_version"] == TypeSafeClient.prompt_version()
+    assert shadow["prompt_version"] == "v2"
     assert shadow["usage"].input_tokens == 120
     assert shadow["usage"].output_tokens == 6
     assert shadow["usage"].total_tokens == 126
