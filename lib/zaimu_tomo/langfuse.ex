@@ -334,7 +334,7 @@ defmodule ZaimuTomo.Langfuse do
       - needs_review: the extraction is plausible but the source OCR markdown is ambiguous or incomplete.
       - rejected: any extracted value is hallucinated, contradicted, or incorrect.
 
-      Return only schema-conforming tool arguments. All string values must be valid JSON strings. Do not use Markdown formatting or escape underscores; write invoice_date, never invoice\\_date.
+      Return only schema-conforming structured output. All string values must be valid JSON strings. Do not use Markdown formatting or escape underscores; write invoice_date, never invoice\\_date.
 
       Extracted JSON:
       {{extracted_json}}

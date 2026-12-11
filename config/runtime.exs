@@ -105,24 +105,24 @@ end
 
 default_extractor =
   if config_env() == :prod,
-    do: [backend: :nousresearch, model: "ibm-granite/granite-4.2-8b"],
+    do: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b"],
     else: [backend: :flm, model: "gemma4-it:e4b"]
 
 default_verifier =
   if config_env() == :prod,
-    do: [backend: :nousresearch, model: "qwen/qwen3.6-35b-a3b"],
+    do: [backend: :nousresearch, model: "meta/muse-ember"],
     else: [backend: :flm, model: "phi4-mini-it:4b"]
 
-# The verifier is often a reasoning model (e.g. qwen/qwen3.6-35b-a3b) that
+# The verifier is often a reasoning model (e.g. meta/muse-ember) that
 # spends output tokens on chain-of-thought BEFORE emitting the structured
 # JSON. A small hard cap truncates it mid-reasoning (finish_reason: :length,
 # empty text) and fails verification. Default generously and let the role
 # override via env.
 default_verifier_max_tokens = 4096
 
-# The extractor can be a reasoning model too (granite-4.2-8b). Without an
-# explicit cap ReqLLM falls back to 4096, and a long chain-of-thought then ends
-# with finish_reason: :length and no structured object.
+# The extractor can be a reasoning model too (e.g. qwen/qwen4-35b-a3b). Without
+# an explicit cap ReqLLM falls back to 4096, and a long chain-of-thought then
+# ends with finish_reason: :length and no structured object.
 default_extractor_max_tokens = 8192
 
 # Extraction responses are not streamed, so the whole generation must fit in one
@@ -176,7 +176,8 @@ config :zaimu_tomo, :flm,
 config :zaimu_tomo, :nousresearch,
   provider: :openai,
   base_url: System.get_env("NOUSRESEARCH_URL", "https://inference-api.nousresearch.com/v1"),
-  api_key: System.get_env("NOUSRESEARCH_API_KEY")
+  api_key: System.get_env("NOUSRESEARCH_API_KEY"),
+  structured_output_mode: :json_schema
 
 langfuse_public_key = System.get_env("LANGFUSE_PUBLIC_KEY")
 langfuse_secret_key = System.get_env("LANGFUSE_SECRET_KEY")

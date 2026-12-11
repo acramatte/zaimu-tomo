@@ -44,6 +44,7 @@ defmodule ZaimuTomo.LLMClient do
 
   @type role :: :extractor | :verifier
   @type backend :: :ollama | :flm | :mistral | :nousresearch
+  @type structured_output_mode :: :json_schema | :tool_strict
   @type role_config :: [
           backend: backend() | String.t(),
           model: String.t(),
@@ -54,13 +55,15 @@ defmodule ZaimuTomo.LLMClient do
   @type backend_config :: [
           provider: atom(),
           base_url: String.t(),
-          api_key: String.t() | nil
+          api_key: String.t() | nil,
+          structured_output_mode: structured_output_mode() | nil
         ]
   @type resolved_backend_config :: [
           provider: atom(),
           base_url: String.t(),
           model: String.t(),
           api_key: String.t() | nil,
+          structured_output_mode: structured_output_mode() | nil,
           req_options: keyword()
         ]
   @type extraction_payload :: ExtractedData.t() | map()
@@ -104,9 +107,9 @@ defmodule ZaimuTomo.LLMClient do
     schema = [
       amount_to_pay_cents: [type: :integer, required: true],
       invoice_date: [type: :string, required: true],
-      invoice_number: [type: :string, required: false],
+      invoice_number: [type: @nullable_string, required: false],
       currency: [type: :string, required: true],
-      reason_for_payment: [type: :string, required: false],
+      reason_for_payment: [type: @nullable_string, required: false],
       issuer: [type: :string, required: true]
     ]
 
@@ -346,22 +349,22 @@ defmodule ZaimuTomo.LLMClient do
   object returns `{:invalid_verifier_output, raw_response}`, so the caller can
   classify and retry it (`DocumentProcessing.VerificationJob`).
   """
-  @spec verify_extraction(String.t(), extraction_payload() | term()) ::
+  @spec verify_extraction(String.t(), extraction_payload() | term(), keyword()) ::
           {:ok, map()} | {:error, term()}
-  def verify_extraction(markdown, json_data) do
+  def verify_extraction(markdown, json_data, opts \\ []) when is_list(opts) do
     with {:ok, json_payload} <- normalize_json_data(json_data) do
       config = backend_config!(:verifier)
       model = req_llm_model!(config)
-      opts = Keyword.merge(req_llm_opts(config), verifier_request_opts())
+      request_opts = Keyword.merge(req_llm_opts(config), verifier_request_opts(opts))
       Logger.info("[LLM] Verifying extraction with #{backend_summary(:verifier, config)}")
 
       schema = [
-        status: [type: :string, required: true],
+        status: [type: {:in, ["verified", "needs_review", "rejected"]}, required: true],
         reason: [type: :string, required: true],
-        field_issues: [type: :string, required: false]
+        field_issues: [type: @nullable_string, required: false]
       ]
 
-      run_verification(markdown, json_payload, model, schema, opts, config)
+      run_verification(markdown, json_payload, model, schema, request_opts, config)
     end
   end
 
@@ -419,7 +422,7 @@ defmodule ZaimuTomo.LLMClient do
         {:ok, verification}
 
       {:error, reason} ->
-        raw_response = verifier_response_payload(response, nil)
+        raw_response = verifier_response_payload(response, ReqLLM.Response.object(response))
 
         Logger.error(
           "[LLM] Extraction verification returned no valid verifier output with #{backend_summary(:verifier, config)}: #{inspect(reason)} #{inspect(raw_response)}"
@@ -638,13 +641,21 @@ defmodule ZaimuTomo.LLMClient do
   # The verifier is unstreamed too, so it needs the same receive window. A
   # failed request comes back to `VerificationJob`, which classifies it and
   # retries a transient failure with backoff, so ReqLLM retries nothing.
-  @spec verifier_request_opts() :: keyword()
-  defp verifier_request_opts do
-    [
+  @spec verifier_request_opts(keyword()) :: keyword()
+  defp verifier_request_opts(opts) do
+    base = [
       max_tokens: verifier_max_tokens(),
       receive_timeout: verifier_receive_timeout(),
       max_retries: 0
     ]
+
+    case Keyword.get(opts, :temperature) do
+      temperature when is_number(temperature) and temperature >= 0 and temperature <= 2 ->
+        Keyword.put(base, :temperature, temperature / 1)
+
+      _ ->
+        base
+    end
   end
 
   defp role_max_tokens(role, default) do
@@ -724,13 +735,26 @@ defmodule ZaimuTomo.LLMClient do
     raise ArgumentError, "unknown AI backend #{inspect(backend)}"
   end
 
+  # ReqLLM's :openai provider defaults custom models to synthetic tool calls
+  # unless capabilities.json.schema is declared. Setting structured_output_mode:
+  # :json_schema on backends that support response_format (e.g. nousresearch)
+  # routes structured output through native JSON Schema decoding instead of
+  # brittle XML/function tool parsers, while leaving FLM on its existing path.
   @spec req_llm_model!(resolved_backend_config()) :: LLMDB.Model.t()
   defp req_llm_model!(config) do
-    ReqLLM.model!(%{
+    spec = %{
       provider: Keyword.fetch!(config, :provider),
       id: Keyword.fetch!(config, :model),
       base_url: Keyword.fetch!(config, :base_url)
-    })
+    }
+
+    spec =
+      case Keyword.get(config, :structured_output_mode) do
+        :json_schema -> Map.put(spec, :capabilities, %{json: %{schema: true}})
+        _ -> spec
+      end
+
+    ReqLLM.model!(spec)
   end
 
   @spec req_llm_opts(resolved_backend_config()) :: keyword()

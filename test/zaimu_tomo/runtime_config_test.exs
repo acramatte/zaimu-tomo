@@ -187,6 +187,35 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
+  test "prod runtime defaults select Qwen4 extractor, Muse Ember verifier, and json_schema mode on nousresearch" do
+    env_vars = ~w(
+      DATABASE_URL
+      SECRET_KEY_BASE
+      AI_EXTRACTOR_BACKEND
+      AI_EXTRACTOR_MODEL
+      AI_VERIFIER_BACKEND
+      AI_VERIFIER_MODEL
+    )
+
+    original = Map.new(env_vars, &{&1, System.get_env(&1)})
+
+    on_exit(fn ->
+      Enum.each(original, fn {name, value} -> put_or_delete_env(name, value) end)
+    end)
+
+    Enum.each(env_vars, &System.delete_env/1)
+    System.put_env("DATABASE_URL", "ecto://postgres:postgres@localhost/zaimu_tomo_prod")
+    System.put_env("SECRET_KEY_BASE", String.duplicate("a", 64))
+
+    config = Config.Reader.read!(@runtime_path, env: :prod)
+
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :backend]) == "nousresearch"
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :model]) == "qwen/qwen4-35b-a3b"
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :backend]) == "nousresearch"
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :model]) == "meta/muse-ember"
+    assert get_in(config, [:zaimu_tomo, :nousresearch, :structured_output_mode]) == :json_schema
+  end
+
   defp assert_timeout_below_lifeline(worker, rescue_after_ms) do
     case worker.timeout(%Oban.Job{}) do
       :infinity ->
