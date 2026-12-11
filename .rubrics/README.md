@@ -66,9 +66,12 @@ MIX_ENV=test mix zaimu_tomo.rubric_review \
 - **Schema validation** runs automatically inside `ci.yml` (`mix test` →
   `ZaimuTomo.RubricsTest`), with zero extra jobs or runtimes.
 - **Tier-2 PR Gate escalation** runs inside [pr-gate.yml](../.github/workflows/pr-gate.yml)
-  only when TypeSafe Jev clears a gray-zone PR that requires semantic confirmation
-  (`ai_and_datasets` changes, `blast_radius.score >= 0.75`, `lib/` changes without tests,
-  or Jev recommending `ai_rubric_review`).
+  via trusted `workflow_run` (evaluating PR diffs from default-branch code;
+  advisory while `PR_GATE_MODE` defaults to `shadow`, enforcing when
+  `PR_GATE_MODE=enforce`) only when TypeSafe Jev clears a gray-zone PR that
+  requires semantic confirmation (`ai_and_datasets` changes,
+  `blast_radius.score >= 0.75`, `lib/` changes without tests, or Jev
+  recommending `ai_rubric_review`).
 - Promotion from Tier 2 to `:auto_merge` requires `final_score >= 0.90`, `0`
   triggered penalties, and `0` failed criteria; otherwise PR Gate routes to
   `environment: pr-hitl-approval`.
