@@ -680,9 +680,19 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       refute String.contains?(stripped_yml, "pull_request_target")
       refute stripped_yml =~ ~r/^\s*pull_request:/m
       assert stripped_yml =~ ~r/^\s*workflow_run:/m
+      assert stripped_yml =~ ~r/^\s*concurrency:/m
       assert stripped_yml =~ "ref: ${{ github.event.repository.default_branch }}"
       refute String.contains?(stripped_yml, "pull_request.head")
       assert pr_gate_yml =~ "environment: pr-hitl-approval"
+      assert stripped_yml =~ "Short-circuit draft PR without paid AI inference"
+      assert stripped_yml =~ "Short-circuit failed CI without paid AI inference"
+      assert stripped_yml =~ "--rubric-error"
+      refute stripped_yml =~ ~r/zaimu_tomo\.rubric_review[\s\S]*?--pr-body-file/
+
+      ci_yml = File.read!(Path.join(@repo_root, ".github/workflows/ci.yml"))
+      stripped_ci = strip_elixir_comments(ci_yml)
+      assert stripped_ci =~ ~r/^\s*concurrency:/m
+      assert stripped_ci =~ "ready_for_review"
 
       blast_radius_src =
         File.read!(Path.join(@repo_root, "lib/zaimu_tomo/pr_gate/blast_radius.ex"))

@@ -13,6 +13,15 @@ on:
         description: "Pull request number to evaluate"
         required: true
         type: string
+      force_refresh:
+        description: "Bypass cached PR Gate verdict for this commit"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: pr-gate-${{ github.event_name == 'workflow_dispatch' && format('pr-{0}', inputs.pr_number) || format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch || github.run_id) }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -34,6 +43,7 @@ jobs:
       skip_pr: ${{ steps.pr.outputs.skip_pr }}
       pr_number: ${{ steps.pr.outputs.pr_number }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
+      is_draft: ${{ steps.pr.outputs.is_draft }}
       ci_conclusion: ${{ steps.pr.outputs.ci_conclusion }}
       gate_mode: ${{ steps.pr.outputs.gate_mode }}
       decision: ${{ steps.final.outputs.decision }}
@@ -57,6 +67,12 @@ jobs:
             PR_JSON=$(gh api "repos/${REPO}/pulls/${INPUT_PR_NUMBER}" || true)
             CI_CONCL="success"
           else
+            CI_CONCL="${WORKFLOW_CONCLUSION:-failure}"
+            if [ "$CI_CONCL" = "cancelled" ] || [ "$CI_CONCL" = "skipped" ]; then
+              echo "skip_pr=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+
             COMMIT_PULLS=$(gh api "repos/${REPO}/commits/${WORKFLOW_HEAD_SHA}/pulls" 2>/dev/null || echo '[]')
             PR_JSON=$(printf '%s' "$COMMIT_PULLS" | jq -c --arg branch "$WORKFLOW_HEAD_BRANCH" \
               '[.[] | select(.state == "open")] | (map(select(.head.ref == $branch)) | .[0]) // .[0] // empty')
@@ -66,8 +82,6 @@ jobs:
               PR_JSON=$(printf '%s' "$OPEN_PULLS" | jq -c --arg sha "$WORKFLOW_HEAD_SHA" \
                 '[.[] | select(.head.sha == $sha)][0] // empty')
             fi
-
-            CI_CONCL="${WORKFLOW_CONCLUSION:-failure}"
           fi
 
           if [ -z "$PR_JSON" ] || [ "$PR_JSON" = "null" ]; then
@@ -85,9 +99,17 @@ jobs:
           BASE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.base.sha')
           HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
           IS_FORK=$(printf '%s' "$PR_JSON" | jq -r 'if (.head.repo == null) or (.head.repo.fork == true) or (.head.repo.full_name != .base.repo.full_name) then "true" else "false" end')
+          IS_DRAFT=$(printf '%s' "$PR_JSON" | jq -r 'if .draft == true then "true" else "false" end')
           PR_AUTHOR=$(printf '%s' "$PR_JSON" | jq -r '.user.login // ""')
           printf '%s' "$PR_JSON" | jq -r '.title // ""' > /tmp/pr_title.txt
           printf '%s' "$PR_JSON" | jq -r '.body // ""' > /tmp/pr_body.md
+          INPUT_META_SHA=$(sha256sum /tmp/pr_title.txt /tmp/pr_body.md | sha256sum | awk '{print $1}')
+
+          if [ "$IS_FORK" != "true" ] && [ "$IS_DRAFT" != "true" ] && [ "$CI_CONCL" = "success" ]; then
+            SHOULD_EVALUATE="true"
+          else
+            SHOULD_EVALUATE="false"
+          fi
 
           if [ "${CONFIGURED_MODE:-shadow}" = "enforce" ]; then
             GATE_MODE="enforce"
@@ -101,8 +123,11 @@ jobs:
             echo "base_sha=$BASE_SHA"
             echo "head_sha=$HEAD_SHA"
             echo "is_fork=$IS_FORK"
+            echo "is_draft=$IS_DRAFT"
             echo "author=$PR_AUTHOR"
             echo "ci_conclusion=$CI_CONCL"
+            echo "input_meta_sha=$INPUT_META_SHA"
+            echo "should_evaluate=$SHOULD_EVALUATE"
             echo "gate_mode=$GATE_MODE"
           } >> "$GITHUB_OUTPUT"
 
@@ -136,15 +161,98 @@ jobs:
           Fork pull requests always require explicit maintainer review and never access repository secrets.
           EOF
 
+      - name: Short-circuit draft PR without paid AI inference
+        id: draft_gate
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true' && steps.pr.outputs.is_draft == 'true'
+        run: |
+          cat <<'EOF' > /tmp/pr_gate.json
+          {"decision":"hitl_required","tier":"draft_pr","needs_rubric":false,"reasons":["draft_pr"]}
+          EOF
+          cat <<'EOF' > /tmp/pr_gate.md
+          <!-- zaimu-tomo-pr-gate -->
+          ### PR Gate — **HUMAN REVIEW REQUIRED** (`draft_pr`)
+
+          **Reasons:** `draft_pr`
+
+          Draft pull requests skip paid AI evaluation to avoid unnecessary spend during iteration. Mark the PR **Ready for Review** to trigger full PR Gate evaluation.
+          EOF
+
+      - name: Short-circuit failed CI without paid AI inference
+        id: ci_failed_gate
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true' && steps.pr.outputs.is_draft != 'true' && steps.pr.outputs.ci_conclusion != 'success'
+        env:
+          CI_CONCL: ${{ steps.pr.outputs.ci_conclusion }}
+        run: |
+          jq -n --arg concl "$CI_CONCL" \
+            '{decision:"hitl_required",tier:"ci_failed",needs_rubric:false,reasons:["ci_" + $concl]}' \
+            > /tmp/pr_gate.json
+          cat <<EOF > /tmp/pr_gate.md
+          <!-- zaimu-tomo-pr-gate -->
+          ### PR Gate — **HUMAN REVIEW REQUIRED** (\`ci_failed\`)
+
+          **Reasons:** \`ci_${CI_CONCL}\`
+
+          CI finished with \`${CI_CONCL}\`. Paid AI evaluation is skipped until CI succeeds.
+          EOF
+
       - name: Check out trusted default branch evaluator
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
           ref: ${{ github.event.repository.default_branch }}
           fetch-depth: 0
 
+      - name: Compute verdict cache key
+        id: cache_key
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true'
+        env:
+          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          INPUT_META_SHA: ${{ steps.pr.outputs.input_meta_sha }}
+          TYPESAFE_MODEL: ${{ vars.TYPESAFE_MODEL || 'jev-latest' }}
+          RUBRIC_LLM_MODEL: ${{ vars.RUBRIC_LLM_MODEL || 'none' }}
+          RUBRIC_LLM_MAX_DIFF_CHARS: ${{ vars.RUBRIC_LLM_MAX_DIFF_CHARS || '48000' }}
+          RUBRIC_LLM_MAX_OUTPUT_TOKENS: ${{ vars.RUBRIC_LLM_MAX_OUTPUT_TOKENS || '2048' }}
+        run: |
+          EVAL_HASH=$(git ls-tree -r HEAD -- \
+            lib/zaimu_tomo/pr_gate \
+            lib/zaimu_tomo/rubrics.ex \
+            lib/zaimu_tomo/rubrics \
+            lib/mix/tasks/zaimu_tomo.pr_gate.ex \
+            lib/mix/tasks/zaimu_tomo.rubric_review.ex \
+            .rubrics \
+            | sha256sum | awk '{print $1}')
+          MODEL_HASH=$(printf '%s|%s|%s|%s' \
+            "$TYPESAFE_MODEL" \
+            "$RUBRIC_LLM_MODEL" \
+            "$RUBRIC_LLM_MAX_DIFF_CHARS" \
+            "$RUBRIC_LLM_MAX_OUTPUT_TOKENS" \
+            | sha256sum | awk '{print $1}')
+          KEY="pr-gate-verdict-v1-${BASE_SHA:0:12}-${HEAD_SHA:0:12}-${INPUT_META_SHA:0:12}-${EVAL_HASH:0:12}-${MODEL_HASH:0:12}"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+
+      - name: Restore cached PR Gate verdict
+        id: verdict_cache
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && inputs.force_refresh != true
+        uses: actions/cache/restore@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /tmp/pr-gate-cache
+          key: ${{ steps.cache_key.outputs.key }}
+
+      - name: Apply cached verdict when available
+        id: cached_verdict
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.verdict_cache.outputs.cache-hit == 'true'
+        run: |
+          if [ -s /tmp/pr-gate-cache/pr_gate.json ] && [ -s /tmp/pr-gate-cache/pr_gate.md ]; then
+            cp /tmp/pr-gate-cache/pr_gate.json /tmp/pr_gate.json
+            cp /tmp/pr-gate-cache/pr_gate.md /tmp/pr_gate.md
+            echo "reused=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "reused=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Fetch PR diff git objects read-only (working tree remains default branch)
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
         env:
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
@@ -156,7 +264,7 @@ jobs:
 
       - name: Set up Elixir
         id: beam
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
         uses: erlef/setup-beam@54075bcc5e249e4758d363f27d099f55d843f124 # v1.24.1
         with:
           version-type: strict
@@ -164,7 +272,7 @@ jobs:
           otp-version: "28.5.0.10"
 
       - name: Cache dependencies
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
         uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
         with:
           path: |
@@ -174,12 +282,12 @@ jobs:
           restore-keys: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
 
       - name: Install dependencies
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
         run: mix deps.get
 
       - name: Run trusted deterministic blast-radius & Jev gate
         id: gate
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_URL: ${{ vars.TYPESAFE_URL || 'https://api.typesafe.ai' }}
@@ -201,7 +309,7 @@ jobs:
 
       - name: Run Tier-2 rubric critic when escalated by Jev
         id: rubric
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.is_fork != 'true' && steps.gate.outputs.needs_rubric == 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true' && steps.gate.outputs.needs_rubric == 'true'
         env:
           TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
           TYPESAFE_URL: ${{ vars.TYPESAFE_URL || 'https://api.typesafe.ai' }}
@@ -209,45 +317,99 @@ jobs:
           RUBRIC_LLM_API_KEY: ${{ secrets.RUBRIC_LLM_API_KEY }}
           RUBRIC_LLM_BASE_URL: ${{ vars.RUBRIC_LLM_BASE_URL || 'https://generativelanguage.googleapis.com/v1beta/openai' }}
           RUBRIC_LLM_MODEL: ${{ vars.RUBRIC_LLM_MODEL }}
+          RUBRIC_LLM_MAX_DIFF_CHARS: ${{ vars.RUBRIC_LLM_MAX_DIFF_CHARS || '48000' }}
+          RUBRIC_LLM_MAX_OUTPUT_TOKENS: ${{ vars.RUBRIC_LLM_MAX_OUTPUT_TOKENS || '2048' }}
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
         run: |
           PR_TITLE=$(cat /tmp/pr_title.txt)
-          if [ -n "$RUBRIC_LLM_API_KEY" ] && [ -n "$RUBRIC_LLM_MODEL" ] && mix help zaimu_tomo.rubric_review >/dev/null 2>&1; then
-            mix zaimu_tomo.rubric_review \
+          cp /tmp/pr_gate.json /tmp/pr_gate_jev.json
+          RUBRIC_ERR=""
+
+          if ! mix help zaimu_tomo.rubric_review >/dev/null 2>&1; then
+            RUBRIC_ERR="task_not_installed"
+          elif [ -z "$RUBRIC_LLM_API_KEY" ] || [ -z "$RUBRIC_LLM_MODEL" ]; then
+            RUBRIC_ERR="not_configured"
+          else
+            # Intentionally omit --pr-body-file so untrusted PR descriptions
+            # cannot inject or dilute authoritative repo rubrics in CI.
+            if ! mix zaimu_tomo.rubric_review \
               --base "$BASE_SHA" \
               --head "$HEAD_SHA" \
-              --pr-body-file /tmp/pr_body.md \
               --output-json /tmp/rubric_result.json \
-              --output-md /tmp/rubric_review.md
-
-            if [ -s /tmp/rubric_result.json ]; then
-              cp /tmp/pr_gate.json /tmp/pr_gate_jev.json
-              mix zaimu_tomo.pr_gate \
-                --base "$BASE_SHA" \
-                --head "$HEAD_SHA" \
-                --title "$PR_TITLE" \
-                --body-file /tmp/pr_body.md \
-                --author "$PR_AUTHOR" \
-                --jev-json /tmp/pr_gate_jev.json \
-                --rubric-json /tmp/rubric_result.json \
-                --output-json /tmp/pr_gate.json \
-                --output-md /tmp/pr_gate.md
+              --output-md /tmp/rubric_review.md; then
+              RUBRIC_ERR="critic_failed"
+            elif [ ! -s /tmp/rubric_result.json ]; then
+              RUBRIC_ERR="empty_output"
             fi
           fi
+
+          if [ -z "$RUBRIC_ERR" ] && [ -s /tmp/rubric_result.json ]; then
+            mix zaimu_tomo.pr_gate \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA" \
+              --title "$PR_TITLE" \
+              --body-file /tmp/pr_body.md \
+              --author "$PR_AUTHOR" \
+              --jev-json /tmp/pr_gate_jev.json \
+              --rubric-json /tmp/rubric_result.json \
+              --output-json /tmp/pr_gate.json \
+              --output-md /tmp/pr_gate.md
+          else
+            mix zaimu_tomo.pr_gate \
+              --base "$BASE_SHA" \
+              --head "$HEAD_SHA" \
+              --title "$PR_TITLE" \
+              --body-file /tmp/pr_body.md \
+              --author "$PR_AUTHOR" \
+              --jev-json /tmp/pr_gate_jev.json \
+              --rubric-error "$RUBRIC_ERR" \
+              --output-json /tmp/pr_gate.json \
+              --output-md /tmp/pr_gate.md
+          fi
+
+      - name: Stage cacheable PR Gate verdict
+        id: stage_cache
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
+        run: |
+          TIER=$(jq -r '.tier' /tmp/pr_gate.json)
+          case "$TIER" in
+            gray_zone_fail_closed|tier2_rubric_unavailable|tier2_rubric_required)
+              echo "save=false" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              mkdir -p /tmp/pr-gate-cache
+              cp /tmp/pr_gate.json /tmp/pr-gate-cache/pr_gate.json
+              cp /tmp/pr_gate.md /tmp/pr-gate-cache/pr_gate.md
+              echo "save=true" >> "$GITHUB_OUTPUT"
+              ;;
+          esac
+
+      - name: Save cached PR Gate verdict
+        if: steps.stage_cache.outputs.save == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@caa296126883cff596d87d8935842f9db880ef25 # v5.1.0
+        with:
+          path: /tmp/pr-gate-cache
+          key: ${{ steps.cache_key.outputs.key }}
 
       - name: Export finalized gate decision
         id: final
         if: steps.pr.outputs.skip_pr != 'true'
         env:
           GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
+          REUSED_CACHE: ${{ steps.cached_verdict.outputs.reused }}
         run: |
           {
             echo "decision=$(jq -r '.decision' /tmp/pr_gate.json)"
             echo "tier=$(jq -r '.tier' /tmp/pr_gate.json)"
             echo "needs_rubric=$(jq -r '.needs_rubric' /tmp/pr_gate.json)"
           } >> "$GITHUB_OUTPUT"
+
+          if [ "$REUSED_CACHE" = "true" ] && [ -s /tmp/pr_gate.md ]; then
+            printf '\n_Reused cached PR Gate assessment for unchanged commit & PR metadata._\n' >> /tmp/pr_gate.md
+          fi
 
           if [ "$GATE_MODE" != "enforce" ] && [ -s /tmp/pr_gate.md ]; then
             python3 -c 'import pathlib; p = pathlib.Path("/tmp/pr_gate.md"); b = p.read_text(encoding="utf-8"); m = "<!-- zaimu-tomo-pr-gate -->\n"; ban = "> [!NOTE]\n> **Shadow Mode (`PR_GATE_MODE=shadow`):** Advisory evaluation from trusted default branch; not blocking merges until `PR_GATE_MODE=enforce`.\n\n"; p.write_text(b.replace(m, m + ban, 1) if m in b else m + ban + b, encoding="utf-8")'
@@ -296,7 +458,7 @@ jobs:
     name: Human-in-the-loop PR approval
     runs-on: ubuntu-26.04
     needs: evaluate
-    if: needs.evaluate.outputs.skip_pr != 'true' && needs.evaluate.outputs.gate_mode == 'enforce' && needs.evaluate.outputs.decision != 'auto_merge'
+    if: needs.evaluate.outputs.skip_pr != 'true' && needs.evaluate.outputs.gate_mode == 'enforce' && needs.evaluate.outputs.ci_conclusion == 'success' && needs.evaluate.outputs.is_draft != 'true' && needs.evaluate.outputs.decision != 'auto_merge'
     environment: pr-hitl-approval
 
     steps:
@@ -329,6 +491,7 @@ jobs:
           DECISION: ${{ needs.evaluate.outputs.decision }}
           TIER: ${{ needs.evaluate.outputs.tier }}
           GATE_MODE: ${{ needs.evaluate.outputs.gate_mode }}
+          IS_DRAFT: ${{ needs.evaluate.outputs.is_draft }}
           CI_CONCLUSION: ${{ needs.evaluate.outputs.ci_conclusion }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
@@ -350,6 +513,11 @@ jobs:
           if [ "$GATE_MODE" != "enforce" ]; then
             post_status "success" "Shadow mode: recommended ${DECISION} (${TIER})"
             exit 0
+          fi
+
+          if [ "$IS_DRAFT" = "true" ]; then
+            post_status "failure" "Blocked: draft PR (mark ready for review to run PR Gate)."
+            exit 1
           fi
 
           if [ "$CI_CONCLUSION" != "success" ]; then

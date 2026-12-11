@@ -19,6 +19,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     * `--jev-json` — path to prior PR Gate JSON containing a Jev assessment to reuse
     * `--live-jev` — enable live Jev calls during `--replay`
     * `--rubric-json` — path to Tier-2 rubric JSON result
+    * `--rubric-error` — reason string when Tier-2 rubric failed or was skipped (fails closed to HITL)
     * `--replay` — path to historical PR corpus JSON array
     * `--model` — TypeSafe model override (default `TYPESAFE_MODEL` or `jev-latest`)
     * `--base-url` — TypeSafe base URL override (default `TYPESAFE_URL` or `https://api.typesafe.ai`)
@@ -45,6 +46,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     jev_json: :string,
     live_jev: :boolean,
     rubric_json: :string,
+    rubric_error: :string,
     replay: :string,
     model: :string,
     base_url: :string,
@@ -127,7 +129,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
       fork: Keyword.get(opts, :fork, false),
       dry_run: Keyword.get(opts, :dry_run, false),
       jev_outcome: read_optional_jev_json(opts[:jev_json]),
-      rubric_outcome: read_optional_json(opts[:rubric_json]),
+      rubric_outcome: resolve_rubric_outcome(opts),
       api_key: System.get_env("TYPESAFE_API_KEY"),
       base_url: opts[:base_url] || System.get_env("TYPESAFE_URL") || "https://api.typesafe.ai",
       model: opts[:model] || System.get_env("TYPESAFE_MODEL") || "jev-latest"
@@ -248,6 +250,22 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
   end
 
   defp read_optional_file(_), do: ""
+
+  defp resolve_rubric_outcome(opts) do
+    case read_optional_json(opts[:rubric_json]) do
+      rubric when is_map(rubric) -> rubric
+      _ -> parse_rubric_error(opts[:rubric_error])
+    end
+  end
+
+  defp parse_rubric_error(reason) when is_binary(reason) do
+    case String.trim(reason) do
+      "" -> nil
+      trimmed -> {:error, trimmed}
+    end
+  end
+
+  defp parse_rubric_error(_), do: nil
 
   defp read_optional_json(path) when is_binary(path) and path != "" do
     if File.exists?(path), do: path |> File.read!() |> Jason.decode!(), else: nil

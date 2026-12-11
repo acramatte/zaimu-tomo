@@ -36,6 +36,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           | :tier2_rubric_required
           | :tier2_rubric_cleared
           | :tier2_rubric_escalated
+          | :tier2_rubric_unavailable
 
   @type verdict :: %{
           decision: decision(),
@@ -62,7 +63,7 @@ defmodule ZaimuTomo.PrGate.Policy do
   @spec decide(
           map(),
           {:ok, map()} | {:error, term()} | :not_run | :disabled,
-          map() | nil,
+          map() | {:error, term()} | nil,
           keyword()
         ) ::
           verdict()
@@ -78,7 +79,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           reasons: facts.hard_hitl_reasons,
           facts: facts,
           jev: unwrap_jev(jev_outcome),
-          rubric: rubric_outcome
+          rubric: unwrap_rubric(rubric_outcome)
         }
 
       Map.get(facts, :fast_path_eligible?, false) ->
@@ -91,7 +92,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           reasons: [reason],
           facts: facts,
           jev: unwrap_jev(jev_outcome),
-          rubric: rubric_outcome
+          rubric: unwrap_rubric(rubric_outcome)
         }
 
       true ->
@@ -143,7 +144,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           reasons: maybe_prepend_incomplete(facts, escalations),
           facts: facts,
           jev: jev,
-          rubric: rubric_outcome
+          rubric: unwrap_rubric(rubric_outcome)
         }
 
       not Map.get(facts, :diff_complete?, true) ->
@@ -154,7 +155,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           reasons: ["incomplete_diff_evidence"],
           facts: facts,
           jev: jev,
-          rubric: rubric_outcome
+          rubric: unwrap_rubric(rubric_outcome)
         }
 
       true ->
@@ -170,7 +171,7 @@ defmodule ZaimuTomo.PrGate.Policy do
       reasons: [format_jev_unavailable(jev_outcome)],
       facts: facts,
       jev: nil,
-      rubric: rubric_outcome
+      rubric: unwrap_rubric(rubric_outcome)
     }
   end
 
@@ -185,7 +186,7 @@ defmodule ZaimuTomo.PrGate.Policy do
         reasons: ["jev_cleared"],
         facts: facts,
         jev: jev,
-        rubric: rubric_outcome
+        rubric: unwrap_rubric(rubric_outcome)
       }
     else
       evaluate_rubric(facts, jev, rubric_outcome, rubric_triggers, thresholds)
@@ -198,6 +199,18 @@ defmodule ZaimuTomo.PrGate.Policy do
       tier: :tier2_rubric_required,
       needs_rubric: true,
       reasons: rubric_triggers,
+      facts: facts,
+      jev: jev,
+      rubric: nil
+    }
+  end
+
+  defp evaluate_rubric(facts, jev, {:error, reason}, rubric_triggers, _thresholds) do
+    %{
+      decision: :hitl_required,
+      tier: :tier2_rubric_unavailable,
+      needs_rubric: false,
+      reasons: [format_rubric_unavailable(reason) | rubric_triggers],
       facts: facts,
       jev: jev,
       rubric: nil
@@ -318,10 +331,18 @@ defmodule ZaimuTomo.PrGate.Policy do
   defp unwrap_jev({:ok, jev}), do: jev
   defp unwrap_jev(_), do: nil
 
+  defp unwrap_rubric(rubric) when is_map(rubric), do: rubric
+  defp unwrap_rubric(_), do: nil
+
   defp format_jev_unavailable(:not_run), do: "jev_unavailable:not_run"
   defp format_jev_unavailable(:disabled), do: "jev_unavailable:disabled"
   defp format_jev_unavailable({:error, {:http, status}}), do: "jev_unavailable:http_#{status}"
   defp format_jev_unavailable({:error, reason}), do: "jev_unavailable:#{inspect(reason)}"
+
+  defp format_rubric_unavailable(reason) when is_binary(reason) and reason != "",
+    do: "rubric_unavailable:#{reason}"
+
+  defp format_rubric_unavailable(reason), do: "rubric_unavailable:#{inspect(reason)}"
 
   defp add_if(list, true, item), do: [item | list]
   defp add_if(list, false, _item), do: list

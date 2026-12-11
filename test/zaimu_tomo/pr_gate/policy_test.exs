@@ -455,6 +455,40 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       assert escalated_human.decision == :hitl_required
       assert escalated_human.tier == :jev_escalated
     end
+
+    test "13. Tier-2 rubric failure or budget exhaustion fails closed to HITL instead of crashing",
+         %{graph: graph} do
+      pr_input = %{
+        title: "fix: refine dataset exporter formatting",
+        files: [
+          %{path: "lib/zaimu_tomo/datasets/exporters.ex", additions: 12, deletions: 4},
+          %{
+            path: "test/zaimu_tomo/datasets/exporters_test.exs",
+            change_type: "ADDED",
+            additions: 20,
+            deletions: 0
+          }
+        ]
+      }
+
+      jev_stub = stub_jev_eval(0.95, 0.88, 0.05, 0.01, 0.02, "ai_rubric_review")
+
+      fallback =
+        PrGate.evaluate_pr(pr_input,
+          graph: graph,
+          api_key: "test-key",
+          evaluator: jev_stub,
+          rubric_outcome: {:error, "critic_failed"}
+        )
+
+      assert fallback.decision == :hitl_required
+      assert fallback.tier == :tier2_rubric_unavailable
+      refute fallback.needs_rubric
+      assert "rubric_unavailable:critic_failed" in fallback.reasons
+      assert fallback.rubric == nil
+      assert fallback.markdown =~ "HUMAN REVIEW REQUIRED"
+      assert fallback.markdown =~ "rubric_unavailable:critic_failed"
+    end
   end
 
   defp gray_facts(zones) do
