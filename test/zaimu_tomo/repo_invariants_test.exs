@@ -599,6 +599,27 @@ defmodule ZaimuTomo.RepoInvariantsTest do
     end
 
     test "new migrations keep zero-downtime forward-only safety unless marked # migration-safe:" do
+      for sample <- [
+            "rename table(:documents), :filepath, to: :object_key",
+            "rename(table(:t), to: table(:t2))",
+            "remove :status",
+            "remove(:description, :string)",
+            "drop table(:legacy_rows)",
+            "drop_if_exists table(:legacy_rows)"
+          ] do
+        assert destructive_migration_ops(sample) != [],
+               "Expected AST check to flag destructive migration op in: #{sample}"
+      end
+
+      for safe <- [
+            "create table(:items) do\n  add :name, :string\nend",
+            "drop index(:items, [:name])",
+            "drop constraint(:items, :items_check)"
+          ] do
+        assert destructive_migration_ops(safe) == [],
+               "Did not expect AST check to flag safe migration op in: #{safe}"
+      end
+
       migrations = Path.wildcard(Path.join(@repo_root, "priv/repo/migrations/*.exs"))
 
       for migration <- migrations,
@@ -606,16 +627,17 @@ defmodule ZaimuTomo.RepoInvariantsTest do
           [_, ts] = Regex.run(~r/^(\d+)_/, base),
           String.to_integer(ts) >= 20_261_210_000_000 do
         content = File.read!(migration)
-        has_safe_marker? = String.contains?(content, "# migration-safe:")
 
-        unless has_safe_marker? do
-          refute Regex.match?(~r/\b(?:drop\s+table|remove\s+:|rename\s*\()/i, content),
-                 "#{base} contains destructive migration operation without `# migration-safe:` rationale"
+        unless String.contains?(content, "# migration-safe:") do
+          hits = destructive_migration_ops(content)
+
+          assert hits == [],
+                 "#{base} contains destructive migration ops #{inspect(hits)} without `# migration-safe:` rationale"
         end
       end
     end
 
-    test "PR Gate self-protects every safety-net file and avoids pull_request_target" do
+    test "PR Gate self-protects every safety-net file and runs trusted workflow_run from default branch" do
       safety_net_files = [
         ".github/workflows/ci.yml",
         ".github/workflows/pr-gate.yml",
@@ -626,6 +648,10 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         "test/zaimu_tomo/repo_invariants_test.exs",
         "lib/zaimu_tomo/pr_gate/policy.ex",
         "lib/zaimu_tomo/pr_gate/blast_radius.ex",
+        "lib/zaimu_tomo/pr_gate/dependency_diff.ex",
+        "lib/zaimu_tomo/pr_gate/dependency_graph.ex",
+        "lib/zaimu_tomo/pr_gate/diff_assembler.ex",
+        "lib/zaimu_tomo/pr_gate/jev_client.ex",
         "lib/zaimu_tomo/pr_gate.ex",
         "lib/mix/tasks/zaimu_tomo.pr_gate.ex"
       ]
@@ -639,11 +665,54 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         assert zone in BlastRadius.hard_hitl_zones()
       end
 
+      for path <- ["config/test.exs", "test/test_helper.exs", "test/support/data_case.ex"] do
+        zone = BlastRadius.classify_zone(path)
+
+        assert zone == :test_infra,
+               "Expected #{path} to classify as :test_infra, got #{inspect(zone)}"
+
+        assert zone in BlastRadius.hard_hitl_zones()
+      end
+
       pr_gate_yml = File.read!(Path.join(@repo_root, ".github/workflows/pr-gate.yml"))
-      refute pr_gate_yml |> strip_elixir_comments() |> String.contains?("pull_request_target")
-      assert pr_gate_yml =~ ~r/^\s*pull_request:/m
+      stripped_yml = strip_elixir_comments(pr_gate_yml)
+
+      refute String.contains?(stripped_yml, "pull_request_target")
+      refute stripped_yml =~ ~r/^\s*pull_request:/m
+      assert stripped_yml =~ ~r/^\s*workflow_run:/m
+      assert stripped_yml =~ "ref: ${{ github.event.repository.default_branch }}"
+      refute String.contains?(stripped_yml, "pull_request.head")
       assert pr_gate_yml =~ "environment: pr-hitl-approval"
+
+      blast_radius_src =
+        File.read!(Path.join(@repo_root, "lib/zaimu_tomo/pr_gate/blast_radius.ex"))
+
+      assert String.contains?(blast_radius_src, "--no-ext-diff")
+      assert String.contains?(blast_radius_src, "--no-textconv")
+      assert String.contains?(blast_radius_src, "core.hooksPath=/dev/null")
     end
+  end
+
+  defp destructive_migration_ops(source) do
+    ast = Code.string_to_quoted!(source, warn_on_unnecessary_quotes: false)
+
+    ast
+    |> Macro.prewalk([], fn
+      {op, meta, [{:table, _, _} | _]} = node, acc when op in [:drop, :drop_if_exists] ->
+        {node, [{op, meta[:line]} | acc]}
+
+      {op, meta, args} = node, acc
+      when op in [:remove, :remove_if_exists] and is_list(args) and args != [] ->
+        {node, [{op, meta[:line]} | acc]}
+
+      {:rename, meta, args} = node, acc when is_list(args) and length(args) >= 2 ->
+        {node, [{:rename, meta[:line]} | acc]}
+
+      node, acc ->
+        {node, acc}
+    end)
+    |> elem(1)
+    |> Enum.reverse()
   end
 
   defp strip_elixir_comments(source) do

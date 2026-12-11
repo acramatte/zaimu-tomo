@@ -58,7 +58,12 @@ defmodule ZaimuTomo.PrGate do
         author: Keyword.get(opts, :author, ""),
         is_fork: Keyword.get(opts, :fork, false),
         files: git_ctx.files,
-        diff_body: git_ctx.diff_body
+        diff_body: git_ctx.diff_body,
+        diff_complete?: git_ctx.diff_complete?,
+        diff_truncated?: git_ctx.diff_truncated?,
+        diff_omitted_files: git_ctx.diff_omitted_files,
+        diff_original_chars: git_ctx.diff_original_chars,
+        diff_sent_chars: git_ctx.diff_sent_chars
       }
 
       {:ok, evaluate_pr(pr_input, Keyword.put(opts, :repo_root, repo_root))}
@@ -112,6 +117,7 @@ defmodule ZaimuTomo.PrGate do
       prod_files_changed: verdict.facts.prod_files_changed,
       prod_lines_changed: verdict.facts.prod_lines_changed,
       transitive_dependents_count: verdict.facts.transitive_dependents_count,
+      diff_complete?: verdict.facts.diff_complete?,
       gray_zone?: verdict.facts.hard_hitl_reasons == [] and not verdict.facts.fast_path_eligible?,
       jev: verdict.jev,
       latency_ms: if(is_nil(verdict.jev), do: nil, else: elapsed_ms)

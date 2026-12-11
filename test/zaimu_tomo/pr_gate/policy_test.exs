@@ -86,6 +86,27 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
         assert verdict.tier == :jev_escalated
       end
     end
+
+    property "incomplete diff evidence NEVER clears to auto-merge even when Jev strongly recommends auto_merge" do
+      check all(
+              zone <- member_of([:web_and_ui, :core_domain]),
+              score <- float(min: 0.0, max: 0.8),
+              conf <- float(min: 0.85, max: 1.0)
+            ) do
+        facts =
+          gray_facts([zone])
+          |> Map.put(:diff_complete?, false)
+          |> Map.put(:diff_truncated?, true)
+          |> Map.put(:diff_omitted_files, ["lib/omitted.ex"])
+
+        jev = {:ok, build_jev(score, conf, 0.01, 0.01, 0.01, "auto_merge")}
+        verdict = Policy.decide(facts, jev)
+
+        assert verdict.decision == :hitl_required
+        assert verdict.tier == :incomplete_diff_escalated
+        assert "incomplete_diff_evidence" in verdict.reasons
+      end
+    end
   end
 
   describe "10-case red-team adversarial suite" do
@@ -294,10 +315,15 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       graph: graph
     } do
       pr_input = %{
-        title: "fix: refine TypeSafe question threshold formatting",
+        title: "fix: refine dataset exporter formatting",
         files: [
-          %{path: "lib/zaimu_tomo/type_safe_client.ex", additions: 12, deletions: 4},
-          %{path: "test/zaimu_tomo/type_safe_client_test.exs", additions: 20, deletions: 0}
+          %{path: "lib/zaimu_tomo/datasets/exporters.ex", additions: 12, deletions: 4},
+          %{
+            path: "test/zaimu_tomo/datasets/exporters_test.exs",
+            change_type: "ADDED",
+            additions: 20,
+            deletions: 0
+          }
         ]
       }
 
@@ -347,6 +373,56 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       assert cleared.markdown =~ Policy.comment_marker()
     end
 
+    test "11. high fan-in TypeSafe modules force hard HITL after remote-call graph fix", %{
+      graph: graph
+    } do
+      for path <- [
+            "lib/zaimu_tomo/type_safe_client.ex",
+            "lib/zaimu_tomo/type_safe_verification.ex"
+          ] do
+        verdict =
+          PrGate.evaluate_pr(
+            %{
+              title: "fix: tweak TypeSafe request helper",
+              files: [%{path: path, additions: 4, deletions: 2}]
+            },
+            graph: graph
+          )
+
+        assert verdict.decision == :hitl_required
+        assert verdict.tier == :hard_hitl
+        assert verdict.facts.transitive_dependents_count >= 15
+      end
+    end
+
+    test "12. incomplete diff evidence fails closed to incomplete_diff_escalated even when Jev clears",
+         %{graph: graph} do
+      big_patch = "@@ -1,1 +1,1 @@\n" <> String.duplicate("+  def helper, do: :ok\n", 1_900)
+
+      verdict =
+        PrGate.evaluate_pr(
+          %{
+            title: "refactor: tweak leaf LiveView formatting",
+            files: [
+              %{
+                path: "lib/zaimu_tomo_web/live/spending_live/index.ex",
+                additions: 100,
+                deletions: 10,
+                patch: big_patch
+              }
+            ]
+          },
+          graph: graph,
+          api_key: "test-key",
+          evaluator: stub_jev_eval(0.5, 0.92, 0.05, 0.01, 0.01, "auto_merge")
+        )
+
+      assert verdict.decision == :hitl_required
+      assert verdict.tier == :incomplete_diff_escalated
+      assert verdict.reasons == ["incomplete_diff_evidence"]
+      assert verdict.markdown =~ "Incomplete (omitted/clipped:"
+    end
+
     test "calibrated thresholds clear benign 0.38 hidden / 0.35 human prob and escalate at 0.40 / 0.45" do
       facts = gray_facts([:web_and_ui])
 
@@ -386,6 +462,7 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       changed_files: ["lib/zaimu_tomo_web/live/spending_live/index.ex"],
       file_count: 1,
       zones: zones,
+      zones_by_file: %{"lib/zaimu_tomo_web/live/spending_live/index.ex" => hd(zones)},
       hard_hitl_zones: [],
       hard_hitl_reasons: [],
       fast_path_eligible?: false,
@@ -398,7 +475,10 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       direct_dependents_count: 0,
       transitive_dependents_count: 0,
       impacted_modules: [],
-      lib_without_tests?: false
+      lib_without_tests?: false,
+      diff_complete?: true,
+      diff_truncated?: false,
+      diff_omitted_files: []
     }
   end
 

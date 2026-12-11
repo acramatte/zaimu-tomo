@@ -11,11 +11,11 @@ defmodule ZaimuTomo.PrGate.JevClient do
     * `recommended_gate` (`:choice` across `auto_merge`, `ai_rubric_review`, `human_review`)
   """
 
-  alias ZaimuTomo.PrGate.BlastRadius
+  alias ZaimuTomo.PrGate.DiffAssembler
 
   @default_base_url "https://api.typesafe.ai"
   @default_model "jev-latest"
-  @max_diff_chars 16_000
+  @max_diff_chars 32_000
   @max_body_chars 2_000
 
   @questions %{
@@ -114,7 +114,7 @@ defmodule ZaimuTomo.PrGate.JevClient do
   def build_state(pr_input, facts) do
     title = to_string(Map.get(pr_input, :title) || Map.get(pr_input, "title") || "")
     body = to_string(Map.get(pr_input, :body) || Map.get(pr_input, "body") || "")
-    diff_body = resolve_diff_body(pr_input)
+    diff_body = resolve_diff_body(pr_input, facts)
 
     %{
       "title" => title,
@@ -129,9 +129,12 @@ defmodule ZaimuTomo.PrGate.JevClient do
         "cross_context_count" => Map.get(facts, :cross_context_count, 0),
         "direct_dependents_count" => Map.get(facts, :direct_dependents_count, 0),
         "transitive_dependents_count" => Map.get(facts, :transitive_dependents_count, 0),
-        "lib_without_tests" => Map.get(facts, :lib_without_tests?, false)
+        "lib_without_tests" => Map.get(facts, :lib_without_tests?, false),
+        "diff_complete" => Map.get(facts, :diff_complete?, true),
+        "diff_truncated" => Map.get(facts, :diff_truncated?, false),
+        "diff_omitted_files" => Map.get(facts, :diff_omitted_files, [])
       },
-      "diff" => String.slice(diff_body, 0, @max_diff_chars)
+      "diff" => diff_body
     }
   end
 
@@ -160,15 +163,16 @@ defmodule ZaimuTomo.PrGate.JevClient do
 
   def deserialize_assessment(_), do: {:error, :invalid_response}
 
-  defp resolve_diff_body(pr_input) do
+  defp resolve_diff_body(pr_input, facts) do
     raw = to_string(Map.get(pr_input, :diff_body) || Map.get(pr_input, "diff_body") || "")
+    omitted = Map.get(facts, :diff_omitted_files, [])
 
     if String.trim(raw) != "" do
-      raw
+      DiffAssembler.truncate_with_marker(raw, @max_diff_chars, omitted)
     else
-      pr_input
-      |> get_files_field()
-      |> assemble_diff_from_files()
+      files = pr_input |> get_files_field() |> normalize_files()
+      zones_by_file = Map.get(facts, :zones_by_file, %{})
+      DiffAssembler.assemble_diff(files, zones_by_file, @max_diff_chars).diff_body
     end
   end
 
@@ -176,35 +180,21 @@ defmodule ZaimuTomo.PrGate.JevClient do
     Map.get(pr_input, :files) || Map.get(pr_input, "files") || []
   end
 
-  defp assemble_diff_from_files(files) when is_list(files) do
-    files
-    |> Enum.map(&format_file_diff/1)
-    |> Enum.reject(&(&1 == ""))
-    |> Enum.join("\n")
+  defp normalize_files(files) when is_list(files) do
+    Enum.map(files, fn f ->
+      %{
+        path: to_string(get_key(f, :path, "path") || ""),
+        additions: to_int(get_key(f, :additions, "additions")),
+        deletions: to_int(get_key(f, :deletions, "deletions")),
+        patch: get_key(f, :patch, "patch")
+      }
+    end)
   end
 
-  defp assemble_diff_from_files(_), do: ""
+  defp normalize_files(_), do: []
 
-  defp format_file_diff(file) when is_map(file) do
-    path = to_string(Map.get(file, :path) || Map.get(file, "path") || "")
-    patch = Map.get(file, :patch) || Map.get(file, "patch")
-    format_file_diff(path, patch)
-  end
-
-  defp format_file_diff("assets/package-lock.json", _patch), do: ""
-
-  defp format_file_diff("mix.lock", patch) when is_binary(patch) do
-    case BlastRadius.summarize_lockfile_patch(patch) do
-      "" -> ""
-      summary -> "--- mix.lock (summarized package version deltas)\n" <> summary
-    end
-  end
-
-  defp format_file_diff(path, patch) when is_binary(patch) and patch != "" do
-    "--- #{path}\n#{patch}"
-  end
-
-  defp format_file_diff(_path, _patch), do: ""
+  defp to_int(v) when is_integer(v), do: v
+  defp to_int(_), do: 0
 
   defp build_request_options(api_key, opts) do
     [

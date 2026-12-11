@@ -171,7 +171,10 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
         "cross_context_count" => verdict.facts.cross_context_count,
         "direct_dependents_count" => verdict.facts.direct_dependents_count,
         "transitive_dependents_count" => verdict.facts.transitive_dependents_count,
-        "impacted_modules" => verdict.facts.impacted_modules
+        "impacted_modules" => verdict.facts.impacted_modules,
+        "diff_complete" => verdict.facts.diff_complete?,
+        "diff_truncated" => verdict.facts.diff_truncated?,
+        "diff_omitted_files" => verdict.facts.diff_omitted_files
       },
       "jev" => serialize_jev(verdict.jev)
     }
@@ -216,6 +219,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
             "prod_files_changed" => entry.prod_files_changed,
             "prod_lines_changed" => entry.prod_lines_changed,
             "transitive_dependents_count" => entry.transitive_dependents_count,
+            "diff_complete" => entry.diff_complete?,
             "gray_zone" => entry.gray_zone?,
             "latency_ms" => entry.latency_ms,
             "jev" => serialize_jev(entry.jev)

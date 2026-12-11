@@ -168,8 +168,35 @@ defmodule ZaimuTomo.PrGate.JevClientTest do
 
     assert state["diff"] =~ "--- mix.exs"
     assert state["diff"] =~ "--- mix.lock (summarized package version deltas)"
-    assert state["diff"] =~ "  req_llm: 1.30.0 -> 1.31.0"
-    refute state["diff"] =~ "assets/package-lock.json"
+    assert state["diff"] =~ "  req_llm: 1.30.0 -> 1.31.0 (minor)"
+    assert state["diff"] =~ "[TRUNCATED: omitted/clipped files: assets/package-lock.json]"
+    refute state["diff"] =~ "ignored"
+    assert state["metrics"]["diff_complete"] == false
+    assert state["metrics"]["diff_truncated"] == true
+    assert state["metrics"]["diff_omitted_files"] == ["assets/package-lock.json"]
+  end
+
+  test "build_state preserves truncation markers when over-budget diff_body is supplied" do
+    oversized = String.duplicate("a", 35_000)
+
+    pr_input = %{
+      title: "refactor: big module edit",
+      body: "Cleanup",
+      diff_body: oversized,
+      files: [
+        %{path: "lib/zaimu_tomo_web/live/spending_live/index.ex", additions: 500, deletions: 100}
+      ]
+    }
+
+    facts = BlastRadius.analyze(pr_input)
+    state = JevClient.build_state(pr_input, facts)
+
+    assert facts.diff_complete? == false
+    assert facts.diff_truncated? == true
+    assert String.length(state["diff"]) <= 32_000
+    assert state["diff"] =~ "[TRUNCATED:"
+    assert state["metrics"]["diff_complete"] == false
+    assert state["metrics"]["diff_truncated"] == true
   end
 
   test "deserialize_assessment/1 validates and rehydrates JSON maps into atom-keyed structs" do

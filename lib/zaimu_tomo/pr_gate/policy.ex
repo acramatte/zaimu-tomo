@@ -30,6 +30,7 @@ defmodule ZaimuTomo.PrGate.Policy do
           :hard_hitl
           | :tier0_fast_path
           | :gray_zone_fail_closed
+          | :incomplete_diff_escalated
           | :jev_escalated
           | :jev_cleared
           | :tier2_rubric_required
@@ -118,7 +119,8 @@ defmodule ZaimuTomo.PrGate.Policy do
         "| Prod lines changed | #{facts.prod_lines_changed} |",
         "| Test lines deleted | #{facts.test_lines_deleted} |",
         "| Distinct prod contexts | #{facts.cross_context_count} |",
-        "| AST reverse dependents (direct / transitive) | #{facts.direct_dependents_count} / #{facts.transitive_dependents_count} |"
+        "| AST reverse dependents (direct / transitive) | #{facts.direct_dependents_count} / #{facts.transitive_dependents_count} |",
+        "| Diff evidence | #{format_diff_evidence(facts)} |"
       ]
       |> maybe_append_jev_section(verdict.jev)
       |> maybe_append_rubric_section(verdict.rubric)
@@ -132,18 +134,31 @@ defmodule ZaimuTomo.PrGate.Policy do
   defp decide_gray_zone(facts, {:ok, jev}, rubric_outcome, thresholds) do
     escalations = jev_escalations(jev, thresholds)
 
-    if escalations != [] do
-      %{
-        decision: :hitl_required,
-        tier: :jev_escalated,
-        needs_rubric: false,
-        reasons: escalations,
-        facts: facts,
-        jev: jev,
-        rubric: rubric_outcome
-      }
-    else
-      decide_after_jev_clearance(facts, jev, rubric_outcome, thresholds)
+    cond do
+      escalations != [] ->
+        %{
+          decision: :hitl_required,
+          tier: :jev_escalated,
+          needs_rubric: false,
+          reasons: maybe_prepend_incomplete(facts, escalations),
+          facts: facts,
+          jev: jev,
+          rubric: rubric_outcome
+        }
+
+      not Map.get(facts, :diff_complete?, true) ->
+        %{
+          decision: :hitl_required,
+          tier: :incomplete_diff_escalated,
+          needs_rubric: false,
+          reasons: ["incomplete_diff_evidence"],
+          facts: facts,
+          jev: jev,
+          rubric: rubric_outcome
+        }
+
+      true ->
+        decide_after_jev_clearance(facts, jev, rubric_outcome, thresholds)
     end
   end
 
@@ -311,6 +326,11 @@ defmodule ZaimuTomo.PrGate.Policy do
   defp add_if(list, true, item), do: [item | list]
   defp add_if(list, false, _item), do: list
 
+  defp maybe_prepend_incomplete(%{diff_complete?: false}, escalations),
+    do: ["incomplete_diff_evidence" | escalations]
+
+  defp maybe_prepend_incomplete(_facts, escalations), do: escalations
+
   # -- Markdown rendering helpers --
 
   defp decision_badge(:auto_merge), do: "AUTO-MERGE ELIGIBLE"
@@ -319,6 +339,21 @@ defmodule ZaimuTomo.PrGate.Policy do
 
   defp format_zones([]), do: "_none_"
   defp format_zones(zones), do: Enum.map_join(zones, ", ", &"`#{&1}`")
+
+  defp format_diff_evidence(%{diff_complete?: true}), do: "Complete"
+
+  defp format_diff_evidence(%{diff_complete?: false} = facts) do
+    omitted = Map.get(facts, :diff_omitted_files, [])
+
+    if omitted == [] do
+      "Incomplete / truncated"
+    else
+      preview = omitted |> Enum.take(4) |> Enum.join(", ")
+      "Incomplete (omitted/clipped: `#{preview}`)"
+    end
+  end
+
+  defp format_diff_evidence(_facts), do: "Complete"
 
   defp maybe_append_jev_section(lines, nil), do: lines
 
