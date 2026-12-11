@@ -215,6 +215,10 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
               <div class="name muted">Model</div>
               <div class="mono dim">{@typesafe_shadow["model"]}</div>
             </div>
+            <div :if={@typesafe_shadow["prompt_version"]} class="detail-row">
+              <div class="name muted">Prompt version</div>
+              <div class="mono dim">{@typesafe_shadow["prompt_version"]}</div>
+            </div>
             <div :if={@typesafe_shadow["max_error_probability"]} class="detail-row">
               <div class="name muted">Highest error probability</div>
               <div class="mono dim">

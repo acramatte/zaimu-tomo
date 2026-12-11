@@ -622,6 +622,7 @@ defmodule ZaimuTomo.Langfuse do
     Map.take(output, [
       "status",
       "model",
+      "prompt_version",
       "max_error_probability",
       "review_threshold",
       "error",

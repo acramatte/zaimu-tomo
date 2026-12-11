@@ -137,6 +137,7 @@ defmodule ZaimuTomo.TypeSafeVerification.Worker do
     [
       "status=#{shadow["status"]}",
       "model=#{shadow["model"]}",
+      "prompt_version=#{shadow["prompt_version"]}",
       "max_error_probability=#{shadow["max_error_probability"]}",
       "review_threshold=#{shadow["review_threshold"]}"
     ]
@@ -153,7 +154,8 @@ defmodule ZaimuTomo.TypeSafeVerification.Worker do
 
     %{
       "langfuse.observation.model.name" => Keyword.get(config, :model, "jev-latest"),
-      "gen_ai.request.model" => Keyword.get(config, :model, "jev-latest")
+      "gen_ai.request.model" => Keyword.get(config, :model, "jev-latest"),
+      "langfuse.observation.metadata.prompt_version" => TypeSafeClient.prompt_version()
     }
   end
 end
