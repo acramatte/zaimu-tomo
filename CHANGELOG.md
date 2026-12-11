@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.6.0](https://github.com/acramatte/zaimu-tomo/compare/v0.5.0...v0.6.0) (2026-12-11)
+
+
+### Features
+
+* add offline Jev review threshold calibration sweep ([7e661fa](https://github.com/acramatte/zaimu-tomo/commit/7e661facb33c8535dbe642352647ca745f54438a))
+* align Jev Noul questions and add live replay to sweep_jev ([73b8c70](https://github.com/acramatte/zaimu-tomo/commit/73b8c70efcecff435abe05679ff8a7e607fcaab7))
+* stamp prompt_version on TypeSafe Jev shadows and filter sweeps by revision ([#185](https://github.com/acramatte/zaimu-tomo/issues/185)) ([98dee5b](https://github.com/acramatte/zaimu-tomo/commit/98dee5b53492c09994b5b7837bb5220f3039bb74))
+
+
+### Bug Fixes
+
+* accept order/ticket/receipt IDs in Jev invoice_number check and report replay error breakdown ([39814d6](https://github.com/acramatte/zaimu-tomo/commit/39814d601b3e8e5dd22c0fbb1de0ac645d071ba4))
+* bump phoenix_live_view to 1.2.16 for CVE-2026-144442 ([27ef4f0](https://github.com/acramatte/zaimu-tomo/commit/27ef4f0dcbca24577d5c026f227d9648fda3a3a3))
+* pin OTP 28.5.0.10 and Elixir 1.20.5 in orb, CI, and Docker ([dba2de3](https://github.com/acramatte/zaimu-tomo/commit/dba2de341b19a373bd594a68cadc9898dc972860))
+* swap NousResearch prod models and harden verifier structured output ([1eb41d9](https://github.com/acramatte/zaimu-tomo/commit/1eb41d949c21a81444418bc12aad9d17496e1c5a))
+
 ## [0.5.0](https://github.com/acramatte/zaimu-tomo/compare/v0.4.0...v0.5.0) (2026-12-07)
 
 
