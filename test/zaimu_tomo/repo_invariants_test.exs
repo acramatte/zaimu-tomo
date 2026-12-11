@@ -2,7 +2,9 @@ for {mod, rel_path} <- [
       {ZaimuTomo.Credo.Check.NoLegacyHttpClient, "credo/checks/no_legacy_http_client.ex"},
       {ZaimuTomo.Credo.Check.NoHeroiconsModule, "credo/checks/no_heroicons_module.ex"},
       {ZaimuTomo.Credo.Check.SingleStatusWriter, "credo/checks/single_status_writer.ex"},
-      {ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce, "credo/checks/no_redundant_sql_coalesce.ex"}
+      {ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce, "credo/checks/no_redundant_sql_coalesce.ex"},
+      {ZaimuTomo.Credo.Check.NoDateTimeTermSort, "credo/checks/no_datetime_term_sort.ex"},
+      {ZaimuTomo.Credo.Check.NoSensitiveLogData, "credo/checks/no_sensitive_log_data.ex"}
     ],
     not Code.ensure_loaded?(mod) do
   Code.require_file(Path.expand("../../" <> rel_path, __DIR__))
@@ -16,10 +18,13 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   use ExUnit.Case, async: false
 
+  alias ZaimuTomo.Credo.Check.NoDateTimeTermSort
   alias ZaimuTomo.Credo.Check.NoHeroiconsModule
   alias ZaimuTomo.Credo.Check.NoLegacyHttpClient
   alias ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce
+  alias ZaimuTomo.Credo.Check.NoSensitiveLogData
   alias ZaimuTomo.Credo.Check.SingleStatusWriter
+  alias ZaimuTomo.PrGate.BlastRadius
 
   @repo_root Path.expand("../..", __DIR__)
 
@@ -527,6 +532,197 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         assert status == 0, "bash -n failed for #{rel}: #{output}"
       end
     end
+
+    test "NoDateTimeTermSort Credo check flags 2-arity Enum.sort_by on temporal fields and allows explicit comparators" do
+      bad_sort =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.BadDateSort do
+            def direct(rows), do: Enum.sort_by(rows, & &1.inserted_at)
+            def piped(rows), do: rows |> Enum.sort_by(& &1.date)
+          end
+          """,
+          "lib/zaimu_tomo/bad_date_sort.ex"
+        )
+
+      assert length(NoDateTimeTermSort.run(bad_sort, [])) == 2
+
+      good_sort =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.GoodDateSort do
+            def ordered(rows), do: rows |> Enum.sort_by(& &1.inserted_at, {:desc, DateTime})
+            def non_temporal(rows), do: Enum.sort_by(rows, & &1.currency)
+            def formatted(rows), do: Enum.sort_by(rows, &Date.to_iso8601(&1.date))
+          end
+          """,
+          "lib/zaimu_tomo/good_date_sort.ex"
+        )
+
+      assert NoDateTimeTermSort.run(good_sort, []) == []
+    end
+
+    test "NoSensitiveLogData Credo check flags Logger interpolation or metadata of sensitive fields" do
+      bad_logs =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.BadLogs do
+            require Logger
+
+            def leak(doc, ocr_markdown) do
+              Logger.info("doc \#{doc.content_sha256}")
+              Logger.warning("fail", ocr_markdown: ocr_markdown)
+            end
+          end
+          """,
+          "lib/zaimu_tomo/bad_logs.ex"
+        )
+
+      assert length(NoSensitiveLogData.run(bad_logs, [])) == 2
+
+      good_logs =
+        Credo.SourceFile.parse(
+          """
+          defmodule ZaimuTomo.GoodLogs do
+            require Logger
+
+            def safe(doc) do
+              Logger.info("doc processed", document_id: doc.id)
+              Logger.error("missing_api_key")
+            end
+          end
+          """,
+          "lib/zaimu_tomo/good_logs.ex"
+        )
+
+      assert NoSensitiveLogData.run(good_logs, []) == []
+    end
+
+    test "new migrations keep zero-downtime forward-only safety unless marked # migration-safe:" do
+      for sample <- [
+            "rename table(:documents), :filepath, to: :object_key",
+            "rename(table(:t), to: table(:t2))",
+            "remove :status",
+            "remove(:description, :string)",
+            "drop table(:legacy_rows)",
+            "drop_if_exists table(:legacy_rows)"
+          ] do
+        assert destructive_migration_ops(sample) != [],
+               "Expected AST check to flag destructive migration op in: #{sample}"
+      end
+
+      for safe <- [
+            "create table(:items) do\n  add :name, :string\nend",
+            "drop index(:items, [:name])",
+            "drop constraint(:items, :items_check)"
+          ] do
+        assert destructive_migration_ops(safe) == [],
+               "Did not expect AST check to flag safe migration op in: #{safe}"
+      end
+
+      migrations = Path.wildcard(Path.join(@repo_root, "priv/repo/migrations/*.exs"))
+
+      for migration <- migrations,
+          base = Path.basename(migration),
+          [_, ts] = Regex.run(~r/^(\d+)_/, base),
+          String.to_integer(ts) >= 20_261_210_000_000 do
+        content = File.read!(migration)
+
+        unless String.contains?(content, "# migration-safe:") do
+          hits = destructive_migration_ops(content)
+
+          assert hits == [],
+                 "#{base} contains destructive migration ops #{inspect(hits)} without `# migration-safe:` rationale"
+        end
+      end
+    end
+
+    test "PR Gate self-protects every safety-net file and runs trusted workflow_run from default branch" do
+      safety_net_files = [
+        ".github/workflows/ci.yml",
+        ".github/workflows/pr-gate.yml",
+        ".credo.exs",
+        "credo/checks/single_status_writer.ex",
+        "credo/checks/no_datetime_term_sort.ex",
+        "credo/checks/no_sensitive_log_data.ex",
+        "test/zaimu_tomo/repo_invariants_test.exs",
+        "lib/zaimu_tomo/pr_gate/policy.ex",
+        "lib/zaimu_tomo/pr_gate/blast_radius.ex",
+        "lib/zaimu_tomo/pr_gate/dependency_diff.ex",
+        "lib/zaimu_tomo/pr_gate/dependency_graph.ex",
+        "lib/zaimu_tomo/pr_gate/diff_assembler.ex",
+        "lib/zaimu_tomo/pr_gate/jev_client.ex",
+        "lib/zaimu_tomo/pr_gate.ex",
+        "lib/mix/tasks/zaimu_tomo.pr_gate.ex"
+      ]
+
+      for path <- safety_net_files do
+        zone = BlastRadius.classify_zone(path)
+
+        assert zone == :safety_net,
+               "Expected #{path} to classify as :safety_net, got #{inspect(zone)}"
+
+        assert zone in BlastRadius.hard_hitl_zones()
+      end
+
+      for path <- ["config/test.exs", "test/test_helper.exs", "test/support/data_case.ex"] do
+        zone = BlastRadius.classify_zone(path)
+
+        assert zone == :test_infra,
+               "Expected #{path} to classify as :test_infra, got #{inspect(zone)}"
+
+        assert zone in BlastRadius.hard_hitl_zones()
+      end
+
+      pr_gate_yml = File.read!(Path.join(@repo_root, ".github/workflows/pr-gate.yml"))
+      stripped_yml = strip_elixir_comments(pr_gate_yml)
+
+      refute String.contains?(stripped_yml, "pull_request_target")
+      refute stripped_yml =~ ~r/^\s*pull_request:/m
+      assert stripped_yml =~ ~r/^\s*workflow_run:/m
+      assert stripped_yml =~ ~r/^\s*concurrency:/m
+      assert stripped_yml =~ "ref: ${{ github.event.repository.default_branch }}"
+      refute String.contains?(stripped_yml, "pull_request.head")
+      assert pr_gate_yml =~ "environment: pr-hitl-approval"
+      assert stripped_yml =~ "Short-circuit draft PR without paid AI inference"
+      assert stripped_yml =~ "Short-circuit failed CI without paid AI inference"
+      assert stripped_yml =~ "--rubric-error"
+      refute stripped_yml =~ ~r/zaimu_tomo\.rubric_review[\s\S]*?--pr-body-file/
+
+      ci_yml = File.read!(Path.join(@repo_root, ".github/workflows/ci.yml"))
+      stripped_ci = strip_elixir_comments(ci_yml)
+      assert stripped_ci =~ ~r/^\s*concurrency:/m
+      assert stripped_ci =~ "ready_for_review"
+
+      blast_radius_src =
+        File.read!(Path.join(@repo_root, "lib/zaimu_tomo/pr_gate/blast_radius.ex"))
+
+      assert String.contains?(blast_radius_src, "--no-ext-diff")
+      assert String.contains?(blast_radius_src, "--no-textconv")
+      assert String.contains?(blast_radius_src, "core.hooksPath=/dev/null")
+    end
+  end
+
+  defp destructive_migration_ops(source) do
+    ast = Code.string_to_quoted!(source, warn_on_unnecessary_quotes: false)
+
+    ast
+    |> Macro.prewalk([], fn
+      {op, meta, [{:table, _, _} | _]} = node, acc when op in [:drop, :drop_if_exists] ->
+        {node, [{op, meta[:line]} | acc]}
+
+      {op, meta, args} = node, acc
+      when op in [:remove, :remove_if_exists] and is_list(args) and args != [] ->
+        {node, [{op, meta[:line]} | acc]}
+
+      {:rename, meta, args} = node, acc when is_list(args) and length(args) >= 2 ->
+        {node, [{:rename, meta[:line]} | acc]}
+
+      node, acc ->
+        {node, acc}
+    end)
+    |> elem(1)
+    |> Enum.reverse()
   end
 
   defp strip_elixir_comments(source) do
