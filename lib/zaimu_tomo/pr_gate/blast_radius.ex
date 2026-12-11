@@ -45,7 +45,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   @cross_context_threshold 3
   @transitive_dependent_threshold 15
   @lockfile_patch_max_lines 200
-  @test_deletion_fast_path_limit 15
+  @test_deletion_fast_path_limit 0
   @default_max_diff_chars 16_000
 
   @type zone ::
@@ -233,7 +233,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
       per_file_dependents: metrics.per_file_dependents,
       lib_without_tests?:
         Enum.any?(paths, &String.starts_with?(&1, "lib/")) and metrics.test_files_count == 0,
-      significant_test_deletions?: metrics.test_lines_deleted >= @test_deletion_fast_path_limit
+      significant_test_deletions?: metrics.test_lines_deleted > @test_deletion_fast_path_limit
     }
   end
 
@@ -269,6 +269,25 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     |> Enum.sort()
   end
 
+  @doc "Summarizes Hex package version deltas from a `mix.lock` unified diff patch."
+  @spec summarize_lockfile_patch(String.t() | nil) :: String.t()
+  def summarize_lockfile_patch(nil), do: ""
+
+  def summarize_lockfile_patch(patch) when is_binary(patch) do
+    lines = diff_changed_lines(patch)
+    removed = extract_lock_versions(lines, "-")
+    added = extract_lock_versions(lines, "+")
+
+    removed
+    |> Map.keys()
+    |> Kernel.++(Map.keys(added))
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.map_join("\n", fn pkg ->
+      "  #{pkg}: #{Map.get(removed, pkg, "new")} -> #{Map.get(added, pkg, "removed")}"
+    end)
+  end
+
   @doc "Collects changed file stats, dependency patches, and bounded diff from git."
   @spec collect_from_git(Path.t(), String.t(), String.t(), pos_integer()) ::
           {:ok, map()} | {:error, term()}
@@ -292,13 +311,34 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
            ) do
       status_map = parse_name_status(status_raw)
       files = parse_numstat(numstat_raw, status_map, repo_root, range)
+      diff_with_lock = append_lockfile_summary(diff_raw, files)
 
       {:ok,
        %{
          files: files,
-         diff_body: truncate_diff(diff_raw, max_diff_chars)
+         diff_body: truncate_diff(diff_with_lock, max_diff_chars)
        }}
     end
+  end
+
+  defp append_lockfile_summary(diff_raw, files) do
+    with %{patch: patch} when is_binary(patch) <- Enum.find(files, &(&1.path == "mix.lock")),
+         summary when summary != "" <- summarize_lockfile_patch(patch) do
+      diff_raw <> "\n--- mix.lock (summarized package version deltas)\n" <> summary <> "\n"
+    else
+      _ -> diff_raw
+    end
+  end
+
+  defp extract_lock_versions(lines, sign) do
+    lines
+    |> Enum.filter(&String.starts_with?(&1, sign))
+    |> Enum.reduce(%{}, fn line, acc ->
+      case Regex.run(~r/"([a-z0-9_]+)":\s*\{:hex,\s*:[a-z0-9_]+,\s*"([^"]+)"/, line) do
+        [_, pkg, ver] -> Map.put(acc, pkg, ver)
+        _ -> acc
+      end
+    end)
   end
 
   # -- Risk zone matchers --
@@ -592,7 +632,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
         {true, :lockfile_patch_bump}
 
       Enum.all?(zones, &(&1 in [:tests_only, :docs_and_meta])) and
-          m.test_lines_deleted < @test_deletion_fast_path_limit ->
+          m.test_lines_deleted == 0 ->
         {true, :additive_tests_only}
 
       true ->

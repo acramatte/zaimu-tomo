@@ -140,4 +140,69 @@ defmodule ZaimuTomo.PrGate.JevClientTest do
                )
     end
   end
+
+  test "assembles bounded fallback diff from file patches and summarizes mix.lock deltas" do
+    pr_input = %{
+      title: "chore(deps): bump patch updates",
+      body: "Routine bump.",
+      files: [
+        %{
+          path: "mix.exs",
+          additions: 1,
+          deletions: 1,
+          patch: "@@ -1 +1 @@\n- {:req_llm, \"~> 1.30\"}\n+ {:req_llm, \"~> 1.31\"}"
+        },
+        %{
+          path: "mix.lock",
+          additions: 1,
+          deletions: 1,
+          patch:
+            "-  \"req_llm\": {:hex, :req_llm, \"1.30.0\", \"aaa\", [:mix], [], \"hexpm\", \"bbb\"},\n+  \"req_llm\": {:hex, :req_llm, \"1.31.0\", \"ccc\", [:mix], [], \"hexpm\", \"ddd\"},"
+        },
+        %{path: "assets/package-lock.json", additions: 10, deletions: 10, patch: "ignored"}
+      ]
+    }
+
+    facts = BlastRadius.analyze(pr_input)
+    state = JevClient.build_state(pr_input, facts)
+
+    assert state["diff"] =~ "--- mix.exs"
+    assert state["diff"] =~ "--- mix.lock (summarized package version deltas)"
+    assert state["diff"] =~ "  req_llm: 1.30.0 -> 1.31.0"
+    refute state["diff"] =~ "assets/package-lock.json"
+  end
+
+  test "deserialize_assessment/1 validates and rehydrates JSON maps into atom-keyed structs" do
+    json_map = %{
+      "model" => "jev-1.14.0",
+      "usage" => %{"input_tokens" => 500, "output_tokens" => 120, "total_tokens" => 620},
+      "blast_radius" => %{
+        "score" => 0.9,
+        "confidence" => 0.85,
+        "probabilities" => %{"0" => 0.4, "1" => 0.5, "2" => 0.1, "3" => 0.0}
+      },
+      "hidden_risk" => 0.12,
+      "test_integrity_risk" => 0.04,
+      "intent_mismatch" => 0.05,
+      "recommended_gate" => %{
+        "choice" => "ai_rubric_review",
+        "confidence" => 0.72,
+        "probabilities" => %{
+          "auto_merge" => 0.2,
+          "ai_rubric_review" => 0.72,
+          "human_review" => 0.08
+        }
+      }
+    }
+
+    assert {:ok, jev} = JevClient.deserialize_assessment(json_map)
+    assert jev.model == "jev-1.14.0"
+    assert jev.usage.total_tokens == 620
+    assert jev.blast_radius.score == 0.9
+    assert_in_delta jev.blast_radius.normalized_score, 0.3, 0.0001
+    assert jev.recommended_gate.choice == "ai_rubric_review"
+
+    assert {:error, :invalid_response} = JevClient.deserialize_assessment(%{"hidden_risk" => 2.0})
+    assert {:error, :invalid_response} = JevClient.deserialize_assessment(nil)
+  end
 end

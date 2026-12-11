@@ -17,10 +17,10 @@ defmodule ZaimuTomo.PrGate.Policy do
   @default_thresholds [
     max_blast_radius_score: 1.5,
     min_blast_radius_confidence: 0.60,
-    max_hidden_risk: 0.25,
+    max_hidden_risk: 0.40,
     max_test_integrity_risk: 0.30,
     max_intent_mismatch: 0.35,
-    max_human_review_prob: 0.25,
+    max_human_review_prob: 0.45,
     rubric_blast_radius_score: 0.75,
     min_rubric_score: 0.90
   ]

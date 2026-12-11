@@ -11,6 +11,8 @@ defmodule ZaimuTomo.PrGate.JevClient do
     * `recommended_gate` (`:choice` across `auto_merge`, `ai_rubric_review`, `human_review`)
   """
 
+  alias ZaimuTomo.PrGate.BlastRadius
+
   @default_base_url "https://api.typesafe.ai"
   @default_model "jev-latest"
   @max_diff_chars 16_000
@@ -112,7 +114,7 @@ defmodule ZaimuTomo.PrGate.JevClient do
   def build_state(pr_input, facts) do
     title = to_string(Map.get(pr_input, :title) || Map.get(pr_input, "title") || "")
     body = to_string(Map.get(pr_input, :body) || Map.get(pr_input, "body") || "")
-    diff_body = to_string(Map.get(pr_input, :diff_body) || Map.get(pr_input, "diff_body") || "")
+    diff_body = resolve_diff_body(pr_input)
 
     %{
       "title" => title,
@@ -133,12 +135,83 @@ defmodule ZaimuTomo.PrGate.JevClient do
     }
   end
 
+  @doc "Rehydrates a serialized Jev assessment map (e.g. from `--jev-json`) into atom keys."
+  @spec deserialize_assessment(map()) :: {:ok, map()} | {:error, :invalid_response}
+  def deserialize_assessment(map) when is_map(map) do
+    with {:ok, blast_radius} <-
+           deserialize_blast_radius(get_key(map, :blast_radius, "blast_radius")),
+         {:ok, hidden_risk} <- validate_prob(get_key(map, :hidden_risk, "hidden_risk")),
+         {:ok, test_risk} <-
+           validate_prob(get_key(map, :test_integrity_risk, "test_integrity_risk")),
+         {:ok, intent} <- validate_prob(get_key(map, :intent_mismatch, "intent_mismatch")),
+         {:ok, gate} <- deserialize_gate(get_key(map, :recommended_gate, "recommended_gate")) do
+      {:ok,
+       %{
+         model: get_key(map, :model, "model"),
+         usage: normalize_usage(get_key(map, :usage, "usage")),
+         blast_radius: blast_radius,
+         hidden_risk: hidden_risk,
+         test_integrity_risk: test_risk,
+         intent_mismatch: intent,
+         recommended_gate: gate
+       }}
+    end
+  end
+
+  def deserialize_assessment(_), do: {:error, :invalid_response}
+
+  defp resolve_diff_body(pr_input) do
+    raw = to_string(Map.get(pr_input, :diff_body) || Map.get(pr_input, "diff_body") || "")
+
+    if String.trim(raw) != "" do
+      raw
+    else
+      pr_input
+      |> get_files_field()
+      |> assemble_diff_from_files()
+    end
+  end
+
+  defp get_files_field(pr_input) do
+    Map.get(pr_input, :files) || Map.get(pr_input, "files") || []
+  end
+
+  defp assemble_diff_from_files(files) when is_list(files) do
+    files
+    |> Enum.map(&format_file_diff/1)
+    |> Enum.reject(&(&1 == ""))
+    |> Enum.join("\n")
+  end
+
+  defp assemble_diff_from_files(_), do: ""
+
+  defp format_file_diff(file) when is_map(file) do
+    path = to_string(Map.get(file, :path) || Map.get(file, "path") || "")
+    patch = Map.get(file, :patch) || Map.get(file, "patch")
+    format_file_diff(path, patch)
+  end
+
+  defp format_file_diff("assets/package-lock.json", _patch), do: ""
+
+  defp format_file_diff("mix.lock", patch) when is_binary(patch) do
+    case BlastRadius.summarize_lockfile_patch(patch) do
+      "" -> ""
+      summary -> "--- mix.lock (summarized package version deltas)\n" <> summary
+    end
+  end
+
+  defp format_file_diff(path, patch) when is_binary(patch) and patch != "" do
+    "--- #{path}\n#{patch}"
+  end
+
+  defp format_file_diff(_path, _patch), do: ""
+
   defp build_request_options(api_key, opts) do
     [
       api_key: api_key,
       base_url: Keyword.get(opts, :base_url, @default_base_url),
       receive_timeout: Keyword.get(opts, :receive_timeout, 30_000),
-      total_timeout: Keyword.get(opts, :total_timeout, 15_000),
+      total_timeout: Keyword.get(opts, :total_timeout, 30_000),
       max_retries: Keyword.get(opts, :max_retries, 0),
       req_http_options: Keyword.get(opts, :req_http_options, [])
     ]
@@ -153,6 +226,39 @@ defmodule ZaimuTomo.PrGate.JevClient do
 
   defp model_spec(model) when is_binary(model) do
     if String.starts_with?(model, "typesafe:"), do: model, else: "typesafe:#{model}"
+  end
+
+  defp deserialize_blast_radius(br) when is_map(br) do
+    parse_score(%{
+      "type" => "score",
+      "score" => get_key(br, :score, "score"),
+      "confidence" => get_key(br, :confidence, "confidence"),
+      "probabilities" => get_key(br, :probabilities, "probabilities")
+    })
+  end
+
+  defp deserialize_blast_radius(_), do: {:error, :invalid_response}
+
+  defp deserialize_gate(gate) when is_map(gate) do
+    parse_choice(%{
+      "type" => "choice",
+      "choice" => get_key(gate, :choice, "choice"),
+      "confidence" => get_key(gate, :confidence, "confidence"),
+      "probabilities" => get_key(gate, :probabilities, "probabilities")
+    })
+  end
+
+  defp deserialize_gate(_), do: {:error, :invalid_response}
+
+  defp validate_prob(v) when is_number(v) and v >= 0 and v <= 1, do: {:ok, v / 1}
+  defp validate_prob(_), do: {:error, :invalid_response}
+
+  defp get_key(map, atom_key, string_key) do
+    cond do
+      Map.has_key?(map, atom_key) -> Map.get(map, atom_key)
+      Map.has_key?(map, string_key) -> Map.get(map, string_key)
+      true -> nil
+    end
   end
 
   defp parse_response(%ReqLLM.Response{object: answers} = response) when is_map(answers) do

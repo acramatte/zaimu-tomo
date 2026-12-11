@@ -222,6 +222,47 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
       assert "cross_context_count=3>=3" in cross_ctx.hard_hitl_reasons
     end
 
+    test "allows strictly 0-deletion test PRs on fast path and rejects even 5 deleted test lines",
+         %{graph: graph} do
+      additive =
+        BlastRadius.analyze(
+          %{
+            title: "test: cover terminal-write row lock",
+            files: [%{path: "test/zaimu_tomo/currency_test.exs", additions: 162, deletions: 0}]
+          },
+          graph: graph
+        )
+
+      assert additive.fast_path_eligible?
+      assert additive.fast_path_reason == :additive_tests_only
+      refute additive.significant_test_deletions?
+
+      weakening =
+        BlastRadius.analyze(
+          %{
+            title: "test: tweak assertions",
+            files: [%{path: "test/zaimu_tomo/currency_test.exs", additions: 2, deletions: 5}]
+          },
+          graph: graph
+        )
+
+      refute weakening.fast_path_eligible?
+      assert weakening.significant_test_deletions?
+    end
+
+    test "summarizes Hex package version deltas from mix.lock patches" do
+      patch = """
+      -  "req_llm": {:hex, :req_llm, "1.30.0", "aaa", [:mix], [], "hexpm", "bbb"},
+      +  "req_llm": {:hex, :req_llm, "1.31.0", "ccc", [:mix], [], "hexpm", "ddd"},
+      -  "ssl_verify_fun": {:hex, :ssl_verify_fun, "1.1.8", "eee", [:make], [], "hexpm", "fff"},
+      +  "ssl_verify_fun": {:hex, :ssl_verify_fun, "1.1.9", "ggg", [:make], [], "hexpm", "hhh"},
+      """
+
+      summary = BlastRadius.summarize_lockfile_patch(patch)
+      assert summary == "  req_llm: 1.30.0 -> 1.31.0\n  ssl_verify_fun: 1.1.8 -> 1.1.9"
+      assert BlastRadius.summarize_lockfile_patch(nil) == ""
+    end
+
     test "collects diffs cleanly from local git history" do
       assert {:ok, git_ctx} = BlastRadius.collect_from_git(@repo_root, "HEAD~1", "HEAD")
       assert is_list(git_ctx.files)

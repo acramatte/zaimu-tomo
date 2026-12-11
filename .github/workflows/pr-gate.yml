@@ -99,12 +99,14 @@ jobs:
               --output-md /tmp/rubric_review.md
 
             if [ -s /tmp/rubric_result.json ]; then
+              cp /tmp/pr_gate.json /tmp/pr_gate_jev.json
               mix zaimu_tomo.pr_gate \
                 --base "${{ github.event.pull_request.base.sha }}" \
                 --head "${{ github.event.pull_request.head.sha }}" \
                 --title "$PR_TITLE" \
                 --body-file /tmp/pr_body.md \
                 --author "${{ github.event.pull_request.user.login }}" \
+                --jev-json /tmp/pr_gate_jev.json \
                 --rubric-json /tmp/rubric_result.json \
                 --output-json /tmp/pr_gate.json \
                 --output-md /tmp/pr_gate.md

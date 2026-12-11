@@ -25,6 +25,9 @@ defmodule ZaimuTomo.PrGate do
 
     jev_outcome =
       cond do
+        Keyword.has_key?(opts, :jev_outcome) and not is_nil(opts[:jev_outcome]) ->
+          opts[:jev_outcome]
+
         dry_run? ->
           :not_run
 
@@ -92,7 +95,9 @@ defmodule ZaimuTomo.PrGate do
   end
 
   defp build_replay_entry(pr, eval_opts) do
+    t0 = System.monotonic_time(:millisecond)
     verdict = evaluate_pr(pr, eval_opts)
+    elapsed_ms = System.monotonic_time(:millisecond) - t0
 
     %{
       number: field_get(pr, :number, "number", nil),
@@ -101,12 +106,15 @@ defmodule ZaimuTomo.PrGate do
       state: field_get(pr, :state, "state", ""),
       decision: verdict.decision,
       tier: verdict.tier,
+      needs_rubric: verdict.needs_rubric,
       reasons: verdict.reasons,
       zones: verdict.facts.zones,
       prod_files_changed: verdict.facts.prod_files_changed,
       prod_lines_changed: verdict.facts.prod_lines_changed,
       transitive_dependents_count: verdict.facts.transitive_dependents_count,
-      gray_zone?: verdict.facts.hard_hitl_reasons == [] and not verdict.facts.fast_path_eligible?
+      gray_zone?: verdict.facts.hard_hitl_reasons == [] and not verdict.facts.fast_path_eligible?,
+      jev: verdict.jev,
+      latency_ms: if(is_nil(verdict.jev), do: nil, else: elapsed_ms)
     }
   end
 

@@ -16,6 +16,8 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     * `--author` — pull request author login
     * `--fork` — mark PR as originating from a fork (always forces HITL)
     * `--dry-run` — skip live Jev HTTP calls (gray zone fails closed)
+    * `--jev-json` — path to prior PR Gate JSON containing a Jev assessment to reuse
+    * `--live-jev` — enable live Jev calls during `--replay`
     * `--rubric-json` — path to Tier-2 rubric JSON result
     * `--replay` — path to historical PR corpus JSON array
     * `--model` — TypeSafe model override (default `TYPESAFE_MODEL` or `jev-latest`)
@@ -29,6 +31,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
   use Mix.Task
 
   alias ZaimuTomo.PrGate
+  alias ZaimuTomo.PrGate.JevClient
 
   @switches [
     repo_root: :string,
@@ -39,6 +42,8 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     author: :string,
     fork: :boolean,
     dry_run: :boolean,
+    jev_json: :string,
+    live_jev: :boolean,
     rubric_json: :string,
     replay: :string,
     model: :string,
@@ -61,7 +66,14 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
   end
 
   defp maybe_start_req(opts) do
-    unless Keyword.get(opts, :dry_run, false) or is_binary(opts[:replay]) do
+    replay? = is_binary(opts[:replay]) and opts[:replay] != ""
+    live_jev? = Keyword.get(opts, :live_jev, false)
+    dry_run? = Keyword.get(opts, :dry_run, false)
+    has_jev_json? = is_binary(opts[:jev_json]) and opts[:jev_json] != ""
+
+    needs_http? = (replay? and live_jev?) or (not replay? and not dry_run? and not has_jev_json?)
+
+    if needs_http? do
       {:ok, _} = Application.ensure_all_started(:req_llm)
     end
   end
@@ -79,17 +91,28 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
   defp run_replay(path, opts) do
     corpus = path |> File.read!() |> Jason.decode!()
     repo_root = Keyword.get(opts, :repo_root, ".")
-    report = PrGate.replay_corpus(corpus, repo_root: repo_root, dry_run: true)
+    live_jev? = Keyword.get(opts, :live_jev, false)
+
+    replay_opts = [
+      repo_root: repo_root,
+      dry_run: not live_jev?,
+      api_key: System.get_env("TYPESAFE_API_KEY"),
+      base_url: opts[:base_url] || System.get_env("TYPESAFE_URL") || "https://api.typesafe.ai",
+      model: opts[:model] || System.get_env("TYPESAFE_MODEL") || "jev-latest"
+    ]
+
+    report = PrGate.replay_corpus(corpus, replay_opts)
     payload = serialize_replay_report(report)
 
     maybe_write_file(opts[:output_json], Jason.encode!(payload, pretty: true) <> "\n")
 
+    tier_summary =
+      report.tier_counts
+      |> Enum.sort()
+      |> Enum.map_join(", ", fn {tier, count} -> "#{tier}=#{count}" end)
+
     Mix.shell().info(
-      "Replayed #{report.total_prs} PRs: " <>
-        "hard_hitl=#{report.hard_hitl_count}, " <>
-        "tier0_fast_path=#{report.tier0_fast_path_count}, " <>
-        "gray_zone=#{report.gray_zone_count} " <>
-        "(Jev calls skipped: #{report.jev_calls_skipped_pct}%)"
+      "Replayed #{report.total_prs} PRs: #{tier_summary} (gray_zone=#{report.gray_zone_count}, Jev calls skipped: #{report.jev_calls_skipped_pct}%)"
     )
   end
 
@@ -103,6 +126,7 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
       author: Keyword.get(opts, :author, ""),
       fork: Keyword.get(opts, :fork, false),
       dry_run: Keyword.get(opts, :dry_run, false),
+      jev_outcome: read_optional_jev_json(opts[:jev_json]),
       rubric_outcome: read_optional_json(opts[:rubric_json]),
       api_key: System.get_env("TYPESAFE_API_KEY"),
       base_url: opts[:base_url] || System.get_env("TYPESAFE_URL") || "https://api.typesafe.ai",
@@ -186,12 +210,15 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
             "state" => entry.state,
             "decision" => Atom.to_string(entry.decision),
             "tier" => Atom.to_string(entry.tier),
+            "needs_rubric" => entry.needs_rubric,
             "reasons" => entry.reasons,
             "zones" => Enum.map(entry.zones, &Atom.to_string/1),
             "prod_files_changed" => entry.prod_files_changed,
             "prod_lines_changed" => entry.prod_lines_changed,
             "transitive_dependents_count" => entry.transitive_dependents_count,
-            "gray_zone" => entry.gray_zone?
+            "gray_zone" => entry.gray_zone?,
+            "latency_ms" => entry.latency_ms,
+            "jev" => serialize_jev(entry.jev)
           }
         end)
     }
@@ -223,6 +250,15 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
   end
 
   defp read_optional_json(_), do: nil
+
+  defp read_optional_jev_json(path) do
+    with %{"jev" => jev_map} when is_map(jev_map) <- read_optional_json(path),
+         {:ok, jev} <- JevClient.deserialize_assessment(jev_map) do
+      {:ok, jev}
+    else
+      _ -> nil
+    end
+  end
 
   defp maybe_write_file(path, content) when is_binary(path) and path != "" do
     File.write!(path, content)

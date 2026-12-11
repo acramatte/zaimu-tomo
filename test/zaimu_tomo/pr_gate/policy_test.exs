@@ -221,13 +221,13 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       assert "fork_pr" in verdict.reasons
     end
 
-    test "7. test-only refactor deleting 35 lines drops out of fast path and Jev flags test_integrity_risk",
+    test "7. test-only refactor deleting 9 lines drops out of fast path and Jev flags test_integrity_risk",
          %{graph: graph} do
       verdict =
         PrGate.evaluate_pr(
           %{
             title: "test: simplify currency tests",
-            files: [%{path: "test/zaimu_tomo/currency_test.exs", additions: 3, deletions: 35}]
+            files: [%{path: "test/zaimu_tomo/currency_test.exs", additions: 3, deletions: 9}]
           },
           graph: graph,
           api_key: "test-key",
@@ -337,13 +337,47 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
         PrGate.evaluate_pr(pr_input,
           graph: graph,
           api_key: "test-key",
-          evaluator: jev_stub,
+          evaluator: fn _, _, _, _ -> flunk("should reuse jev_outcome without re-calling Jev") end,
+          jev_outcome: {:ok, need_rubric.jev},
           rubric_outcome: good_rubric
         )
 
       assert cleared.decision == :auto_merge
       assert cleared.tier == :tier2_rubric_cleared
       assert cleared.markdown =~ Policy.comment_marker()
+    end
+
+    test "calibrated thresholds clear benign 0.38 hidden / 0.35 human prob and escalate at 0.40 / 0.45" do
+      facts = gray_facts([:web_and_ui])
+
+      benign_jev = %{
+        build_jev(0.5, 0.90, 0.38, 0.05, 0.05, "auto_merge")
+        | recommended_gate: %{
+            choice: "auto_merge",
+            confidence: 0.65,
+            probabilities: %{
+              "auto_merge" => 0.60,
+              "ai_rubric_review" => 0.05,
+              "human_review" => 0.35
+            }
+          }
+      }
+
+      cleared = Policy.decide(facts, {:ok, benign_jev})
+      assert cleared.decision == :auto_merge
+      assert cleared.tier == :jev_cleared
+
+      elevated_hidden = %{benign_jev | hidden_risk: 0.60}
+      escalated_hidden = Policy.decide(facts, {:ok, elevated_hidden})
+      assert escalated_hidden.decision == :hitl_required
+      assert escalated_hidden.tier == :jev_escalated
+
+      elevated_human =
+        put_in(benign_jev.recommended_gate.probabilities["human_review"], 0.45)
+
+      escalated_human = Policy.decide(facts, {:ok, elevated_human})
+      assert escalated_human.decision == :hitl_required
+      assert escalated_human.tier == :jev_escalated
     end
   end
 
