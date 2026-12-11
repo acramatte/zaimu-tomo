@@ -466,7 +466,9 @@ defmodule ZaimuTomo.Datasets.Exporters do
     |> List.last()
   end
 
-  defp diff_fields(candidate, ground_truth, record) do
+  @doc false
+  @spec diff_fields(map(), map(), map()) :: [String.t()]
+  def diff_fields(candidate, ground_truth, record) do
     strict_free_text? = get_in(record, ["label", "human_thumbs"]) == false
 
     Enum.filter(@invoice_fields, fn field ->

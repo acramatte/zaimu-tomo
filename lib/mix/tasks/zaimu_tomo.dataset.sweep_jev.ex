@@ -1,0 +1,90 @@
+defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
+  @moduledoc """
+  Runs an offline threshold calibration sweep for TypeSafe Jev shadow
+  verification against an exported `canonical.jsonl` or `eval/*.jsonl` dataset.
+
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --splits train,validation
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/exports/eval/representative.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --from-s3 --version v001 --thresholds 0.2,0.25,0.3,0.35,0.4,0.7
+
+  Local `--input` runs completely offline without booting Postgres or the web
+  endpoint; `--from-s3` and `--s3-key` boot the application to read from object
+  storage.
+
+  ## Options
+
+    * `--input` — local path to `canonical.jsonl` or `eval/*.jsonl`.
+    * `--from-s3` — read `datasets/<version>/canonical.jsonl` from object storage
+      (requires `--version`).
+    * `--s3-key` — read an explicit S3 key (for example
+      `datasets/v001/exports/eval/representative.jsonl`).
+    * `--version` — dataset version tag (required with `--from-s3`).
+    * `--splits` — comma-separated split filter (`train,validation`, `test`, or
+      `all`; default `all`).
+    * `--thresholds` — comma-separated candidate thresholds in `0..1`.
+    * `--focus-threshold` — threshold in `0..1` used for per-field metrics and
+      missed/false-positive diagnostics (default: best F2 threshold).
+    * `--case-limit` — max missed errors and false positives printed (default `15`).
+    * `--output-json` — optional path to write the full sweep report as JSON.
+  """
+  @shortdoc "Sweeps Jev review thresholds offline against an exported dataset"
+
+  use Mix.Task
+
+  alias ZaimuTomo.Datasets.JevThresholdSweep
+  alias ZaimuTomo.Release
+
+  @usage """
+  usage: mix zaimu_tomo.dataset.sweep_jev \
+  (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
+  [--splits LIST] [--thresholds LIST] [--focus-threshold FLOAT] \
+  [--case-limit N] [--output-json PATH]
+  """
+
+  @switches [
+    input: :string,
+    from_s3: :boolean,
+    s3_key: :string,
+    version: :string,
+    splits: :string,
+    thresholds: :string,
+    focus_threshold: :string,
+    case_limit: :integer,
+    output_json: :string
+  ]
+
+  @impl Mix.Task
+  def run(args) do
+    case OptionParser.parse(args, strict: @switches) do
+      {opts, [], []} ->
+        dispatch(opts)
+
+      _ ->
+        Mix.raise(@usage)
+    end
+  end
+
+  defp dispatch(opts) do
+    cond do
+      Keyword.get(opts, :from_s3, false) or is_binary(Keyword.get(opts, :s3_key)) ->
+        Release.sweep_jev_thresholds!(opts)
+
+      is_binary(Keyword.get(opts, :input)) ->
+        run_local(opts)
+
+      true ->
+        Mix.raise(@usage)
+    end
+  end
+
+  defp run_local(opts) do
+    case JevThresholdSweep.sweep(opts) do
+      {:ok, report} ->
+        IO.puts(JevThresholdSweep.format_report(report))
+
+      {:error, reason} ->
+        Mix.raise("jev threshold sweep failed: #{inspect(reason)}")
+    end
+  end
+end

@@ -1,0 +1,496 @@
+defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
+  use ExUnit.Case, async: false
+
+  import ExUnit.CaptureIO
+
+  alias Mix.Tasks.ZaimuTomo.Dataset.SweepJev
+  alias ZaimuTomo.Datasets.JevThresholdSweep
+  alias ZaimuTomo.Storage
+
+  @tag :tmp_dir
+  test "sweeps canonical.jsonl, compares against LLM verifier, computes per-field stats, and writes JSON without PII",
+       %{tmp_dir: tmp_dir} do
+    canonical_path = Path.join(tmp_dir, "canonical.jsonl")
+    json_path = Path.join(tmp_dir, "sweep.json")
+
+    records = [
+      # Doc 1 (train): Mistral-like currency error — Jev 0.73, Verifier rejected
+      canonical_record(1, "train",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth:
+          invoice(4, "USD", "2026-12-01", "MSTRL-1", "Secret Vendor Alpha", "API fees"),
+        run_output: invoice(4, "CHF", "2026-12-01", "MSTRL-1", "Secret Vendor Alpha", "API fees"),
+        verifier_status: "rejected",
+        field_probabilities: %{
+          "amount_to_pay_cents" => 0.21,
+          "currency" => 0.73,
+          "invoice_date" => 0.04,
+          "invoice_number" => 0.02,
+          "issuer" => 0.05,
+          "reason_for_payment" => 0.09
+        }
+      ),
+      # Doc 2 (validation): TCS-like invoice_number error — Jev 0.34, Verifier rejected
+      canonical_record(2, "validation",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(3200, "CHF", "2026-11-24", "50015729240", "TCS", "Membership"),
+        run_output: invoice(3200, "CHF", "2026-11-24", "103.794.041", "TCS", "Membership"),
+        verifier_status: "rejected",
+        field_probabilities: %{
+          "amount_to_pay_cents" => 0.04,
+          "currency" => 0.03,
+          "invoice_date" => 0.04,
+          "invoice_number" => 0.34,
+          "issuer" => 0.03,
+          "reason_for_payment" => 0.09
+        }
+      ),
+      # Doc 3 (test): Galaxus-like reason_for_payment error — Jev 0.32 (+ amount 0.51), Verifier rejected
+      canonical_record(3, "test",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(23_813, "CHF", "2026-10-28", "208896683", "Galaxus", "Babycook"),
+        run_output:
+          invoice(
+            23_813,
+            "CHF",
+            "2026-10-28",
+            "208896683",
+            "Galaxus",
+            "Invoice for products and services"
+          ),
+        verifier_status: "rejected",
+        field_probabilities: %{
+          "amount_to_pay_cents" => 0.51,
+          "currency" => 0.03,
+          "invoice_date" => 0.05,
+          "invoice_number" => 0.05,
+          "issuer" => 0.03,
+          "reason_for_payment" => 0.32
+        }
+      ),
+      # Doc 4 (train): clean approved invoice with harmless reason paraphrase (human_thumbs: true)
+      canonical_record(4, "train",
+        review_status: "approved",
+        human_thumbs: true,
+        ground_truth: invoice(8800, "CHF", "2026-10-06", "INV-4", "ZVV", "Travelcard"),
+        run_output: invoice(8800, "CHF", "2026-10-06", "INV-4", "ZVV", "Transit pass"),
+        verifier_status: "verified",
+        field_probabilities: %{
+          "amount_to_pay_cents" => 0.05,
+          "currency" => 0.02,
+          "invoice_date" => 0.04,
+          "invoice_number" => 0.03,
+          "issuer" => 0.03,
+          "reason_for_payment" => 0.08
+        }
+      ),
+      # Doc 5 (test): clean approved paid-receipt causing a 0.42 false alarm on amount
+      canonical_record(5, "test",
+        review_status: "approved",
+        human_thumbs: true,
+        ground_truth: invoice(5000, "CHF", "2026-10-10", "INV-5", "Coop", "Groceries"),
+        run_output: invoice(5000, "CHF", "2026-10-10", "INV-5", "Coop", "Groceries"),
+        verifier_status: "verified",
+        field_probabilities: %{
+          "amount_to_pay_cents" => 0.42,
+          "currency" => 0.02,
+          "invoice_date" => 0.03,
+          "invoice_number" => 0.04,
+          "issuer" => 0.02,
+          "reason_for_payment" => 0.06
+        }
+      ),
+      # Skipped: rejected review (no ground truth)
+      canonical_record(6, "train",
+        review_status: "rejected",
+        ground_truth: nil,
+        run_output: invoice(100, "CHF", "2026-10-01", "INV-6", "Test", "Fee"),
+        field_probabilities: %{"amount_to_pay_cents" => 0.1}
+      ),
+      # Skipped: ocr_faithful: false
+      canonical_record(7, "train",
+        review_status: "approved",
+        ocr_faithful: false,
+        ground_truth: invoice(100, "CHF", "2026-10-01", "INV-7", "Test", "Fee"),
+        run_output: invoice(100, "CHF", "2026-10-01", "INV-7", "Test", "Fee"),
+        field_probabilities: %{"amount_to_pay_cents" => 0.1}
+      ),
+      # Skipped: missing Jev shadow
+      canonical_record(8, "train",
+        review_status: "approved",
+        ground_truth: invoice(100, "CHF", "2026-10-01", "INV-8", "Test", "Fee"),
+        run_output: invoice(100, "CHF", "2026-10-01", "INV-8", "Test", "Fee"),
+        typesafe_shadow: nil
+      ),
+      # Skipped: failed Jev shadow
+      canonical_record(9, "train",
+        review_status: "approved",
+        ground_truth: invoice(100, "CHF", "2026-10-01", "INV-9", "Test", "Fee"),
+        run_output: invoice(100, "CHF", "2026-10-01", "INV-9", "Test", "Fee"),
+        typesafe_shadow: %{"status" => "verification_failed", "error" => "timeout"}
+      ),
+      # Skipped: shadow missing field_probabilities
+      canonical_record(10, "train",
+        review_status: "approved",
+        ground_truth: invoice(100, "CHF", "2026-10-01", "INV-10", "Test", "Fee"),
+        run_output: invoice(100, "CHF", "2026-10-01", "INV-10", "Test", "Fee"),
+        typesafe_shadow: %{"status" => "verified", "max_error_probability" => 0.1}
+      )
+    ]
+
+    write_jsonl(canonical_path, records)
+
+    assert {:ok, report} =
+             JevThresholdSweep.sweep(
+               input: canonical_path,
+               thresholds: [0.20, 0.30, 0.50, 0.70],
+               output_json: json_path
+             )
+
+    assert report.total_records == 10
+    assert report.evaluated_count == 5
+    assert report.positive_count == 3
+    assert report.negative_count == 2
+    assert report.models == ["jev-1.14.0"]
+    assert report.recorded_thresholds == [0.7]
+
+    assert report.skipped == %{
+             split_filtered: 0,
+             no_ground_truth: 1,
+             ocr_unfaithful: 1,
+             no_jev_shadow: 1,
+             jev_failed: 1,
+             no_field_probabilities: 1
+           }
+
+    by_t = Map.new(report.thresholds, &{&1.threshold, &1})
+
+    # At 0.70: only Doc 1 (0.73) is flagged; Docs 2 & 3 are missed (FN=2)
+    assert by_t[0.70].tp == 1
+    assert by_t[0.70].fn_count == 2
+    assert by_t[0.70].fp == 0
+    assert by_t[0.70].tn == 2
+    assert_in_delta by_t[0.70].recall, 1 / 3, 1.0e-6
+    assert_in_delta by_t[0.70].verifier_agreement, 3 / 5, 1.0e-6
+
+    # At 0.30: all 3 errors caught (TP=3, FN=0), Doc 5 flagged (FP=1, TN=1)
+    assert by_t[0.30].tp == 3
+    assert by_t[0.30].fn_count == 0
+    assert by_t[0.30].fp == 1
+    assert by_t[0.30].tn == 1
+    assert_in_delta by_t[0.30].recall, 1.0, 1.0e-6
+    assert_in_delta by_t[0.30].precision, 0.75, 1.0e-6
+    assert_in_delta by_t[0.30].fpr, 0.5, 1.0e-6
+    assert_in_delta by_t[0.30].verifier_agreement, 4 / 5, 1.0e-6
+
+    # Best F2 picks 0.30 (higher threshold than 0.20 with identical TP/FP)
+    assert report.recommended_threshold == 0.30
+    assert report.focus_threshold == 0.30
+
+    # Baseline LLM verifier caught all 3 with 0 false positives
+    assert report.verifier_baseline.evaluated_count == 5
+    assert report.verifier_baseline.tp == 3
+    assert report.verifier_baseline.fn_count == 0
+    assert report.verifier_baseline.fp == 0
+    assert report.verifier_baseline.tn == 2
+
+    # Per-field breakdown flags amount_to_pay_cents clean_max=0.51 and invoice_number err_min=0.34
+    per_field = Map.new(report.per_field, &{&1.field, &1})
+    assert per_field["amount_to_pay_cents"].error_count == 0
+    assert per_field["amount_to_pay_cents"].clean_max == 0.51
+    assert per_field["invoice_number"].error_count == 1
+    assert per_field["invoice_number"].error_min == 0.34
+    assert per_field["reason_for_payment"].error_count == 1
+    assert per_field["reason_for_payment"].error_min == 0.32
+    assert per_field["currency"].error_count == 1
+    assert per_field["currency"].error_min == 0.73
+
+    assert report.missed_errors == []
+    assert [%{document_id: 5, flagged_fields: ["amount_to_pay_cents"]}] = report.false_positives
+
+    # Formatted text & JSON report contain no PII (vendor names / OCR text)
+    formatted = JevThresholdSweep.format_report(report)
+    assert formatted =~ "Jev Threshold Calibration Sweep"
+    assert formatted =~ "LLM Ver"
+    assert formatted =~ "Recommended threshold (best F2): 0.30"
+    refute formatted =~ "Secret Vendor Alpha"
+    refute formatted =~ "OCR markdown"
+
+    json_body = File.read!(json_path)
+    decoded = Jason.decode!(json_body)
+    assert decoded["recommended_threshold"] == 0.30
+    assert decoded["evaluated_count"] == 5
+    refute json_body =~ "Secret Vendor Alpha"
+  end
+
+  @tag :tmp_dir
+  test "reads exported eval/*.jsonl rows, filters splits, and tracks unscored optional-field errors",
+       %{
+         tmp_dir: tmp_dir
+       } do
+    eval_path = Path.join(tmp_dir, "representative.jsonl")
+
+    rows = [
+      # Test split: omitted optional reason_for_payment was actually an error (unscored by Jev)
+      %{
+        "document_id" => 101,
+        "split" => "test",
+        "ocr_faithful" => true,
+        "expected_verdict" => "rejected",
+        "expected_field_issues" => ["reason_for_payment"],
+        "baseline_verifier" => %{"status" => "rejected", "field_issues" => ["reason_for_payment"]},
+        "baseline_jev" => %{
+          "status" => "verified",
+          "model" => "jev-1.14.0",
+          "review_threshold" => 0.7,
+          "max_error_probability" => 0.12,
+          "field_probabilities" => %{
+            "amount_to_pay_cents" => 0.12,
+            "currency" => 0.02,
+            "invoice_date" => 0.03,
+            "invoice_number" => 0.04,
+            "issuer" => 0.05
+          }
+        }
+      },
+      # Test split: clean invoice
+      %{
+        "document_id" => 102,
+        "split" => "test",
+        "ocr_faithful" => true,
+        "expected_verdict" => "verified",
+        "expected_field_issues" => [],
+        "baseline_verifier" => %{"status" => "verified", "field_issues" => []},
+        "baseline_jev" => %{
+          "status" => "verified",
+          "model" => "jev-1.14.0",
+          "review_threshold" => 0.7,
+          "max_error_probability" => 0.08,
+          "field_probabilities" => %{
+            "amount_to_pay_cents" => 0.08,
+            "currency" => 0.02,
+            "invoice_date" => 0.03,
+            "issuer" => 0.04
+          }
+        }
+      },
+      # Validation split: filtered out when splits: "test"
+      %{
+        "document_id" => 103,
+        "split" => "validation",
+        "ocr_faithful" => true,
+        "expected_verdict" => "verified",
+        "expected_field_issues" => [],
+        "baseline_verifier" => %{"status" => "verified"},
+        "baseline_jev" => %{
+          "status" => "verified",
+          "field_probabilities" => %{"amount_to_pay_cents" => 0.05}
+        }
+      },
+      # Test split: ocr_faithful: false -> skipped
+      %{
+        "document_id" => 104,
+        "split" => "test",
+        "ocr_faithful" => false,
+        "expected_verdict" => nil,
+        "expected_field_issues" => nil,
+        "baseline_jev" => %{
+          "status" => "verified",
+          "field_probabilities" => %{"amount_to_pay_cents" => 0.05}
+        }
+      }
+    ]
+
+    write_jsonl(eval_path, rows)
+
+    assert {:ok, report} =
+             JevThresholdSweep.sweep(
+               input: eval_path,
+               splits: "test",
+               thresholds: "0.10,0.30",
+               focus_threshold: "0.25"
+             )
+
+    assert report.splits_filter == ["test"]
+    assert report.evaluated_count == 2
+    assert report.skipped.split_filtered == 1
+    assert report.skipped.ocr_unfaithful == 1
+
+    # focus_threshold 0.25 is injected into the sorted threshold list
+    assert Enum.map(report.thresholds, & &1.threshold) == [0.10, 0.25, 0.30]
+    assert report.focus_threshold == 0.25
+
+    reason_stats = Enum.find(report.per_field, &(&1.field == "reason_for_payment"))
+    assert reason_stats.error_count == 1
+    assert reason_stats.unscored_errors == 1
+    assert reason_stats.fn_count == 1
+    assert reason_stats.error_min == nil
+    assert [%{document_id: 101}] = report.missed_errors
+  end
+
+  test "reads canonical and eval JSONL objects from S3 via --from-s3 and --s3-key" do
+    key = "datasets/v099/canonical.jsonl"
+
+    record =
+      canonical_record(201, "train",
+        review_status: "approved",
+        ground_truth: invoice(1000, "CHF", "2026-10-01", "INV-201", "Migros", "Groceries"),
+        run_output: invoice(1000, "CHF", "2026-10-01", "INV-201", "Migros", "Groceries"),
+        field_probabilities: %{"amount_to_pay_cents" => 0.04, "currency" => 0.02}
+      )
+
+    assert {:ok, ^key} = Storage.put_object(key, Jason.encode!(record) <> "\n")
+
+    assert {:ok, report} = JevThresholdSweep.sweep(from_s3: true, version: "v099")
+    assert report.source == "s3://#{key}"
+    assert report.evaluated_count == 1
+    assert report.positive_count == 0
+    assert report.recommended_threshold == nil
+    assert JevThresholdSweep.format_report(report) =~ "no ground-truth error cases"
+
+    assert {:ok, report_by_key} = JevThresholdSweep.sweep(s3_key: key)
+    assert report_by_key.evaluated_count == 1
+  end
+
+  test "handles empty eligible datasets and validates options cleanly" do
+    assert {:ok, empty_report} = JevThresholdSweep.evaluate_records([])
+    assert empty_report.evaluated_count == 0
+    assert empty_report.recommended_threshold == nil
+    assert JevThresholdSweep.format_report(empty_report) =~ "No eligible records"
+
+    assert {:error, :missing_input} = JevThresholdSweep.sweep([])
+    assert {:error, :missing_version} = JevThresholdSweep.sweep(from_s3: true)
+
+    assert {:error, {:invalid_version, ".."}} =
+             JevThresholdSweep.sweep(from_s3: true, version: "..")
+
+    assert {:error, {:invalid_splits, ["bogus"]}} =
+             JevThresholdSweep.evaluate_records([], splits: "bogus")
+
+    assert {:error, {:invalid_thresholds, "1.5"}} =
+             JevThresholdSweep.evaluate_records([], thresholds: "1.5")
+
+    assert {:error, {:invalid_focus_threshold, "nope"}} =
+             JevThresholdSweep.evaluate_records([], focus_threshold: "nope")
+  end
+
+  @tag :tmp_dir
+  test "mix zaimu_tomo.dataset.sweep_jev runs offline on a local JSONL file and rejects invalid CLI args",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "canonical.jsonl")
+
+    record =
+      canonical_record(301, "validation",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(500, "USD", "2026-11-01", "INV-301", "Mistral", "API"),
+        run_output: invoice(500, "CHF", "2026-11-01", "INV-301", "Mistral", "API"),
+        field_probabilities: %{"currency" => 0.73, "amount_to_pay_cents" => 0.10}
+      )
+
+    write_jsonl(path, [record])
+
+    output =
+      capture_io(fn ->
+        SweepJev.run([
+          "--input",
+          path,
+          "--splits",
+          "validation",
+          "--thresholds",
+          "0.3,0.7"
+        ])
+      end)
+
+    assert output =~ "Jev Threshold Calibration Sweep"
+    assert output =~ "evaluated: 1 / 1 (1 with errors, 0 clean)"
+    assert output =~ "0.70"
+
+    assert_raise Mix.Error, ~r/usage: mix zaimu_tomo\.dataset\.sweep_jev/, fn ->
+      SweepJev.run([])
+    end
+  end
+
+  defp write_jsonl(path, rows) do
+    File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
+  end
+
+  defp invoice(cents, currency, date, number, issuer, reason) do
+    %{
+      "amount_to_pay_cents" => cents,
+      "currency" => currency,
+      "invoice_date" => date,
+      "invoice_number" => number,
+      "issuer" => issuer,
+      "reason_for_payment" => reason
+    }
+  end
+
+  defp canonical_record(doc_id, split, opts) do
+    review_status = Keyword.get(opts, :review_status, "approved")
+    gt_val = Keyword.get(opts, :ground_truth)
+    run_output = Keyword.get(opts, :run_output)
+    verifier_status = Keyword.get(opts, :verifier_status, "verified")
+
+    shadow =
+      case Keyword.fetch(opts, :typesafe_shadow) do
+        {:ok, explicit} ->
+          explicit
+
+        :error ->
+          probs = Keyword.fetch!(opts, :field_probabilities)
+
+          %{
+            "status" =>
+              if(Enum.any?(probs, fn {_k, v} -> v >= 0.7 end),
+                do: "needs_review",
+                else: "verified"
+              ),
+            "model" => "jev-1.14.0",
+            "review_threshold" => 0.7,
+            "max_error_probability" => probs |> Map.values() |> Enum.max(),
+            "field_probabilities" => probs
+          }
+      end
+
+    %{
+      "dataset_schema_version" => 1,
+      "document_type" => "invoice",
+      "document_id" => doc_id,
+      "inputs" => %{
+        "currency_hint" => "CHF",
+        "ocr" => %{"markdown" => "OCR markdown for #{doc_id}"}
+      },
+      "ground_truth" => %{
+        "extracted_faithful" => gt_val,
+        "booked_values" => gt_val,
+        "field_diff" => []
+      },
+      "label" => %{
+        "quality" => if(review_status == "rejected", do: "rejected", else: "gold_reviewed"),
+        "review_status" => review_status,
+        "human_thumbs" => Keyword.get(opts, :human_thumbs, true),
+        "ocr_faithful" => Keyword.get(opts, :ocr_faithful, true),
+        "error_tags" => []
+      },
+      "processing_runs" => [
+        %{
+          "extracted_content_id" => doc_id * 10,
+          "status" => "success",
+          "trace_id" => "trace-#{doc_id}",
+          "extraction" => %{"output" => run_output},
+          "verification" => %{"status" => verifier_status, "field_issues" => []},
+          "typesafe_shadow" => shadow
+        }
+      ],
+      "grouping" => %{
+        "issuer_norm" => "issuer-#{doc_id}",
+        "split" => split,
+        "challenge_eval" => false
+      }
+    }
+  end
+end
