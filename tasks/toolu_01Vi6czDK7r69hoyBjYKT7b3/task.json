@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01Vi6czDK7r69hoyBjYKT7b3",
+  "agent_id": "a644c0e153fd8649f",
+  "subagent_type": "general-purpose",
+  "task_description": "Audit PR domain tests",
+  "token_usage": {
+    "input_tokens": 50,
+    "cache_creation_tokens": 210510,
+    "cache_read_tokens": 3728614,
+    "output_tokens": 50766,
+    "api_call_count": 25
+  },
+  "started_at": "2026-12-09T14:31:15.40350862+01:00",
+  "completed_at": "2026-12-09T14:39:08.610815729+01:00"
+}

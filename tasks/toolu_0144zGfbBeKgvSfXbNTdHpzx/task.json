@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_0144zGfbBeKgvSfXbNTdHpzx",
+  "agent_id": "ab1f2581ce2403e3c",
+  "subagent_type": "general-purpose",
+  "task_description": "Review LLM, tracing, schemas",
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 169210,
+    "cache_read_tokens": 4995727,
+    "output_tokens": 40652,
+    "api_call_count": 42
+  },
+  "started_at": "2026-12-09T14:31:15.349387735+01:00",
+  "completed_at": "2026-12-09T14:37:46.222808248+01:00"
+}

@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01HFKzKy65dW4v9WUyj6eWZe",
+  "agent_id": "a02b99d53d893225f",
+  "subagent_type": "general-purpose",
+  "task_description": "Review PR web layer",
+  "token_usage": {
+    "input_tokens": 22,
+    "cache_creation_tokens": 119274,
+    "cache_read_tokens": 805214,
+    "output_tokens": 27030,
+    "api_call_count": 11
+  },
+  "started_at": "2026-12-09T14:31:15.351195554+01:00",
+  "completed_at": "2026-12-09T14:35:36.148814036+01:00"
+}
