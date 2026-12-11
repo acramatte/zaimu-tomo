@@ -7,6 +7,7 @@ defmodule ZaimuTomo.Release do
 
   alias ZaimuTomo.Datasets.Builder, as: DatasetBuilder
   alias ZaimuTomo.Datasets.Exporters, as: DatasetExporters
+  alias ZaimuTomo.Datasets.JevThresholdSweep
   alias ZaimuTomo.Datasets.LangfusePublisher
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.Storage.{Migration, Verification}
@@ -84,6 +85,19 @@ defmodule ZaimuTomo.Release do
 
       {:error, reason} ->
         raise "langfuse dataset publish failed: #{inspect(reason)}"
+    end
+  end
+
+  def sweep_jev_thresholds!(opts \\ []) do
+    start_app()
+
+    case JevThresholdSweep.sweep(opts) do
+      {:ok, report} ->
+        IO.puts(JevThresholdSweep.format_report(report))
+        report
+
+      {:error, reason} ->
+        raise "jev threshold sweep failed: #{inspect(reason)}"
     end
   end
 
