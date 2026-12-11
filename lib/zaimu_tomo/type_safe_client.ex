@@ -335,7 +335,7 @@ defmodule ZaimuTomo.TypeSafeClient do
   end
 
   defp review_threshold(config) do
-    case Keyword.get(config, :review_threshold, 0.7) do
+    case Keyword.get(config, :review_threshold, 0.5) do
       threshold when is_number(threshold) and threshold >= 0 and threshold <= 1 ->
         {:ok, threshold / 1}
 

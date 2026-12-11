@@ -71,7 +71,7 @@ if config_env() != :test do
   typesafe_api_key = System.get_env("TYPESAFE_API_KEY")
 
   typesafe_review_threshold =
-    case Float.parse(System.get_env("TYPESAFE_REVIEW_THRESHOLD", "0.7")) do
+    case Float.parse(System.get_env("TYPESAFE_REVIEW_THRESHOLD", "0.5")) do
       {threshold, ""} when threshold >= 0 and threshold <= 1 ->
         threshold
 

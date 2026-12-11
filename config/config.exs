@@ -40,7 +40,7 @@ config :zaimu_tomo, :typesafe,
   api_key: nil,
   base_url: "https://api.typesafe.ai",
   model: "jev-latest",
-  review_threshold: 0.7,
+  review_threshold: 0.5,
   receive_timeout: 30_000,
   total_timeout: 10_000,
   max_retries: 0

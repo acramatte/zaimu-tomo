@@ -75,7 +75,7 @@ env:
     LANGFUSE_BASE_URL: <%= ENV.fetch("LANGFUSE_BASE_URL", "https://cloud.langfuse.com") %>
     TYPESAFE_URL: <%= ENV.fetch("TYPESAFE_URL", "https://api.typesafe.ai") %>
     TYPESAFE_MODEL: <%= ENV.fetch("TYPESAFE_MODEL", "jev-latest") %>
-    TYPESAFE_REVIEW_THRESHOLD: <%= ENV.fetch("TYPESAFE_REVIEW_THRESHOLD", "0.7") %>
+    TYPESAFE_REVIEW_THRESHOLD: <%= ENV.fetch("TYPESAFE_REVIEW_THRESHOLD", "0.5") %>
     TYPESAFE_RECEIVE_TIMEOUT: <%= ENV.fetch("TYPESAFE_RECEIVE_TIMEOUT", "30000") %>
     TYPESAFE_TOTAL_TIMEOUT: <%= ENV.fetch("TYPESAFE_TOTAL_TIMEOUT", "10000") %>
     TYPESAFE_MAX_RETRIES: <%= ENV.fetch("TYPESAFE_MAX_RETRIES", "0") %>
