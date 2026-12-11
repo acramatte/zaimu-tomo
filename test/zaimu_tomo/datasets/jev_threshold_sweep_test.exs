@@ -414,6 +414,141 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     end
   end
 
+  @tag :tmp_dir
+  test "replays eligible records (including older rows without shadows), saves replayed JSONL, and tracks failures",
+       %{tmp_dir: tmp_dir} do
+    input_path = Path.join(tmp_dir, "canonical.jsonl")
+    saved_path = Path.join(tmp_dir, "replayed.jsonl")
+
+    records = [
+      # Doc 401: previously had NO Jev shadow, real currency error
+      canonical_record(401, "train",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(4, "USD", "2026-12-01", "INV-401", "Mistral", "OCR API"),
+        run_output: invoice(4, "CHF", "2026-12-01", "INV-401", "Mistral", "OCR API"),
+        typesafe_shadow: nil
+      ),
+      # Doc 402: previously had noisy 0.65 currency FP, clean after replay
+      canonical_record(402, "train",
+        review_status: "approved",
+        ground_truth: invoice(3200, "CHF", "2026-11-24", "INV-402", "TCS", "Membership"),
+        run_output: invoice(3200, "CHF", "2026-11-24", "INV-402", "TCS", "Membership"),
+        field_probabilities: %{"currency" => 0.65, "amount_to_pay_cents" => 0.10}
+      ),
+      # Doc 403: replay returns transient timeout -> recorded as jev_failed
+      canonical_record(403, "validation",
+        review_status: "approved",
+        ground_truth: invoice(1000, "CHF", "2026-11-01", "INV-403", "Coop", "Groceries"),
+        run_output: invoice(1000, "CHF", "2026-11-01", "INV-403", "Coop", "Groceries"),
+        typesafe_shadow: nil
+      ),
+      # Doc 404: filtered out by split -> never replayed
+      canonical_record(404, "test",
+        review_status: "approved",
+        ground_truth: invoice(500, "CHF", "2026-11-02", "INV-404", "SBB", "Ticket"),
+        run_output: invoice(500, "CHF", "2026-11-02", "INV-404", "SBB", "Ticket"),
+        typesafe_shadow: nil
+      )
+    ]
+
+    write_jsonl(input_path, records)
+
+    replay_fun = fn markdown, candidate, _hint ->
+      cond do
+        markdown =~ "401" ->
+          {:ok,
+           %{
+             "status" => "needs_review",
+             "model" => "jev-1.14.0",
+             "review_threshold" => 0.7,
+             "max_error_probability" => 0.92,
+             "field_issues" => "currency",
+             "field_probabilities" => %{
+               "amount_to_pay_cents" => 0.04,
+               "currency" => 0.92,
+               "invoice_date" => 0.02,
+               "invoice_number" => 0.02,
+               "issuer" => 0.02,
+               "reason_for_payment" => 0.03
+             },
+             "usage" => %{input_tokens: 100, output_tokens: 6}
+           }}
+
+        markdown =~ "402" and candidate["currency"] == "CHF" ->
+          {:ok,
+           %{
+             "status" => "verified",
+             "model" => "jev-1.14.0",
+             "review_threshold" => 0.7,
+             "max_error_probability" => 0.08,
+             "field_probabilities" => %{
+               "amount_to_pay_cents" => 0.04,
+               "currency" => 0.08,
+               "invoice_date" => 0.02,
+               "invoice_number" => 0.02,
+               "issuer" => 0.02,
+               "reason_for_payment" => 0.03
+             }
+           }}
+
+        markdown =~ "403" ->
+          {:error, :timeout}
+      end
+    end
+
+    assert {:ok, report} =
+             JevThresholdSweep.sweep(
+               input: input_path,
+               splits: "train,validation",
+               thresholds: [0.30, 0.70],
+               replay: true,
+               concurrency: 2,
+               save_replay: saved_path,
+               replay_fun: replay_fun
+             )
+
+    assert report.replay == %{attempted: 3, succeeded: 2, failed: 1, saved_path: saved_path}
+    assert report.evaluated_count == 2
+    assert report.positive_count == 1
+    assert report.negative_count == 1
+    assert report.skipped.jev_failed == 1
+    assert report.skipped.split_filtered == 1
+    assert report.recommended_threshold == 0.70
+
+    formatted = JevThresholdSweep.format_report(report)
+    assert formatted =~ "replay: 3 records evaluated live (2 ok, 1 failed)"
+    assert formatted =~ saved_path
+
+    # Re-running offline on the saved replay JSONL produces identical metrics without calling Jev
+    assert {:ok, offline_report} =
+             JevThresholdSweep.sweep(
+               input: saved_path,
+               splits: "train,validation",
+               thresholds: [0.30, 0.70]
+             )
+
+    assert offline_report.replay == nil
+    assert offline_report.evaluated_count == 2
+    assert offline_report.recommended_threshold == 0.70
+    assert offline_report.skipped.jev_failed == 1
+  end
+
+  test "returns clear errors when replay is requested without TypeSafe config or invalid concurrency" do
+    original = Application.fetch_env!(:zaimu_tomo, :typesafe)
+    Application.put_env(:zaimu_tomo, :typesafe, enabled: false)
+    on_exit(fn -> Application.put_env(:zaimu_tomo, :typesafe, original) end)
+
+    assert {:error, :typesafe_not_configured} =
+             JevThresholdSweep.evaluate_records([], replay: true)
+
+    assert {:error, {:invalid_concurrency, 0}} =
+             JevThresholdSweep.evaluate_records([], concurrency: 0)
+
+    assert {:error, {:invalid_concurrency, 99}} =
+             JevThresholdSweep.evaluate_records([], concurrency: 99)
+  end
+
   defp write_jsonl(path, rows) do
     File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
   end

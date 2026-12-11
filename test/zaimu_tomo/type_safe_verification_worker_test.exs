@@ -36,7 +36,7 @@ defmodule ZaimuTomo.TypeSafeVerificationWorkerTest do
 
         answers =
           Map.new(questions, fn {id, _question} ->
-            {id, %{"type" => "boolean", "probability" => 0.1}}
+            {id, %{"type" => "boolean", "probability" => 0.9}}
           end)
 
         {:ok,

@@ -1,16 +1,19 @@
 defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   @moduledoc """
   Runs an offline threshold calibration sweep for TypeSafe Jev shadow
-  verification against an exported `canonical.jsonl` or `eval/*.jsonl` dataset.
+  verification against an exported `canonical.jsonl` or `eval/*.jsonl` dataset,
+  with an optional `--replay` mode to re-score records live through the current
+  `ZaimuTomo.TypeSafeClient` questions.
 
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --splits train,validation
-      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/exports/eval/representative.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --replay --save-replay tmp/v001_replayed.jsonl
       mix zaimu_tomo.dataset.sweep_jev --from-s3 --version v001 --thresholds 0.2,0.25,0.3,0.35,0.4,0.7
 
-  Local `--input` runs completely offline without booting Postgres or the web
-  endpoint; `--from-s3` and `--s3-key` boot the application to read from object
-  storage.
+  Local `--input` runs without booting Postgres or the web endpoint; `--replay`
+  loads runtime config (`TYPESAFE_API_KEY`, `TYPESAFE_MODEL`, `TYPESAFE_URL`)
+  and starts `:req_llm` only. `--from-s3` and `--s3-key` boot the application
+  to read from object storage.
 
   ## Options
 
@@ -26,9 +29,15 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--focus-threshold` — threshold in `0..1` used for per-field metrics and
       missed/false-positive diagnostics (default: best F2 threshold).
     * `--case-limit` — max missed errors and false positives printed (default `15`).
+    * `--replay` — re-score eligible records live via `ZaimuTomo.TypeSafeClient`
+      (requires `TYPESAFE_API_KEY` in the environment).
+    * `--model` — optional TypeSafe model override when `--replay` is set.
+    * `--concurrency` — parallel replay workers (`1..16`, default `4`).
+    * `--save-replay` — optional path to save the replayed JSONL records so
+      follow-up sweeps can run offline.
     * `--output-json` — optional path to write the full sweep report as JSON.
   """
-  @shortdoc "Sweeps Jev review thresholds offline against an exported dataset"
+  @shortdoc "Sweeps Jev review thresholds offline (or via live replay) against a dataset"
 
   use Mix.Task
 
@@ -39,7 +48,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   usage: mix zaimu_tomo.dataset.sweep_jev \
   (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
   [--splits LIST] [--thresholds LIST] [--focus-threshold FLOAT] \
-  [--case-limit N] [--output-json PATH]
+  [--case-limit N] [--replay] [--model MODEL] [--concurrency N] \
+  [--save-replay PATH] [--output-json PATH]
   """
 
   @switches [
@@ -51,6 +61,10 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     thresholds: :string,
     focus_threshold: :string,
     case_limit: :integer,
+    replay: :boolean,
+    model: :string,
+    concurrency: :integer,
+    save_replay: :string,
     output_json: :string
   ]
 
@@ -79,12 +93,26 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   end
 
   defp run_local(opts) do
+    if Keyword.get(opts, :replay, false) do
+      prepare_replay_runtime()
+    end
+
     case JevThresholdSweep.sweep(opts) do
       {:ok, report} ->
         IO.puts(JevThresholdSweep.format_report(report))
 
+      {:error, :typesafe_not_configured} ->
+        Mix.raise(
+          "jev threshold sweep replay requires TYPESAFE_API_KEY to be set in the environment"
+        )
+
       {:error, reason} ->
         Mix.raise("jev threshold sweep failed: #{inspect(reason)}")
     end
+  end
+
+  defp prepare_replay_runtime do
+    Mix.Task.run("app.config")
+    {:ok, _started} = Application.ensure_all_started(:req_llm)
   end
 end

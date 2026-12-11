@@ -23,19 +23,20 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     on_exit(fn -> Application.put_env(:zaimu_tomo, :typesafe, original_config) end)
   end
 
-  test "evaluates structured invoice state" do
+  test "evaluates structured invoice state with decimal amount and converts support to error probability" do
     Req.Test.expect(@req_stub, fn conn ->
       request = conn |> Req.Test.raw_body() |> Jason.decode!()
 
       assert request["state"]["ocr_markdown"] == "Invoice INV-42 from Example Ltd for CHF 12.00"
       assert request["state"]["currency_hint"] == "CHF"
       assert request["state"]["extracted"]["amount_to_pay_cents"] == 1200
+      assert request["state"]["extracted"]["amount_to_pay"] == "12.00"
       assert request["state"]["extracted"]["invoice_number"] == "INV-42"
 
       assert Map.keys(request["questions"]) |> Enum.sort() ==
-               ~w(amount_wrong currency_wrong invoice_date_wrong invoice_number_wrong issuer_wrong reason_for_payment_wrong)
+               ~w(amount_supported currency_supported invoice_date_supported invoice_number_supported issuer_supported reason_for_payment_supported)
 
-      json_response(conn, answers_response(%{"invoice_date_wrong" => 0.2}))
+      json_response(conn, answers_response(%{"invoice_date_supported" => 0.8}))
     end)
 
     assert {:ok, shadow} =
@@ -54,11 +55,42 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     assert shadow["usage"].total_tokens == 126
   end
 
+  test "formats zero and negative credit-note cents cleanly as decimal strings and honors config overrides" do
+    test_pid = self()
+
+    put_evaluator(fn model, state, questions, _options ->
+      send(test_pid, {:evaluated, model, state["extracted"]["amount_to_pay"]})
+
+      answers =
+        Map.new(questions, fn {id, _question} ->
+          {id, %{"type" => "boolean", "probability" => 0.95}}
+        end)
+
+      {:ok,
+       %ReqLLM.Response{
+         id: "eval-test",
+         model: "jev-1.14.0",
+         context: ReqLLM.Context.new(),
+         object: answers,
+         usage: %{}
+       }}
+    end)
+
+    for {cents, expected} <- [{0, "0.00"}, {4, "0.04"}, {-4, "-0.04"}, {-23_813, "-238.13"}] do
+      data = %{extracted_data() | amount_to_pay_cents: cents}
+
+      assert {:ok, %{"model" => "jev-1.14.0", "max_error_probability" => 0.05}} =
+               TypeSafeClient.verify_extraction("OCR markdown", data, "CHF", model: "jev-1.14.0")
+
+      assert_received {:evaluated, "typesafe:jev-1.14.0", ^expected}
+    end
+  end
+
   test "flags fields whose error probability meets the review threshold" do
     Req.Test.expect(@req_stub, fn conn ->
       json_response(
         conn,
-        answers_response(%{"amount_wrong" => 0.91, "issuer_wrong" => 0.75})
+        answers_response(%{"amount_supported" => 0.09, "issuer_supported" => 0.25})
       )
     end)
 
@@ -73,11 +105,11 @@ defmodule ZaimuTomo.TypeSafeClientTest do
   test "omits the speculative invoice-number judgment when no number was extracted" do
     Req.Test.expect(@req_stub, fn conn ->
       request = conn |> Req.Test.raw_body() |> Jason.decode!()
-      refute Map.has_key?(request["questions"], "invoice_number_wrong")
+      refute Map.has_key?(request["questions"], "invoice_number_supported")
 
       response =
         answers_response()
-        |> update_in(["answers"], &Map.delete(&1, "invoice_number_wrong"))
+        |> update_in(["answers"], &Map.delete(&1, "invoice_number_supported"))
 
       json_response(conn, response)
     end)
@@ -91,12 +123,12 @@ defmodule ZaimuTomo.TypeSafeClientTest do
   test "omits the reason judgment when the extractor found no reason for payment" do
     Req.Test.expect(@req_stub, fn conn ->
       request = conn |> Req.Test.raw_body() |> Jason.decode!()
-      refute Map.has_key?(request["questions"], "reason_for_payment_wrong")
-      assert Map.has_key?(request["questions"], "invoice_number_wrong")
+      refute Map.has_key?(request["questions"], "reason_for_payment_supported")
+      assert Map.has_key?(request["questions"], "invoice_number_supported")
 
       response =
         answers_response()
-        |> update_in(["answers"], &Map.delete(&1, "reason_for_payment_wrong"))
+        |> update_in(["answers"], &Map.delete(&1, "reason_for_payment_supported"))
 
       json_response(conn, response)
     end)
@@ -122,13 +154,13 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     Req.Test.expect(@req_stub, fn conn ->
       response =
         answers_response(%{
-          "amount_wrong" => 0.0,
-          "invoice_date_wrong" => 0.0,
-          "currency_wrong" => 0.0,
-          "reason_for_payment_wrong" => 0.0,
-          "issuer_wrong" => 0.0
+          "amount_supported" => 1.0,
+          "invoice_date_supported" => 1.0,
+          "currency_supported" => 1.0,
+          "reason_for_payment_supported" => 1.0,
+          "issuer_supported" => 1.0
         })
-        |> update_in(["answers"], &Map.delete(&1, "invoice_number_wrong"))
+        |> update_in(["answers"], &Map.delete(&1, "invoice_number_supported"))
 
       json_response(conn, response)
     end)
@@ -256,7 +288,7 @@ defmodule ZaimuTomo.TypeSafeClientTest do
 
       answers =
         Map.new(questions, fn {id, _question} ->
-          {id, %{"type" => "boolean", "probability" => 0.1}}
+          {id, %{"type" => "boolean", "probability" => 0.9}}
         end)
 
       {:ok,
@@ -284,6 +316,7 @@ defmodule ZaimuTomo.TypeSafeClientTest do
 
     assert_received {:evaluated_state, %{"extracted" => extracted}}
     assert extracted["amount_to_pay_cents"] == 1200
+    assert extracted["amount_to_pay"] == "12.00"
     assert extracted["currency"] == "CHF"
     refute Map.has_key?(extracted, "ignored")
   end
@@ -314,12 +347,12 @@ defmodule ZaimuTomo.TypeSafeClientTest do
   defp answers_response(overrides \\ %{}) do
     probabilities =
       %{
-        "amount_wrong" => 0.1,
-        "invoice_date_wrong" => 0.1,
-        "invoice_number_wrong" => 0.1,
-        "currency_wrong" => 0.1,
-        "reason_for_payment_wrong" => 0.1,
-        "issuer_wrong" => 0.1
+        "amount_supported" => 0.9,
+        "invoice_date_supported" => 0.9,
+        "invoice_number_supported" => 0.9,
+        "currency_supported" => 0.9,
+        "reason_for_payment_supported" => 0.9,
+        "issuer_supported" => 0.9
       }
       |> Map.merge(overrides)
 
