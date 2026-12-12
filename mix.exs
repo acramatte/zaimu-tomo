@@ -64,7 +64,7 @@ defmodule ZaimuTomo.MixProject do
       {:bcrypt_elixir, "~> 4.0"},
       {:opentelemetry_exporter, "~> 1.10"},
       {:opentelemetry, "~> 1.7"},
-      {:phoenix, "~> 1.8.3"},
+      {:phoenix, "~> 1.8.18"},
       {:phoenix_ecto, "~> 4.5"},
       {:ecto_sql, "~> 3.13"},
       # Pin postgrex below 1.0 so dependency automation never pulls the
