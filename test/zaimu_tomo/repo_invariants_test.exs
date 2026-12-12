@@ -413,21 +413,26 @@ defmodule ZaimuTomo.RepoInvariantsTest do
                  "Potential secret matching #{inspect(pattern)} found in #{rel}"
         end
 
-        for [ip] <- Regex.scan(~r/\b(?:\d{1,3}\.){3}\d{1,3}\b/, content) do
-          octets = ip |> String.split(".") |> Enum.map(&String.to_integer/1)
-
-          valid_ipv4? = Enum.all?(octets, &(&1 <= 255))
-
-          rfc5737? =
-            match?([192, 0, 2, _], octets) or
-              match?([198, 51, 100, _], octets) or
-              match?([203, 0, 113, _], octets)
-
-          if valid_ipv4? and not MapSet.member?(@placeholder_ipv4, ip) and not rfc5737? do
-            flunk("Potential real IPv4 address #{ip} found in #{rel}; name the env var instead")
-          end
+        for ip <- disallowed_ipv4_addresses(content) do
+          flunk("Potential real IPv4 address #{ip} found in #{rel}; name the env var instead")
         end
       end
+    end
+
+    test "markdown IPv4 check ignores labeled OTP version numbers but still flags real IPv4s" do
+      assert disallowed_ipv4_addresses("""
+             * pin OTP 28.5.0.10 and Elixir 1.20.5 in orb, CI, and Docker
+             * bump OTP 28.5.0.10 to 28.5.1.0
+             Erlang/OTP 28.5.0.10 and OTP-28.5.0.10 and OTP `28.5.0.10`
+             otp-version: "28.5.0.10" / OTP_VERSION="28.5.0.10"
+             placeholder 127.0.0.1 and RFC5737 192.0.2.10
+             """) == []
+
+      assert disallowed_ipv4_addresses("""
+             ssh root@203.0.114.5
+             KAMAL_PROXY_BIND_IP=10.20.30.40
+             bare 28.5.0.10 on host
+             """) == ["203.0.114.5", "10.20.30.40", "28.5.0.10"]
     end
 
     test "NoRedundantSqlCoalesce Credo check flags fragment(\"coalesce(...)\") in lib/" do
@@ -527,6 +532,34 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         assert status == 0, "bash -n failed for #{rel}: #{output}"
       end
     end
+  end
+
+  defp disallowed_ipv4_addresses(content) do
+    content
+    |> String.split("\n")
+    |> Enum.flat_map(fn line ->
+      for [{start, length}] <- Regex.scan(~r/\b(?:\d{1,3}\.){3}\d{1,3}\b/, line, return: :index),
+          ip = binary_part(line, start, length),
+          octets = ip |> String.split(".") |> Enum.map(&String.to_integer/1),
+          Enum.all?(octets, &(&1 <= 255)),
+          not MapSet.member?(@placeholder_ipv4, ip),
+          not rfc5737_ipv4?(octets),
+          not version_label_prefix?(binary_part(line, 0, start)) do
+        ip
+      end
+    end)
+  end
+
+  defp rfc5737_ipv4?([192, 0, 2, _]), do: true
+  defp rfc5737_ipv4?([198, 51, 100, _]), do: true
+  defp rfc5737_ipv4?([203, 0, 113, _]), do: true
+  defp rfc5737_ipv4?(_), do: false
+
+  defp version_label_prefix?(prefix) do
+    Regex.match?(
+      ~r/(?:\b(?:erlang\/otp|otp|erlang)(?:[-_]version)?|\bversion)(?:[\s:=\-\/`"']+\d+(?:\.\d+){1,3}[\s`"']*(?:to|->|→))?[\s:=\-\/`"']+\z/iu,
+      prefix
+    )
   end
 
   defp strip_elixir_comments(source) do
