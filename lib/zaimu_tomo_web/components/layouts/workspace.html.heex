@@ -1,0 +1,19 @@
+<div class="topbar">
+  <div class="spacer"></div>
+  <button class="btn sm" id="quick-add">
+    <svg
+      class="ico"
+      viewBox="0 0 14 14"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+    >
+      <path d="M7 2v10M2 7h10" />
+    </svg>
+    New expense
+  </button>
+  {live_render(@socket, ZaimuTomoWeb.NotificationLive, id: "notifications")}
+</div>
+<div class="view" id="view">
+  {@inner_content}
+</div>

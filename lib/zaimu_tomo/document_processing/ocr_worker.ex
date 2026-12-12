@@ -195,6 +195,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
 
       with {:ok, content} <- ExtractedContentContext.create_extracted_content(extraction_params),
            {:ok, _review_decision} <- Review.create_failed_decision(content, error) do
+        ZaimuTomo.Notifications.record_failure(document)
         content
       else
         {:error, changeset} -> Repo.rollback({:persistence_failed, changeset.errors})
@@ -202,6 +203,8 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
     end)
     |> case do
       {:ok, content} ->
+        ZaimuTomo.Notifications.changed(document.user_id, :failure)
+
         DocumentProcessing.broadcast_event(:failed, document.user_id, %{
           document_id: document.id,
           extraction_id: content.id,

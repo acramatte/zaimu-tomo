@@ -230,18 +230,26 @@ defmodule ZaimuTomo.DocumentProcessing do
              Repo.one(from d in Document, where: d.id == ^document_id, lock: "FOR UPDATE"),
            latest = ExtractedContentContext.get_latest_by_document(document_id),
            state = classify_state(live_job?(document_id), latest),
-           :ok <- ensure_allowed(state, allowed_states) do
-        document
-        |> ocr_job(currency_hint, latest && latest.id, trigger)
-        |> Oban.insert()
+           :ok <- ensure_allowed(state, allowed_states),
+           {:ok, job} <-
+             Oban.insert(ocr_job(document, currency_hint, latest && latest.id, trigger)) do
+        ZaimuTomo.Notifications.clear_failure(document)
+        {:ok, {job, document.user_id}}
       else
         nil -> {:error, :not_found}
         error -> error
       end
     end)
     |> case do
-      {:error, %Ecto.Changeset{}} -> {:error, {:not_retryable, :processing}}
-      result -> result
+      {:error, %Ecto.Changeset{}} ->
+        {:error, {:not_retryable, :processing}}
+
+      {:ok, {job, user_id}} ->
+        ZaimuTomo.Notifications.changed(user_id, :resolved)
+        {:ok, job}
+
+      result ->
+        result
     end
   end
 

@@ -126,38 +126,6 @@ defmodule ZaimuTomoWeb.Layouts do
     """
   end
 
-  @doc "Compact feed item for the notification dropdown."
-  attr :item, :map, required: true
-
-  def notif_feed_item(assigns) do
-    ~H"""
-    <div class={"feed-item #{@item.status}"}>
-      <div class="stat">
-        {if @item.filename,
-          do:
-            @item.filename
-            |> Path.extname()
-            |> String.trim_leading(".")
-            |> String.upcase()
-            |> String.slice(0, 3),
-          else: "DOC"}
-      </div>
-      <div class="body">
-        <div class="title">
-          {@item.merchant || "Untitled"}
-          <span class={"pill #{@item.status}"}>
-            {String.capitalize(@item.status)}
-          </span>
-        </div>
-        <div class="desc muted">{@item.filename}</div>
-      </div>
-      <div class="actions">
-        <time>{ZaimuTomoWeb.Layouts.rel_time(@item.ts)}</time>
-      </div>
-    </div>
-    """
-  end
-
   @doc false
   def rel_time(ts) when is_binary(ts) do
     case DateTime.from_iso8601(ts) do

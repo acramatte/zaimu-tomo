@@ -1,0 +1,104 @@
+<div
+  phx-click-away={@panel != :closed && "close"}
+  phx-window-keydown={@panel != :closed && "close"}
+  phx-key="Escape"
+>
+  <button
+    class={["bell", @count > 0 && "has-unread"]}
+    id="bell"
+    aria-label={"Notifications, #{@count} unread"}
+    aria-expanded={to_string(@panel != :closed)}
+    phx-click="toggle"
+  >
+    <.icon name="hero-bell" class="size-5" />
+    <span :if={@count > 0} class="count">{if @count > 99, do: "99+", else: @count}</span>
+  </button>
+  <div role="status">
+    <button :if={@alert} phx-click="toggle" class="notice-alert">
+      <.icon name={icon_name(@alert)} class="size-5" /> {label(@alert)} <span>View</span>
+    </button>
+  </div>
+  <section :if={@panel == :inbox} class="notif-pop" id="notif-pop" aria-label="Notifications">
+    <header>
+      <h2>Notifications</h2>
+      <button :if={@count > 0} class="notice-action" phx-click="read" phx-value-id="all"><.icon
+        name="hero-check"
+        class="size-4"
+      /> Mark all as read</button>
+    </header>
+    <div class="notice-tabs">
+      <button phx-click="filter" phx-value-filter="all" aria-pressed={to_string(!@unread)}>All</button>
+      <button phx-click="filter" phx-value-filter="unread" aria-pressed={to_string(@unread)}>Unread
+      <span>{@count}</span></button>
+    </div>
+    <div class="notice-list" id={if @unread, do: "unread-notes", else: "all-notes"}>
+      <div :if={@notes == []} class="notice-empty">
+        <.icon name="hero-check-circle" class="size-7" />
+        <h3>{if @unread, do: "You’re all caught up", else: "No notifications yet"}</h3>
+        {if @unread,
+          do: "Switch to All to see past notifications.",
+          else: "Invoice issues, news and reminders will appear here."}
+      </div>
+      <article
+        :for={note <- @notes}
+        id={"notice-#{note.id}"}
+        class={["notice", !note.read && "unread"]}
+      >
+        <span class={"notice-icon #{note.kind}"}><.icon
+          name={icon_name(note.kind)}
+          class="size-5"
+        /></span>
+        <div>
+          <div class="notice-meta">
+            {if note.kind == :failure, do: "Needs attention", else: note.kind}
+            <time datetime={note.inserted_at}>{Layouts.rel_time(
+              DateTime.to_iso8601(note.inserted_at)
+            )}</time>
+          </div>
+          <h3>{note.title}</h3>
+          <p>{if note.document, do: note.document.filename, else: note.body}</p>
+          <button
+            :if={note.document}
+            phx-click="open"
+            phx-value-id={note.id}
+            class="notice-action"
+          >Open invoice <.icon name="hero-arrow-right" class="size-3.5" /></button>
+        </div>
+        <button
+          :if={!note.read}
+          class="notice-read"
+          phx-click="read"
+          phx-value-id={note.id}
+          title="Mark as read"
+          aria-label={"Mark as read: #{note.title}"}
+        ><.icon name="hero-check" class="size-4" /></button>
+      </article>
+      <button :if={@more} class="btn ghost" phx-click="more">Show more</button>
+    </div>
+    <footer :if={@admin}>
+      <button phx-click="compose" class="notice-action"><.icon name="hero-plus" class="size-4" />
+      New announcement</button>
+    </footer>
+  </section>
+  <section :if={@panel == :compose} class="notif-pop">
+    <header>
+      <h2>New announcement</h2>
+    </header>
+    <form id="announcement" phx-submit="publish">
+      <label>Title<input name="title" required maxlength="80" placeholder="What’s new?" /></label>
+      <label>Message<textarea
+        name="body"
+        rows="4"
+        required
+        maxlength="500"
+        placeholder="Write a short update…"
+      ></textarea></label>
+      <p :if={@error} role="alert">Enter a title and a message within the character limits.</p>
+      <p>Everyone with an account will receive this in their inbox.</p>
+      <div class="flex justify-end gap-2">
+        <button type="button" class="btn ghost" phx-click="cancel">Cancel</button>
+        <button class="btn primary" phx-disable-with="Publishing…">Publish to all</button>
+      </div>
+    </form>
+  </section>
+</div>

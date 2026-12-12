@@ -122,7 +122,7 @@
           <span
             class="badge"
             id="nav-activity-badge"
-            style={if assigns[:in_flight_count] == 0, do: "display:none", else: ""}
+            style={if (assigns[:in_flight_count] || 0) == 0, do: "display:none", else: ""}
           >
             {assigns[:in_flight_count] || 0}
           </span>
@@ -273,60 +273,7 @@
            MAIN
            ======================== -->
       <main class="main">
-        <div class="topbar">
-          <div class="spacer"></div>
-          <button class="btn sm" id="quick-add">
-            <svg
-              class="ico"
-              viewBox="0 0 14 14"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path d="M7 2v10M2 7h10" />
-            </svg>
-            New expense
-          </button>
-          <div class="bell" id="bell" title="Notifications">
-            <svg
-              viewBox="0 0 16 16"
-              width="16"
-              height="16"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.5"
-            >
-              <path d="M4 7a4 4 0 0 1 8 0v3l1 2H3l1-2V7z" />
-              <path d="M6.5 13a1.5 1.5 0 0 0 3 0" />
-            </svg>
-            <div class="dot"></div>
-            <div
-              class="count"
-              id="bell-count"
-              data-server-count={assigns[:in_flight_count] || 0}
-            >
-              {if (assigns[:in_flight_count] || 0) > 0, do: assigns[:in_flight_count], else: ""}
-            </div>
-          </div>
-        </div>
-
-        <!-- Notification dropdown -->
-        <div class="notif-pop" id="notif-pop">
-          <header>
-            <span>Activity</span>
-            <span class="muted" style="font-size:11px;font-family:'Geist Mono',monospace">live · ws connected</span>
-          </header>
-          <div class="feed" id="notif-feed">
-            <%= for item <- Enum.take(assigns[:activity] || [], 6) do %>
-              <.notif_feed_item item={item} />
-            <% end %>
-          </div>
-        </div>
-
-        <!-- View -->
-        <div class="view" id="view">
-          {@inner_content}
-        </div>
+        {@inner_content}
       </main>
     </div>
 

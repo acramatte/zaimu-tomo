@@ -56,6 +56,7 @@ defmodule ZaimuTomoWeb.Router do
 
     live_session :require_authenticated_user,
       root_layout: {ZaimuTomoWeb.Layouts, :zaimutomo},
+      layout: {ZaimuTomoWeb.Layouts, :workspace},
       on_mount: [{ZaimuTomoWeb.UserAuth, :require_authenticated}] do
       live "/", DashboardLive, :index
       live "/users/settings", UserLive.Settings, :edit

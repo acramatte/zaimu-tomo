@@ -196,11 +196,16 @@ defmodule ZaimuTomo.DocumentProcessing.AttemptOutcomes do
   end
 
   defp notify(kind, document_id) do
-    case Repo.one(from d in Document, where: d.id == ^document_id, select: d.user_id) do
+    case Repo.get(Document, document_id) do
       nil ->
         :ok
 
-      user_id ->
+      %Document{user_id: user_id} = document ->
+        if kind == :failed do
+          ZaimuTomo.Notifications.record_failure(document)
+          ZaimuTomo.Notifications.changed(user_id, :failure)
+        end
+
         DocumentProcessing.broadcast_event(kind, user_id, %{
           document_id: document_id,
           user_id: user_id,

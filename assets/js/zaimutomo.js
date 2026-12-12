@@ -1,5 +1,5 @@
 // Zaimutomo — interactive JS for the dashboard
-// Handles: tweaks panel, bell dropdown, drag/drop upload, review modal, category modal, toasts.
+// Handles: tweaks panel, drag/drop upload, review modal, category modal, toasts.
 // Upload is handled server-side by DocumentUploadLive.
 
 const CATEGORIES = [
@@ -44,7 +44,6 @@ let pickedCategory = null
 
 export function initZaimu() {
   setupTweaks()
-  setupBell()
   setupUpload()
   setupReviewModal()
   setupCategoryModal()
@@ -134,38 +133,12 @@ function updateAsyncHelp(val) {
   else if (val === "hero") help.textContent = "Live processing card replaces the dashboard hero when in flight."
 }
 
-// ─── Bell & notification dropdown ────────────────────────────────────────────
-
-function setupBell() {
-  const bell = document.getElementById("bell")
-  const pop = document.getElementById("notif-pop")
-  if (!bell || !pop) return
-
-  bell.addEventListener("click", (e) => { e.stopPropagation(); pop.classList.toggle("show") })
-  document.addEventListener("click", (e) => {
-    if (!pop.contains(e.target) && !bell.contains(e.target)) pop.classList.remove("show")
-  })
-}
-
-function updateBell() {
-  const serverCount = parseInt(document.getElementById("bell-count")?.dataset.serverCount ?? "0", 10)
-  const bell = document.getElementById("bell")
-  const countEl = document.getElementById("bell-count")
-  if (bell) bell.classList.toggle("has-unread", serverCount > 0)
-  if (countEl) countEl.textContent = serverCount > 0 ? String(serverCount) : ""
-
-  const navBadge = document.getElementById("nav-activity-badge")
-  if (navBadge) {
-    navBadge.textContent = String(serverCount)
-    navBadge.style.display = serverCount ? "" : "none"
-  }
-}
-
 // ─── Upload & drag/drop ───────────────────────────────────────────────────────
 
 function setupUpload() {
   // Quick-add button opens DocumentUploadLive's file input
-  document.getElementById("quick-add")?.addEventListener("click", () => {
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest("#quick-add")) return
     document.querySelector("input[data-phx-upload-ref]")?.click()
   })
 
@@ -181,7 +154,6 @@ function setupUpload() {
   window.addEventListener("phx:upload:success", (e) => {
     const filename = e.detail?.filename
     pushToast(filename ? `${filename} · OCR running` : "Document uploaded · OCR running")
-    updateBell()
   })
 }
 
