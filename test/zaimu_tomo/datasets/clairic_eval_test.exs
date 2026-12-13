@@ -409,7 +409,8 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
     canonical_rows = [
       # Train row 1: missing currency + swapped Swiss dot date + strict p_null on ZVV ticket ID
       %{
-        "document" => %{"id" => 201},
+        "document_id" => 201,
+        "document" => %{"filename" => "zvv.pdf"},
         "grouping" => %{"split" => "train", "challenge_eval" => false},
         "label" => %{
           "review_status" => "approved",
@@ -435,20 +436,23 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
           %{
             "extracted_content_id" => 901,
             "status" => "success",
-            "extracted_data" => %{
-              "amount_to_pay_cents" => 1240,
-              "invoice_date" => "2026-03-04",
-              "invoice_number" => "zvv36128738",
-              "currency" => "CHF",
-              "reason_for_payment" => "ZVV Ticket",
-              "issuer" => "ZVV"
+            "extraction" => %{
+              "output" => %{
+                "amount_to_pay_cents" => 1240,
+                "invoice_date" => "2026-03-04",
+                "invoice_number" => "zvv36128738",
+                "currency" => "CHF",
+                "reason_for_payment" => "ZVV Ticket",
+                "issuer" => "ZVV"
+              }
             }
           }
         ]
       },
       # Validation row 2: truly numberless receipt where high p_null (0.92) correctly yields nil
       %{
-        "document" => %{"id" => 202},
+        "document_id" => 202,
+        "document" => %{"filename" => "migros.pdf"},
         "grouping" => %{"split" => "validation", "challenge_eval" => false},
         "label" => %{
           "review_status" => "amended",
@@ -474,20 +478,23 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
           %{
             "extracted_content_id" => 902,
             "status" => "success",
-            "extracted_data" => %{
-              "amount_to_pay_cents" => 1850,
-              "invoice_date" => "2026-05-15",
-              "invoice_number" => nil,
-              "currency" => "CHF",
-              "reason_for_payment" => "Groceries",
-              "issuer" => "Migros"
+            "extraction" => %{
+              "output" => %{
+                "amount_to_pay_cents" => 1850,
+                "invoice_date" => "2026-05-15",
+                "invoice_number" => nil,
+                "currency" => "CHF",
+                "reason_for_payment" => "Groceries",
+                "issuer" => "Migros"
+              }
             }
           }
         ]
       },
       # Test row 3: excluded by splits: "train,validation"
       %{
-        "document" => %{"id" => 203},
+        "document_id" => 203,
+        "document" => %{"filename" => "cafe.pdf"},
         "grouping" => %{"split" => "test", "challenge_eval" => false},
         "label" => %{"review_status" => "approved", "ocr_faithful" => true},
         "inputs" => %{"currency_hint" => "CHF", "ocr" => %{"markdown" => "Test split invoice"}},
@@ -552,12 +559,15 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
     assert summary.evaluated == 2
     assert summary.skipped == 1
     assert summary.succeeded == 2
+    assert summary.comparable_succeeded == 2
 
     # Harness repaired both currency (hint_fallback) and swapped dot-date (dd_mm_dot_fix) on doc 201
     assert summary.harness["currency:hint_fallback"] == %{fired: 1, correct: 1}
     assert summary.harness["invoice_date:dd_mm_dot_fix"] == %{fired: 1, correct: 1}
     assert summary.per_field["currency"].clairic_correct == 2
     assert summary.per_field["invoice_date"].clairic_correct == 2
+    assert summary.field_diagnostics.invoice_number_modes.missed_as_nil == 1
+    assert summary.field_diagnostics.invoice_number_modes.missed_as_nil_with_guess == 1
 
     # At 0.90, doc 201 (invoice_number conf 0.88) escalates -> 0 escaped errors, 100% error recall
     sweep_90 = Enum.find(summary.confidence_sweep, &(&1.threshold == 0.90))
@@ -598,12 +608,36 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
     assert offline.harness == summary.harness
     assert offline.invoice_number_p_null_sweep == summary.invoice_number_p_null_sweep
 
+    # Offline from_report + input backfills baseline and document_id on legacy nil-baseline reports
+    stripped_path = Path.join(tmp_dir, "stripped-report.jsonl")
+
+    stripped_rows =
+      Enum.map(written, fn row ->
+        row
+        |> Map.put("document_id", nil)
+        |> Map.put("baseline", nil)
+        |> Map.put("baseline_diffs", nil)
+        |> Map.put("baseline_core_exact", false)
+        |> Map.put("baseline_all_exact", false)
+      end)
+
+    File.write!(stripped_path, Enum.map_join(stripped_rows, "\n", &Jason.encode!/1) <> "\n")
+
+    assert {:ok, backfilled} =
+             ClairicEval.run(from_report: stripped_path, input: canonical_path)
+
+    assert backfilled.comparable_succeeded == 2
+    assert backfilled.baseline_core_exact == 2
+    assert backfilled.head_to_head.baseline_wins == [201]
+
     # Offline from_report supports split filtering
     assert {:ok, train_only} = ClairicEval.run(from_report: output_path, splits: "train")
     assert train_only.evaluated == 1
     assert train_only.skipped == 1
 
     formatted = ClairicEval.format_summary(summary)
+    assert formatted =~ "clairic per-field breakdown (all succeeded):"
+    assert formatted =~ "invoice_number misses:"
     assert formatted =~ "harness interventions:"
     assert formatted =~ "confidence cascade sweep (core fields):"
     assert formatted =~ "invoice_number p_null recovery sweep:"

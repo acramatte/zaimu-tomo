@@ -68,6 +68,10 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
           harness: %{
             String.t() => %{fired: non_neg_integer(), correct: non_neg_integer()}
           },
+          field_diagnostics: %{
+            per_field: [map()],
+            invoice_number_modes: map()
+          },
           confidence_sweep: [map()],
           invoice_number_p_null_sweep: [map()],
           usage: %{
@@ -88,7 +92,9 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
 
   ## Options
 
-    * `:input` — local path to `canonical.jsonl` or `eval/*.jsonl`.
+    * `:input` — local path to `canonical.jsonl` or `eval/*.jsonl` (when paired
+      with `:from_report`, backfills baseline extractions offline without HTTP
+      requests).
     * `:from_s3` — when `true`, reads `datasets/<version>/canonical.jsonl` from
       S3 (requires `:version`).
     * `:version` — dataset version tag required when `:from_s3` is `true`.
@@ -121,8 +127,9 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   defp run_from_report(path, opts) do
     with {:ok, raw} <- read_local_source_raw(path),
          {:ok, rows} <- JSONL.decode(raw),
-         {:ok, splits} <- normalize_splits(Keyword.get(opts, :splits)) do
-      {filtered, skipped} = filter_report_splits(rows, splits)
+         {:ok, splits} <- normalize_splits(Keyword.get(opts, :splits)),
+         {:ok, enriched} <- maybe_backfill_baselines(rows, Keyword.get(opts, :input)) do
+      {filtered, skipped} = filter_report_splits(enriched, splits)
 
       cfg = %{
         endpoint_style: :offline_report,
@@ -445,6 +452,7 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
       per_field: compute_per_field(comparable),
       confidence: compute_confidence(succeeded),
       harness: ClairicCalibration.compute_harness_stats(succeeded),
+      field_diagnostics: ClairicCalibration.compute_field_diagnostics(succeeded),
       confidence_sweep: ClairicCalibration.compute_confidence_sweep(succeeded),
       invoice_number_p_null_sweep:
         ClairicCalibration.compute_invoice_number_p_null_sweep(
@@ -492,6 +500,7 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
         incorrect_samples: 0
       },
       harness: %{},
+      field_diagnostics: %{per_field: [], invoice_number_modes: %{}},
       confidence_sweep: [],
       invoice_number_p_null_sweep: [],
       usage: %{input_tokens: 0, passes: 0},
@@ -652,15 +661,19 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
     gt = get_in(record, ["ground_truth", "extracted_faithful"])
     latest_run = latest_success_run(record)
 
+    candidate =
+      latest_run &&
+        (get_in(latest_run, ["extraction", "output"]) || latest_run["extracted_data"])
+
     %{
-      "document_id" => get_in(record, ["document", "id"]),
+      "document_id" => record["document_id"] || get_in(record, ["document", "id"]),
       "extracted_content_id" => latest_run && latest_run["extracted_content_id"],
       "split" => get_in(record, ["grouping", "split"]),
       "challenge_eval" => get_in(record, ["grouping", "challenge_eval"]) == true,
       "currency_hint" => get_in(inputs, ["currency_hint"]) || "",
       "ocr_markdown" => get_in(inputs, ["ocr", "markdown"]),
       "ground_truth" => if(review_status in ["approved", "amended"], do: gt, else: nil),
-      "candidate_extraction" => latest_run && latest_run["extracted_data"],
+      "candidate_extraction" => candidate,
       "human_thumbs" => get_in(record, ["label", "human_thumbs"]),
       "ocr_faithful" => get_in(record, ["label", "ocr_faithful"]),
       "error_tags" => get_in(record, ["label", "error_tags"]) || []
@@ -668,6 +681,48 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   end
 
   defp normalize_input_row(row), do: row
+
+  defp maybe_backfill_baselines(report_rows, nil), do: {:ok, report_rows}
+  defp maybe_backfill_baselines(report_rows, ""), do: {:ok, report_rows}
+
+  defp maybe_backfill_baselines(report_rows, input_path) when is_binary(input_path) do
+    with {:ok, raw} <- read_local_source_raw(input_path),
+         {:ok, source_rows} <- JSONL.decode(raw) do
+      normalized = Enum.map(source_rows, &normalize_input_row/1)
+
+      by_content_id =
+        Map.new(normalized, fn row -> {row["extracted_content_id"], row} end)
+        |> Map.delete(nil)
+
+      by_doc_id =
+        Map.new(normalized, fn row -> {row["document_id"], row} end)
+        |> Map.delete(nil)
+
+      {:ok, Enum.map(report_rows, &backfill_report_row(&1, by_content_id, by_doc_id))}
+    end
+  end
+
+  defp backfill_report_row(row, by_content_id, by_doc_id) do
+    source =
+      Map.get(by_content_id, row["extracted_content_id"]) ||
+        Map.get(by_doc_id, row["document_id"])
+
+    if is_map(source) do
+      strict_free_text? = source["human_thumbs"] == false
+      gt = row["ground_truth"] || source["ground_truth"]
+      baseline = row["baseline"] || source["candidate_extraction"]
+      baseline_diffs = baseline_diffs_for(baseline, gt, strict_free_text?)
+
+      row
+      |> Map.put("document_id", row["document_id"] || source["document_id"])
+      |> Map.put("baseline", baseline)
+      |> Map.put("baseline_diffs", baseline_diffs)
+      |> Map.put("baseline_core_exact", is_list(baseline_diffs) and core_exact?(baseline_diffs))
+      |> Map.put("baseline_all_exact", baseline_diffs == [])
+    else
+      row
+    end
+  end
 
   defp latest_success_run(record) do
     (record["processing_runs"] || [])

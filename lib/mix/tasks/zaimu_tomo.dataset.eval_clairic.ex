@@ -111,7 +111,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalClairic do
   end
 
   defp run_local(opts) do
-    if is_binary(Keyword.get(opts, :input)) do
+    if is_binary(Keyword.get(opts, :input)) and not is_binary(Keyword.get(opts, :from_report)) do
       Mix.Task.run("app.config")
       {:ok, _started} = Application.ensure_all_started(:req)
     end

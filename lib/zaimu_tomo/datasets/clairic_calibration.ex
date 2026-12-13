@@ -165,10 +165,35 @@ defmodule ZaimuTomo.Datasets.ClairicCalibration do
     end
   end
 
+  @doc """
+  Computes per-field accuracy and error diagnostics across all succeeded rows,
+  including high-confidence (`>= 0.85`) miss counts and an `invoice_number`
+  miss-mode breakdown (`missed_as_nil` vs `wrong_id` vs `spurious_non_nil`).
+  """
+  @spec compute_field_diagnostics([map()]) :: %{
+          per_field: [map()],
+          invoice_number_modes: map()
+        }
+  def compute_field_diagnostics(succeeded) do
+    total = length(succeeded)
+    all_fields = @core_fields ++ ["reason_for_payment"]
+
+    per_field =
+      Enum.map(all_fields, fn field ->
+        summarize_field_errors(succeeded, field, total)
+      end)
+
+    %{
+      per_field: per_field,
+      invoice_number_modes: summarize_invoice_number_modes(succeeded)
+    }
+  end
+
   @doc "Formats calibration sections for `ClairicEval.format_summary/1`."
   @spec format_sections(map()) :: [String.t()]
   def format_sections(summary) do
-    format_harness_section(summary.harness) ++
+    format_field_diagnostics_section(Map.get(summary, :field_diagnostics)) ++
+      format_harness_section(summary.harness) ++
       format_confidence_sweep_section(summary.confidence_sweep) ++
       format_p_null_sweep_section(summary.invoice_number_p_null_sweep)
   end
@@ -176,6 +201,75 @@ defmodule ZaimuTomo.Datasets.ClairicCalibration do
   # ---------------------------------------------------------------------------
   # Helpers
   # ---------------------------------------------------------------------------
+
+  defp summarize_field_errors(succeeded, field, total) do
+    wrong_rows = Enum.filter(succeeded, &(field in (&1["clairic_diffs"] || [])))
+    wrong_count = length(wrong_rows)
+    high_conf_wrong = Enum.count(wrong_rows, &high_confidence_field?(&1, field, 0.85))
+    wrong_confs = Enum.flat_map(wrong_rows, &field_confidence_list(&1, field))
+
+    %{
+      field: field,
+      correct: total - wrong_count,
+      wrong: wrong_count,
+      total: total,
+      high_conf_wrong: high_conf_wrong,
+      wrong_mean_conf: mean_float(wrong_confs)
+    }
+  end
+
+  defp summarize_invoice_number_modes(succeeded) do
+    initial = %{
+      missed_as_nil: 0,
+      missed_as_nil_with_guess: 0,
+      wrong_non_nil: 0,
+      spurious_non_nil: 0
+    }
+
+    Enum.reduce(succeeded, initial, fn row, acc ->
+      classify_invoice_number_row(row, acc)
+    end)
+  end
+
+  defp classify_invoice_number_row(row, acc) do
+    if "invoice_number" in (row["clairic_diffs"] || []) do
+      clairic_val = get_in(row, ["clairic", "invoice_number"])
+      gt_val = get_in(row, ["ground_truth", "invoice_number"])
+      has_guess? = get_in(row, ["invoice_number_eval", "has_guess"]) == true
+      update_invoice_number_mode(acc, clairic_val, gt_val, has_guess?)
+    else
+      acc
+    end
+  end
+
+  defp update_invoice_number_mode(acc, nil, gt, has_guess?) when is_binary(gt) and gt != "" do
+    acc
+    |> Map.update!(:missed_as_nil, &(&1 + 1))
+    |> Map.update!(:missed_as_nil_with_guess, &(&1 + if(has_guess?, do: 1, else: 0)))
+  end
+
+  defp update_invoice_number_mode(acc, val, nil, _has_guess?) when is_binary(val) and val != "",
+    do: Map.update!(acc, :spurious_non_nil, &(&1 + 1))
+
+  defp update_invoice_number_mode(acc, _val, _gt, _has_guess?),
+    do: Map.update!(acc, :wrong_non_nil, &(&1 + 1))
+
+  defp high_confidence_field?(row, field, threshold) do
+    case get_in(row, ["fields", field, "confidence"]) do
+      score when is_number(score) -> score >= threshold
+      _other -> false
+    end
+  end
+
+  defp field_confidence_list(row, field) do
+    case get_in(row, ["fields", field, "confidence"]) do
+      score when is_number(score) -> [score / 1]
+      _other -> []
+    end
+  end
+
+  defp mean_float([]), do: nil
+  defp mean_float(values), do: Float.round(Enum.sum(values) / length(values), 3)
 
   defp passes_confidence_gate?(row, threshold) do
     row["truncated"] != true and
@@ -228,6 +322,32 @@ defmodule ZaimuTomo.Datasets.ClairicCalibration do
 
   defp safe_ratio(_num, 0), do: nil
   defp safe_ratio(num, den), do: Float.round(num / den, 4)
+
+  defp format_field_diagnostics_section(nil), do: []
+  defp format_field_diagnostics_section(%{per_field: []}), do: []
+
+  defp format_field_diagnostics_section(%{per_field: fields, invoice_number_modes: modes}) do
+    if Enum.all?(fields, &(&1.total == 0)) do
+      []
+    else
+      rows = Enum.map(fields, &format_field_diagnostic_row/1)
+
+      mode_line =
+        "    invoice_number misses: missed_as_nil=#{modes.missed_as_nil} " <>
+          "(with_guess=#{modes.missed_as_nil_with_guess}), " <>
+          "wrong_non_nil=#{modes.wrong_non_nil}, spurious_non_nil=#{modes.spurious_non_nil}"
+
+      ["  clairic per-field breakdown (all succeeded):" | rows] ++ [mode_line]
+    end
+  end
+
+  defp format_field_diagnostic_row(stat) do
+    pct = format_pct(safe_ratio(stat.correct, stat.total))
+    conf_str = if stat.wrong_mean_conf, do: format_threshold(stat.wrong_mean_conf), else: "n/a"
+
+    "    #{String.pad_trailing(stat.field, 20)} #{stat.correct}/#{stat.total} (#{pct})  " <>
+      "wrong=#{stat.wrong}  conf>=0.85_wrong=#{stat.high_conf_wrong}  wrong_conf_mean=#{conf_str}"
+  end
 
   defp format_harness_section(harness) when map_size(harness) == 0, do: []
 
