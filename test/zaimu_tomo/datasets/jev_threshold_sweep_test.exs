@@ -728,6 +728,129 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     refute_received :typesafe_called
   end
 
+  @tag :tmp_dir
+  test "replays canonical records against Cloudflare Clef 2 when provider is cloudflare and validates config",
+       %{tmp_dir: tmp_dir} do
+    original = Application.get_env(:zaimu_tomo, :clef)
+    stub = __MODULE__.ClefStub
+
+    on_exit(fn ->
+      if original do
+        Application.put_env(:zaimu_tomo, :clef, original)
+      else
+        Application.delete_env(:zaimu_tomo, :clef)
+      end
+    end)
+
+    canonical_path = Path.join(tmp_dir, "canonical.jsonl")
+    saved_path = Path.join(tmp_dir, "clef2-replayed.jsonl")
+
+    records = [
+      canonical_record(1, "train",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(1000, "USD", "2026-12-01", "INV-1", "Vendor A", "Hosting"),
+        run_output: invoice(1000, "CHF", "2026-12-01", "INV-1", "Vendor A", "Hosting"),
+        typesafe_shadow: nil
+      ),
+      canonical_record(2, "train",
+        review_status: "approved",
+        ground_truth: invoice(2500, "CHF", "2026-12-02", "INV-2", "Vendor B", "Supplies"),
+        run_output: invoice(2500, "CHF", "2026-12-02", "INV-2", "Vendor B", "Supplies"),
+        typesafe_shadow: nil
+      )
+    ]
+
+    write_jsonl(canonical_path, records)
+
+    # Missing credentials fail fast before issuing requests
+    Application.put_env(:zaimu_tomo, :clef, [])
+
+    assert {:error, {:cloudflare_not_configured, :missing_account_id}} =
+             JevThresholdSweep.sweep(input: canonical_path, replay: true, provider: "cloudflare")
+
+    assert {:error, {:invalid_provider, "bogus"}} =
+             JevThresholdSweep.sweep(input: canonical_path, replay: true, provider: "bogus")
+
+    # Configured Cloudflare Clef-2 replays cleanly and saves offline JSONL
+    Application.put_env(:zaimu_tomo, :clef,
+      base_url: "https://api.cloudflare.test/client/v4",
+      account_id: "acct-sweep",
+      api_token: "cf-sweep-token",
+      max_retries: 0,
+      req_options: [plug: {Req.Test, stub}]
+    )
+
+    Req.Test.set_req_test_to_shared(%{})
+
+    Req.Test.expect(stub, 2, fn conn ->
+      assert conn.request_path == "/client/v4/accounts/acct-sweep/ai/run/@cf/cloudflare/clef-2"
+      req = conn |> Req.Test.raw_body() |> Jason.decode!()
+      assert req["model"] == "clef-2"
+
+      probs =
+        if String.contains?(req["state"]["ocr_markdown"], "for 1") do
+          %{
+            "amount_supported" => 0.98,
+            "invoice_date_supported" => 0.99,
+            "currency_supported" => 0.08,
+            "reason_for_payment_supported" => 0.97,
+            "issuer_supported" => 0.99,
+            "invoice_number_supported" => 0.98
+          }
+        else
+          %{
+            "amount_supported" => 0.99,
+            "invoice_date_supported" => 0.99,
+            "currency_supported" => 0.99,
+            "reason_for_payment_supported" => 0.98,
+            "issuer_supported" => 0.99,
+            "invoice_number_supported" => 0.99
+          }
+        end
+
+      answers = Map.new(probs, fn {id, p} -> {id, %{"type" => "noul", "noul" => p}} end)
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        200,
+        Jason.encode!(%{
+          "success" => true,
+          "result" => %{
+            "model" => "clef-2",
+            "answers" => answers,
+            "usage" => %{"input_tokens" => 350, "output_tokens" => 0}
+          },
+          "errors" => [],
+          "messages" => []
+        })
+      )
+    end)
+
+    assert {:ok, report} =
+             JevThresholdSweep.sweep(
+               input: canonical_path,
+               replay: true,
+               provider: "cloudflare",
+               model: "clef-2",
+               concurrency: 2,
+               save_replay: saved_path
+             )
+
+    assert report.evaluated_count == 2
+    assert report.models == ["clef-2"]
+    assert report.replay.succeeded == 2
+    assert report.replay.failed == 0
+    assert File.exists?(saved_path)
+
+    row_50 = Enum.find(report.thresholds, &(&1.threshold == 0.5))
+    assert row_50.tp == 1
+    assert row_50.fn_count == 0
+    assert row_50.fp == 0
+    assert row_50.tn == 1
+  end
+
   defp write_jsonl(path, rows) do
     File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
   end

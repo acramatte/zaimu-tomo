@@ -135,6 +135,32 @@ defmodule ZaimuTomo.TypeSafeClient do
   @spec prompt_version() :: String.t()
   def prompt_version, do: @prompt_version
 
+  @doc false
+  @spec verification_payload(String.t(), extraction_payload(), String.t()) ::
+          {:ok,
+           %{
+             state: map(),
+             questions: map(),
+             field_by_question: %{String.t() => String.t()},
+             prompt_version: String.t()
+           }}
+          | {:error, term()}
+  def verification_payload(markdown, extracted_data, currency_hint)
+      when is_binary(markdown) and is_binary(currency_hint) do
+    with {:ok, extracted} <- normalize_extracted_data(extracted_data) do
+      {:ok,
+       %{
+         state: state(markdown, extracted, currency_hint),
+         questions: questions(extracted),
+         field_by_question: @field_by_question,
+         prompt_version: @prompt_version
+       }}
+    end
+  end
+
+  def verification_payload(_markdown, _extracted_data, _currency_hint),
+    do: {:error, :invalid_input}
+
   @spec verify_extraction(String.t(), extraction_payload(), String.t(), keyword()) ::
           {:ok, shadow_result()} | {:error, term()} | :disabled
   def verify_extraction(markdown, extracted_data, currency_hint, config_overrides \\ [])
@@ -146,12 +172,11 @@ defmodule ZaimuTomo.TypeSafeClient do
     if Keyword.get(config, :enabled, false) do
       with {:ok, api_key} <- api_key(config),
            {:ok, threshold} <- review_threshold(config),
-           {:ok, extracted} <- normalize_extracted_data(extracted_data),
-           questions = questions(extracted),
-           {:ok, response} <-
-             request(state(markdown, extracted, currency_hint), questions, api_key, config),
+           {:ok, %{state: state, questions: questions}} <-
+             verification_payload(markdown, extracted_data, currency_hint),
+           {:ok, response} <- request(state, questions, api_key, config),
            {:ok, probabilities} <- parse_probabilities(response, questions) do
-        {:ok, compose_result(response, probabilities, threshold)}
+        {:ok, compose_shadow_result(response.model, probabilities, threshold, response.usage)}
       end
     else
       :disabled
@@ -269,14 +294,19 @@ defmodule ZaimuTomo.TypeSafeClient do
 
   defp parse_probabilities(_response, _questions), do: {:error, :invalid_response}
 
-  defp error_probability(support_probability) do
+  @doc false
+  @spec error_probability(number()) :: float()
+  def error_probability(support_probability) do
     (1.0 - support_probability / 1)
     |> Float.round(6)
     |> max(0.0)
     |> min(1.0)
   end
 
-  defp compose_result(response, probabilities, threshold) do
+  @doc false
+  @spec compose_shadow_result(String.t(), %{String.t() => float()}, float(), term()) ::
+          shadow_result()
+  def compose_shadow_result(model, probabilities, threshold, usage) do
     issues =
       @field_order
       |> Enum.filter(fn field ->
@@ -291,9 +321,9 @@ defmodule ZaimuTomo.TypeSafeClient do
       "field_probabilities" => probabilities,
       "max_error_probability" => probabilities |> Map.values() |> Enum.max(),
       "review_threshold" => threshold,
-      "model" => response.model,
+      "model" => model,
       "prompt_version" => @prompt_version,
-      "usage" => response.usage
+      "usage" => usage
     }
     |> maybe_put_field_issues(issues)
   end
