@@ -50,11 +50,14 @@ defmodule ZaimuTomo.ClairicClientTest do
       assert request["fields"]["amount_to_pay"]["decimals"] == 2
       assert request["fields"]["invoice_date"]["type"] == "date"
       assert request["fields"]["invoice_date"]["source_only"] == false
+      assert request["fields"]["invoice_date"]["instructions"] =~ "DD.MM.YYYY"
+      assert request["fields"]["invoice_number"]["instructions"] =~ "ticket"
       assert request["fields"]["currency"]["type"] == "enum"
+      assert request["fields"]["currency"]["nullable"] == true
       assert "CHF" in request["fields"]["currency"]["enum"]
       assert "USD" in request["fields"]["currency"]["enum"]
       refute Map.has_key?(request["fields"]["currency"], "knowledge")
-      assert request["fields"]["currency"]["instructions"] =~ "CHF"
+      refute request["fields"]["currency"]["instructions"] =~ "If several currencies appear"
 
       json_response(
         conn,
@@ -334,6 +337,212 @@ defmodule ZaimuTomo.ClairicClientTest do
     assert direct_cfg.url == "https://hf.example/predict"
     assert direct_cfg.receive_timeout == 45_000
     assert direct_cfg.max_retries == 2
+  end
+
+  test "harness falls back to currency_hint when currency is null and breaks dual-currency ties while ignoring share-capital footers" do
+    # 1. Missing currency -> hint_fallback
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 45.5,
+          "invoice_date" => "2026-09-02",
+          "invoice_number" => "INV-1",
+          "currency" => nil,
+          "reason_for_payment" => "Lunch",
+          "issuer" => "Bistro"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    assert {:ok, fallback} = ClairicClient.extract_invoice("Total 45.50", "CHF")
+    assert fallback.extracted_data.currency == "CHF"
+    assert fallback.fields["currency"]["resolution"] == "hint_fallback"
+    assert "currency:hint_fallback" in fallback.harness_interventions
+
+    # 2. Dual-currency total line (EUR + CHF) -> hint_tiebreak
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 95.0,
+          "invoice_date" => "2026-09-02",
+          "invoice_number" => "INV-2",
+          "currency" => "EUR",
+          "reason_for_payment" => "Cloud",
+          "issuer" => "EuroVendor AG"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    dual_md = "Total EUR 100.00\nTotal CHF 95.00"
+    assert {:ok, tiebreak} = ClairicClient.extract_invoice(dual_md, "CHF")
+    assert tiebreak.extracted_data.currency == "CHF"
+    assert tiebreak.fields["currency"]["resolution"] == "hint_tiebreak"
+    assert "currency:hint_tiebreak" in tiebreak.harness_interventions
+
+    # 3. EUR invoice with CHF only in Aktienkapital footer -> keeps EUR
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 100.0,
+          "invoice_date" => "2026-09-02",
+          "invoice_number" => "INV-3",
+          "currency" => "EUR",
+          "reason_for_payment" => "Consulting",
+          "issuer" => "SwissCo AG"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    footer_md = "Total EUR 100.00\nAktienkapital: CHF 100'000.00"
+    assert {:ok, footer_res} = ClairicClient.extract_invoice(footer_md, "CHF")
+    assert footer_res.extracted_data.currency == "EUR"
+    assert footer_res.fields["currency"]["resolution"] == "extracted"
+    assert footer_res.harness_interventions == []
+  end
+
+  test "harness repairs swapped DD.MM.YYYY dot-dates without touching valid ISO, English-month, or US slash dates" do
+    # Swapped Swiss dot date: 04.03.2026 misparsed as 2026-04-03 -> repaired to 2026-03-04
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 25.0,
+          "invoice_date" => "2026-04-03",
+          "invoice_number" => "INV-D1",
+          "currency" => "CHF",
+          "reason_for_payment" => "Ticket",
+          "issuer" => "ZVV"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    assert {:ok, fixed} =
+             ClairicClient.extract_invoice("Datum: 04.03.2026\nTotal CHF 25.00", "CHF")
+
+    assert fixed.extracted_data.invoice_date == "2026-03-04"
+    assert fixed.fields["invoice_date"]["resolution"] == "dd_mm_dot_fix"
+    assert "invoice_date:dd_mm_dot_fix" in fixed.harness_interventions
+
+    # Already-correct dot date: 03.04.2026 parsed as 2026-04-03 -> untouched
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 25.0,
+          "invoice_date" => "2026-04-03",
+          "invoice_number" => "INV-D2",
+          "currency" => "CHF",
+          "reason_for_payment" => "Ticket",
+          "issuer" => "ZVV"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    assert {:ok, ok_dot} =
+             ClairicClient.extract_invoice("Datum: 03.04.2026\nTotal CHF 25.00", "CHF")
+
+    assert ok_dot.extracted_data.invoice_date == "2026-04-03"
+    assert ok_dot.harness_interventions == []
+
+    # US slash date 04/03/2026 parsed as 2026-04-03 -> untouched (only dot-dates are flipped)
+    Req.Test.expect(@req_stub, fn conn ->
+      body =
+        systemone_body(%{
+          "amount_to_pay" => 25.0,
+          "invoice_date" => "2026-04-03",
+          "invoice_number" => "INV-D3",
+          "currency" => "USD",
+          "reason_for_payment" => "SaaS",
+          "issuer" => "US Corp"
+        })
+
+      json_response(conn, 200, cloudflare_envelope(body))
+    end)
+
+    assert {:ok, slash_ok} =
+             ClairicClient.extract_invoice("Date: 04/03/2026\nTotal $25.00 USD", "CHF")
+
+    assert slash_ok.extracted_data.invoice_date == "2026-04-03"
+    assert slash_ok.harness_interventions == []
+  end
+
+  test "harness recovers invoice_number guess only when p_null threshold is configured and keeps raw guesses out of fields" do
+    build_body = fn p_null, confidence ->
+      systemone_body(%{
+        "amount_to_pay" => 12.4,
+        "invoice_date" => "2026-09-02",
+        "invoice_number" => nil,
+        "currency" => "CHF",
+        "reason_for_payment" => "ZVV day pass",
+        "issuer" => "ZVV"
+      })
+      |> put_in(["answers", "invoice_number", "p_null"], p_null)
+      |> put_in(["answers", "invoice_number", "confidence"], confidence)
+      |> put_in(["answers", "invoice_number", "guess"], "zvv36128738")
+      |> put_in(["answers", "invoice_number", "span"], [10, 21])
+    end
+
+    # Default (threshold nil) -> keeps nil, exposes guess separately, never leaks guess into fields
+    Req.Test.expect(@req_stub, fn conn ->
+      json_response(conn, 200, cloudflare_envelope(build_body.(0.62, 0.91)))
+    end)
+
+    assert {:ok, default_res} =
+             ClairicClient.extract_invoice("Ticket ID zvv36128738 Total CHF 12.40", "CHF")
+
+    assert default_res.extracted_data.invoice_number == nil
+    assert default_res.guesses["invoice_number"] == "zvv36128738"
+    assert default_res.fields["invoice_number"]["has_guess"] == true
+    assert default_res.fields["invoice_number"]["spans"] == [[10, 21]]
+    refute Map.has_key?(default_res.fields["invoice_number"], "guess")
+
+    # Configured threshold 0.75 with p_null 0.62 and conf 0.91 -> recovers guess
+    Req.Test.expect(@req_stub, fn conn ->
+      json_response(conn, 200, cloudflare_envelope(build_body.(0.62, 0.91)))
+    end)
+
+    assert {:ok, recovered} =
+             ClairicClient.extract_invoice(
+               "Ticket ID zvv36128738 Total CHF 12.40",
+               "CHF",
+               invoice_number_p_null_threshold: 0.75
+             )
+
+    assert recovered.extracted_data.invoice_number == "zvv36128738"
+    assert recovered.fields["invoice_number"]["resolution"] == "p_null_guess_recovery"
+    assert "invoice_number:p_null_guess_recovery" in recovered.harness_interventions
+
+    # p_null above threshold (0.95 > 0.75) -> stays nil
+    Req.Test.expect(@req_stub, fn conn ->
+      json_response(conn, 200, cloudflare_envelope(build_body.(0.95, 0.91)))
+    end)
+
+    assert {:ok, stayed_nil} =
+             ClairicClient.extract_invoice(
+               "Receipt Total CHF 12.40",
+               "CHF",
+               invoice_number_p_null_threshold: 0.75
+             )
+
+    assert stayed_nil.extracted_data.invoice_number == nil
+    assert stayed_nil.harness_interventions == []
+  end
+
+  test "validates harness threshold options" do
+    assert {:error, :invalid_invoice_number_p_null_threshold} =
+             ClairicClient.validate_config(invoice_number_p_null_threshold: "1.5")
+
+    assert {:error, :invalid_invoice_number_min_confidence} =
+             ClairicClient.validate_config(invoice_number_min_confidence: -0.1)
+
+    assert {:error, :invalid_currency_p_null_threshold} =
+             ClairicClient.validate_config(currency_p_null_threshold: "bad")
+
+    assert {:error, :invalid_currency_tiebreak_confidence} =
+             ClairicClient.validate_config(currency_tiebreak_confidence: 2.0)
   end
 
   defp cloudflare_envelope(result) do

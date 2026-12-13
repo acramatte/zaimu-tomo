@@ -396,6 +396,217 @@ defmodule ZaimuTomo.Datasets.ClairicEvalTest do
     File.write!(good_path, "")
     assert {:error, :invalid_limit} = ClairicEval.run(input: good_path, limit: 0)
     assert {:error, :invalid_concurrency} = ClairicEval.run(input: good_path, concurrency: 0)
+    assert {:error, :invalid_splits} = ClairicEval.run(input: good_path, splits: "bogus")
+    assert {:error, :missing_version} = ClairicEval.run(from_s3: true)
+  end
+
+  @tag :tmp_dir
+  test "evaluates canonical.jsonl with split filtering, computes harness and p_null/confidence calibration sweeps, and supports offline from_report",
+       %{tmp_dir: tmp_dir} do
+    canonical_path = Path.join(tmp_dir, "canonical.jsonl")
+    output_path = Path.join(tmp_dir, "clairic-cal.jsonl")
+
+    canonical_rows = [
+      # Train row 1: missing currency + swapped Swiss dot date + strict p_null on ZVV ticket ID
+      %{
+        "document" => %{"id" => 201},
+        "grouping" => %{"split" => "train", "challenge_eval" => false},
+        "label" => %{
+          "review_status" => "approved",
+          "human_thumbs" => true,
+          "ocr_faithful" => true,
+          "error_tags" => []
+        },
+        "inputs" => %{
+          "currency_hint" => "CHF",
+          "ocr" => %{"markdown" => "ZVV Ticket zvv36128738\nDatum: 04.03.2026\nTotal 12.40"}
+        },
+        "ground_truth" => %{
+          "extracted_faithful" => %{
+            "amount_to_pay_cents" => 1240,
+            "invoice_date" => "2026-03-04",
+            "invoice_number" => "zvv36128738",
+            "currency" => "CHF",
+            "reason_for_payment" => "ZVV Ticket",
+            "issuer" => "ZVV"
+          }
+        },
+        "processing_runs" => [
+          %{
+            "extracted_content_id" => 901,
+            "status" => "success",
+            "extracted_data" => %{
+              "amount_to_pay_cents" => 1240,
+              "invoice_date" => "2026-03-04",
+              "invoice_number" => "zvv36128738",
+              "currency" => "CHF",
+              "reason_for_payment" => "ZVV Ticket",
+              "issuer" => "ZVV"
+            }
+          }
+        ]
+      },
+      # Validation row 2: truly numberless receipt where high p_null (0.92) correctly yields nil
+      %{
+        "document" => %{"id" => 202},
+        "grouping" => %{"split" => "validation", "challenge_eval" => false},
+        "label" => %{
+          "review_status" => "amended",
+          "human_thumbs" => true,
+          "ocr_faithful" => true,
+          "error_tags" => []
+        },
+        "inputs" => %{
+          "currency_hint" => "CHF",
+          "ocr" => %{"markdown" => "Migros\n15.05.2026\nTotal CHF 18.50"}
+        },
+        "ground_truth" => %{
+          "extracted_faithful" => %{
+            "amount_to_pay_cents" => 1850,
+            "invoice_date" => "2026-05-15",
+            "invoice_number" => nil,
+            "currency" => "CHF",
+            "reason_for_payment" => "Groceries",
+            "issuer" => "Migros"
+          }
+        },
+        "processing_runs" => [
+          %{
+            "extracted_content_id" => 902,
+            "status" => "success",
+            "extracted_data" => %{
+              "amount_to_pay_cents" => 1850,
+              "invoice_date" => "2026-05-15",
+              "invoice_number" => nil,
+              "currency" => "CHF",
+              "reason_for_payment" => "Groceries",
+              "issuer" => "Migros"
+            }
+          }
+        ]
+      },
+      # Test row 3: excluded by splits: "train,validation"
+      %{
+        "document" => %{"id" => 203},
+        "grouping" => %{"split" => "test", "challenge_eval" => false},
+        "label" => %{"review_status" => "approved", "ocr_faithful" => true},
+        "inputs" => %{"currency_hint" => "CHF", "ocr" => %{"markdown" => "Test split invoice"}},
+        "ground_truth" => %{
+          "extracted_faithful" => %{
+            "amount_to_pay_cents" => 500,
+            "invoice_date" => "2026-06-01",
+            "invoice_number" => "T-1",
+            "currency" => "CHF",
+            "reason_for_payment" => "Coffee",
+            "issuer" => "Cafe"
+          }
+        },
+        "processing_runs" => []
+      }
+    ]
+
+    File.write!(canonical_path, Enum.map_join(canonical_rows, "\n", &Jason.encode!/1) <> "\n")
+
+    Req.Test.expect(@req_stub, 2, fn conn ->
+      request = conn |> Req.Test.raw_body() |> Jason.decode!()
+
+      if String.contains?(request["state"], "zvv36128738") do
+        body =
+          cf_result(%{
+            "amount_to_pay" => {12.4, 0.99},
+            "invoice_date" => {"2026-04-03", 0.92},
+            "invoice_number" => {nil, 0.88},
+            "currency" => {nil, 0.95},
+            "reason_for_payment" => {"ZVV Ticket", 0.95},
+            "issuer" => {"ZVV", 0.98}
+          })
+          |> put_in(["result", "answers", "invoice_number", "p_null"], 0.62)
+          |> put_in(["result", "answers", "invoice_number", "guess"], "zvv36128738")
+
+        json_response(conn, 200, body)
+      else
+        body =
+          cf_result(%{
+            "amount_to_pay" => {18.5, 0.99},
+            "invoice_date" => {"2026-05-15", 0.99},
+            "invoice_number" => {nil, 0.85},
+            "currency" => {"CHF", 0.99},
+            "reason_for_payment" => {"Groceries", 0.94},
+            "issuer" => {"Migros", 0.99}
+          })
+          |> put_in(["result", "answers", "invoice_number", "p_null"], 0.92)
+          |> put_in(["result", "answers", "invoice_number", "guess"], "18.50")
+
+        json_response(conn, 200, body)
+      end
+    end)
+
+    assert {:ok, summary} =
+             ClairicEval.run(
+               input: canonical_path,
+               splits: "train,validation",
+               output: output_path
+             )
+
+    assert summary.total == 3
+    assert summary.evaluated == 2
+    assert summary.skipped == 1
+    assert summary.succeeded == 2
+
+    # Harness repaired both currency (hint_fallback) and swapped dot-date (dd_mm_dot_fix) on doc 201
+    assert summary.harness["currency:hint_fallback"] == %{fired: 1, correct: 1}
+    assert summary.harness["invoice_date:dd_mm_dot_fix"] == %{fired: 1, correct: 1}
+    assert summary.per_field["currency"].clairic_correct == 2
+    assert summary.per_field["invoice_date"].clairic_correct == 2
+
+    # At 0.90, doc 201 (invoice_number conf 0.88) escalates -> 0 escaped errors, 100% error recall
+    sweep_90 = Enum.find(summary.confidence_sweep, &(&1.threshold == 0.90))
+    assert sweep_90.escaped_errors == 0
+    assert sweep_90.error_recall == 1.0
+
+    # p_null sweep: at 0.70, doc 201 (p_null 0.62, guess matches gt) is recovered (+1)
+    # while doc 202 (p_null 0.92) stays nil -> net +1, projected 2/2 (100%)
+    p_null_70 = Enum.find(summary.invoice_number_p_null_sweep, &(&1.threshold == 0.70))
+    assert p_null_70.base_correct == 1
+    assert p_null_70.recovered_correct == 1
+    assert p_null_70.recovered_wrong == 0
+    assert p_null_70.net_gain == 1
+    assert p_null_70.projected_correct == 2
+
+    # At 0.95, doc 202 (p_null 0.92, gt nil) introduces 1 FP -> net 0
+    p_null_95 = Enum.find(summary.invoice_number_p_null_sweep, &(&1.threshold == 0.95))
+    assert p_null_95.recovered_correct == 1
+    assert p_null_95.recovered_wrong == 1
+    assert p_null_95.net_gain == 0
+
+    # Raw guess string must never appear in fields or invoice_number_eval in written JSONL
+    written =
+      output_path
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    doc_201_row = Enum.find(written, &(&1["document_id"] == 201))
+    refute Map.has_key?(doc_201_row["fields"]["invoice_number"], "guess")
+    refute Map.has_key?(doc_201_row["invoice_number_eval"], "guess")
+    assert doc_201_row["invoice_number_eval"]["guess_matches_gt"] == true
+
+    # Offline from_report re-aggregates with zero HTTP requests
+    assert {:ok, offline} = ClairicEval.run(from_report: output_path)
+    assert offline.endpoint_style == :offline_report
+    assert offline.succeeded == 2
+    assert offline.harness == summary.harness
+    assert offline.invoice_number_p_null_sweep == summary.invoice_number_p_null_sweep
+
+    # Offline from_report supports split filtering
+    assert {:ok, train_only} = ClairicEval.run(from_report: output_path, splits: "train")
+    assert train_only.evaluated == 1
+    assert train_only.skipped == 1
+
+    formatted = ClairicEval.format_summary(summary)
+    assert formatted =~ "harness interventions:"
+    assert formatted =~ "confidence cascade sweep (core fields):"
+    assert formatted =~ "invoice_number p_null recovery sweep:"
   end
 
   defp cf_result(field_tuples, opts \\ []) do

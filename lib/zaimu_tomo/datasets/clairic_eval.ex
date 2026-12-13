@@ -1,17 +1,20 @@
 defmodule ZaimuTomo.Datasets.ClairicEval do
   @moduledoc """
-  Offline evaluation runner that benchmarks `ZaimuTomo.ClairicClient` against
-  exported evaluation JSONL slices (`eval/representative.jsonl` or
-  `eval/challenge.jsonl`).
+  Offline evaluation and calibration runner that benchmarks
+  `ZaimuTomo.ClairicClient` against either a canonical dataset
+  (`canonical.jsonl`) or exported evaluation JSONL slices
+  (`eval/representative.jsonl` or `eval/challenge.jsonl`).
 
   Compares Clairic's extracted fields against `ground_truth` side-by-side with
   each row's recorded `candidate_extraction` (the authoritative baseline) on
   the exact same matched subset of succeeded rows, keeping request/transport
-  errors separate from model regressions. Supports concurrent execution and
-  writes per-row results incrementally to `--output` as each row completes.
+  errors separate from model regressions. Supports concurrent execution,
+  split filtering, incremental JSONL output, offline calibration sweeps
+  (`--from-report`), and harness impact tracking.
   """
 
   alias ZaimuTomo.ClairicClient
+  alias ZaimuTomo.Datasets.ClairicCalibration
   alias ZaimuTomo.Datasets.Exporters
   alias ZaimuTomo.Datasets.JSONL
   alias ZaimuTomo.DocumentProcessing.ExtractedData
@@ -19,6 +22,8 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
 
   @core_fields ~w(amount_to_pay_cents invoice_date invoice_number currency issuer)
   @all_fields @core_fields ++ ["reason_for_payment"]
+  @valid_splits ~w(train validation test)
+  @version_regex ~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/
 
   @type matched_field_stats :: %{
           clairic_correct: non_neg_integer(),
@@ -60,6 +65,11 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
             correct_samples: non_neg_integer(),
             incorrect_samples: non_neg_integer()
           },
+          harness: %{
+            String.t() => %{fired: non_neg_integer(), correct: non_neg_integer()}
+          },
+          confidence_sweep: [map()],
+          invoice_number_p_null_sweep: [map()],
           usage: %{
             input_tokens: non_neg_integer(),
             passes: non_neg_integer()
@@ -73,14 +83,20 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
         }
 
   @doc """
-  Evaluates Clairic on an exported `eval/*.jsonl` file.
+  Evaluates Clairic on a `canonical.jsonl` or `eval/*.jsonl` file, or
+  re-aggregates calibration sweeps offline from a saved `:from_report` JSONL.
 
   ## Options
 
-    * `:input` — local path to `eval/representative.jsonl` or
-      `eval/challenge.jsonl` (required unless `:s3_key` is set).
-    * `:s3_key` — S3 key of an exported `eval/*.jsonl` object (required unless
-      `:input` is set).
+    * `:input` — local path to `canonical.jsonl` or `eval/*.jsonl`.
+    * `:from_s3` — when `true`, reads `datasets/<version>/canonical.jsonl` from
+      S3 (requires `:version`).
+    * `:version` — dataset version tag required when `:from_s3` is `true`.
+    * `:s3_key` — S3 key of an exported JSONL object.
+    * `:from_report` — local path to a previously saved `--output` JSONL file
+      to re-run calibration sweeps offline without HTTP requests.
+    * `:splits` — optional split filter (`"train,validation"`, `"test"`, `"all"`,
+      or a list of split names; default `:all`).
     * `:output` — optional local path to write per-document JSONL results
       incrementally as each row finishes.
     * `:limit` — optional positive integer capping the number of eligible rows
@@ -93,17 +109,53 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   """
   @spec run(keyword()) :: {:ok, summary()} | {:error, term()}
   def run(opts) when is_list(opts) do
+    case Keyword.get(opts, :from_report) do
+      path when is_binary(path) and path != "" ->
+        run_from_report(path, opts)
+
+      _none ->
+        run_live_eval(opts)
+    end
+  end
+
+  defp run_from_report(path, opts) do
+    with {:ok, raw} <- read_local_source_raw(path),
+         {:ok, rows} <- JSONL.decode(raw),
+         {:ok, splits} <- normalize_splits(Keyword.get(opts, :splits)) do
+      {filtered, skipped} = filter_report_splits(rows, splits)
+
+      cfg = %{
+        endpoint_style: :offline_report,
+        model: nil,
+        harness: ClairicClient.Harness.defaults()
+      }
+
+      {:ok,
+       aggregate_summary(
+         path,
+         cfg,
+         1,
+         length(rows),
+         skipped,
+         filtered,
+         nil
+       )}
+    end
+  end
+
+  defp run_live_eval(opts) do
     clairic_opts = Keyword.get(opts, :clairic_opts, [])
     dry_run? = Keyword.get(opts, :dry_run, false)
     output_path = Keyword.get(opts, :output)
 
     with {:ok, source_label, raw} <- load_source(opts),
          {:ok, rows} <- JSONL.decode(raw),
+         {:ok, splits} <- normalize_splits(Keyword.get(opts, :splits)),
          {:ok, limit} <- validate_positive_opt(Keyword.get(opts, :limit), :invalid_limit, true),
          {:ok, concurrency} <-
            validate_positive_opt(Keyword.get(opts, :concurrency, 1), :invalid_concurrency, false),
          {:ok, cfg} <- ClairicClient.validate_config(clairic_opts) do
-      {eligible, skipped} = partition_eligible(rows, limit)
+      {eligible, skipped} = partition_eligible(rows, splits, limit)
 
       execute_eval(dry_run?, %{
         source_label: source_label,
@@ -160,6 +212,7 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
           "  latency_ms: mean=#{format_int(summary.latency_ms.mean)}, " <>
             "p50=#{format_int(summary.latency_ms.p50)}, p95=#{format_int(summary.latency_ms.p95)}"
         ] ++
+        ClairicCalibration.format_sections(summary) ++
         optional_win_loss_lines(summary.head_to_head) ++
         optional_error_lines(summary.error_counts, summary.error_docs) ++
         optional_output_line(summary.output_path)
@@ -297,6 +350,7 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
     %{
       "document_id" => row["document_id"],
       "extracted_content_id" => row["extracted_content_id"],
+      "split" => row["split"],
       "challenge_eval" => row["challenge_eval"] == true,
       "ocr_faithful" => row["ocr_faithful"],
       "error_tags" => row["error_tags"] || [],
@@ -311,15 +365,29 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   defp build_success_row(base, result, ground_truth, strict_free_text?) do
     clairic_map = extracted_data_to_map(result.extracted_data)
     clairic_diffs = Exporters.diff_invoice_fields(clairic_map, ground_truth, strict_free_text?)
+    interventions = Map.get(result, :harness_interventions, [])
+    guesses = Map.get(result, :guesses, %{})
+
+    invoice_number_eval =
+      ClairicCalibration.build_invoice_number_eval(
+        clairic_map,
+        ground_truth,
+        result.fields,
+        guesses,
+        interventions
+      )
 
     Map.merge(base, %{
       "status" => "ok",
       "model" => result.model,
+      "schema_version" => result.schema_version,
       "clairic" => clairic_map,
       "clairic_diffs" => clairic_diffs,
       "clairic_core_exact" => core_exact?(clairic_diffs),
       "clairic_all_exact" => clairic_diffs == [],
       "fields" => result.fields,
+      "harness_interventions" => interventions,
+      "invoice_number_eval" => invoice_number_eval,
       "truncated" => result.truncated,
       "usage" => result.usage,
       "latency_ms" => result.latency_ms
@@ -335,6 +403,8 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
       "clairic_core_exact" => false,
       "clairic_all_exact" => false,
       "fields" => %{},
+      "harness_interventions" => [],
+      "invoice_number_eval" => nil,
       "truncated" => false,
       "usage" => %{},
       "latency_ms" => nil
@@ -345,6 +415,10 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
     succeeded = Enum.filter(results, &(&1["status"] == "ok"))
     errored = Enum.filter(results, &(&1["status"] == "error"))
     comparable = Enum.filter(succeeded, &is_list(&1["baseline_diffs"]))
+
+    min_conf =
+      get_in(cfg, [:harness, :invoice_number_min_confidence]) ||
+        ClairicClient.Harness.defaults().invoice_number_min_confidence
 
     %{
       source: source,
@@ -370,6 +444,14 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
       head_to_head: compute_head_to_head(comparable),
       per_field: compute_per_field(comparable),
       confidence: compute_confidence(succeeded),
+      harness: ClairicCalibration.compute_harness_stats(succeeded),
+      confidence_sweep: ClairicCalibration.compute_confidence_sweep(succeeded),
+      invoice_number_p_null_sweep:
+        ClairicCalibration.compute_invoice_number_p_null_sweep(
+          succeeded,
+          ClairicCalibration.p_null_thresholds(),
+          min_conf
+        ),
       usage: compute_usage(succeeded),
       latency_ms: compute_latency(succeeded),
       output_path: output_path
@@ -409,6 +491,9 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
         correct_samples: 0,
         incorrect_samples: 0
       },
+      harness: %{},
+      confidence_sweep: [],
+      invoice_number_p_null_sweep: [],
       usage: %{input_tokens: 0, passes: 0},
       latency_ms: %{mean: nil, p50: nil, p95: nil},
       output_path: nil
@@ -545,8 +630,13 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   defp format_error_class(atom) when is_atom(atom), do: Atom.to_string(atom)
   defp format_error_class(_other), do: "unknown"
 
-  defp partition_eligible(rows, limit) do
-    {eligible, ineligible} = Enum.split_with(rows, &eligible_row?/1)
+  defp partition_eligible(rows, splits, limit) do
+    normalized = Enum.map(rows, &normalize_input_row/1)
+
+    {eligible, ineligible} =
+      Enum.split_with(normalized, fn row ->
+        eligible_row?(row) and split_allowed?(row["split"], splits)
+      end)
 
     bounded =
       case limit do
@@ -557,12 +647,87 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
     {bounded, length(ineligible)}
   end
 
+  defp normalize_input_row(%{"inputs" => inputs} = record) when is_map(inputs) do
+    review_status = get_in(record, ["label", "review_status"])
+    gt = get_in(record, ["ground_truth", "extracted_faithful"])
+    latest_run = latest_success_run(record)
+
+    %{
+      "document_id" => get_in(record, ["document", "id"]),
+      "extracted_content_id" => latest_run && latest_run["extracted_content_id"],
+      "split" => get_in(record, ["grouping", "split"]),
+      "challenge_eval" => get_in(record, ["grouping", "challenge_eval"]) == true,
+      "currency_hint" => get_in(inputs, ["currency_hint"]) || "",
+      "ocr_markdown" => get_in(inputs, ["ocr", "markdown"]),
+      "ground_truth" => if(review_status in ["approved", "amended"], do: gt, else: nil),
+      "candidate_extraction" => latest_run && latest_run["extracted_data"],
+      "human_thumbs" => get_in(record, ["label", "human_thumbs"]),
+      "ocr_faithful" => get_in(record, ["label", "ocr_faithful"]),
+      "error_tags" => get_in(record, ["label", "error_tags"]) || []
+    }
+  end
+
+  defp normalize_input_row(row), do: row
+
+  defp latest_success_run(record) do
+    (record["processing_runs"] || [])
+    |> Enum.filter(&(&1["status"] == "success"))
+    |> List.last()
+  end
+
   defp eligible_row?(row) when is_map(row) do
     is_map(row["ground_truth"]) and is_binary(row["ocr_markdown"]) and
       String.trim(row["ocr_markdown"]) != ""
   end
 
   defp eligible_row?(_row), do: false
+
+  defp filter_report_splits(rows, :all), do: {rows, 0}
+
+  defp filter_report_splits(rows, splits) do
+    {matched, dropped} = Enum.split_with(rows, &split_allowed?(&1["split"], splits))
+    {matched, length(dropped)}
+  end
+
+  defp split_allowed?(_split, :all), do: true
+  defp split_allowed?(split, allowed) when is_list(allowed), do: split in allowed
+
+  defp normalize_splits(nil), do: {:ok, :all}
+  defp normalize_splits(:all), do: {:ok, :all}
+  defp normalize_splits(""), do: {:ok, :all}
+
+  defp normalize_splits(value) when is_binary(value) do
+    parts =
+      value
+      |> String.split(",", trim: true)
+      |> Enum.map(&(String.trim(&1) |> String.downcase()))
+
+    case parts do
+      [] -> {:ok, :all}
+      ["all"] -> {:ok, :all}
+      list -> validate_split_list(list)
+    end
+  end
+
+  defp normalize_splits(list) when is_list(list) do
+    list
+    |> Enum.map(fn
+      item when is_binary(item) -> String.downcase(String.trim(item))
+      item when is_atom(item) -> item |> Atom.to_string() |> String.downcase()
+      _other -> nil
+    end)
+    |> validate_split_list()
+  end
+
+  defp normalize_splits(_other), do: {:error, :invalid_splits}
+
+  defp validate_split_list(list) do
+    if Enum.all?(list, &(&1 in @valid_splits)) do
+      {:ok, Enum.uniq(list)}
+    else
+      {:error, :invalid_splits}
+    end
+  end
 
   defp validate_positive_opt(nil, _error, true), do: {:ok, nil}
 
@@ -572,16 +737,47 @@ defmodule ZaimuTomo.Datasets.ClairicEval do
   defp validate_positive_opt(_val, error, _allow_nil?), do: {:error, error}
 
   defp load_source(opts) do
-    case {Keyword.get(opts, :input), Keyword.get(opts, :s3_key)} do
-      {path, nil} when is_binary(path) and path != "" -> read_local_source(path)
-      {nil, key} when is_binary(key) and key != "" -> read_s3_source(key)
-      _other -> {:error, :missing_source}
+    from_s3? = Keyword.get(opts, :from_s3, false)
+    version = Keyword.get(opts, :version)
+    input = Keyword.get(opts, :input)
+    s3_key = Keyword.get(opts, :s3_key)
+
+    cond do
+      from_s3? ->
+        load_versioned_s3_canonical(version)
+
+      is_binary(input) and input != "" and is_nil(s3_key) ->
+        read_local_source(input)
+
+      is_binary(s3_key) and s3_key != "" and is_nil(input) ->
+        read_s3_source(s3_key)
+
+      true ->
+        {:error, :missing_source}
     end
   end
 
+  defp load_versioned_s3_canonical(version) when is_binary(version) do
+    trimmed = String.trim(version)
+
+    if trimmed =~ @version_regex do
+      read_s3_source("datasets/#{trimmed}/canonical.jsonl")
+    else
+      {:error, :invalid_version}
+    end
+  end
+
+  defp load_versioned_s3_canonical(_version), do: {:error, :missing_version}
+
   defp read_local_source(path) do
+    with {:ok, raw} <- read_local_source_raw(path) do
+      {:ok, path, raw}
+    end
+  end
+
+  defp read_local_source_raw(path) do
     case File.read(path) do
-      {:ok, raw} -> {:ok, path, raw}
+      {:ok, raw} -> {:ok, raw}
       {:error, reason} -> {:error, {:input_read_failed, path, reason}}
     end
   end

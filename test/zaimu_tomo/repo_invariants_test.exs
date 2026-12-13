@@ -43,6 +43,13 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   @optional_non_deploy_env_vars MapSet.new([
                                   "CI",
+                                  "CLAIRIC_ACCOUNT_ID",
+                                  "CLAIRIC_API_TOKEN",
+                                  "CLAIRIC_ENDPOINT_STYLE",
+                                  "CLAIRIC_MAX_RETRIES",
+                                  "CLAIRIC_MODEL",
+                                  "CLAIRIC_RECEIVE_TIMEOUT",
+                                  "CLAIRIC_URL",
                                   "ECTO_IPV6",
                                   "DNS_CLUSTER_QUERY",
                                   "FLM_API_KEY",

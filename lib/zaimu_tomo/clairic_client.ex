@@ -19,9 +19,10 @@ defmodule ZaimuTomo.ClairicClient do
   leak into logs or reports.
   """
 
+  alias ZaimuTomo.ClairicClient.Harness
   alias ZaimuTomo.DocumentProcessing.ExtractedData
 
-  @schema_version 1
+  @schema_version 2
   @default_cloudflare_url "https://api.cloudflare.com/client/v4"
   @default_model "@cf/cloudflare/clairic"
   @default_receive_timeout 120_000
@@ -53,6 +54,8 @@ defmodule ZaimuTomo.ClairicClient do
           model: String.t(),
           schema_version: pos_integer(),
           fields: %{String.t() => field_meta()},
+          guesses: %{String.t() => term()},
+          harness_interventions: [String.t()],
           truncated: boolean(),
           usage: map(),
           latency_ms: non_neg_integer()
@@ -65,22 +68,14 @@ defmodule ZaimuTomo.ClairicClient do
   @doc """
   Builds the Clairic `fields` specification for invoice extraction.
 
-  Keep these field rules in sync with the local `"extract-invoice"` prompt in
-  `ZaimuTomo.Langfuse` (grand total incl. VAT with 0 for zero-total invoices
-  and negative values for credit notes, ISO invoice date, `currency_hint`
-  disambiguation, and null for absent optional fields).
+  Keeps Clairic focused on narrow, literal extraction aligned with
+  `ZaimuTomo.TypeSafeClient` v2 while delegating conditional `currency_hint`
+  fallback/tie-breaking, European dot-date swap repair, and calibrated
+  `invoice_number` `p_null` recovery to `ZaimuTomo.ClairicClient.Harness`.
   """
   @spec invoice_fields(String.t()) :: %{String.t() => map()}
   def invoice_fields(currency_hint) when is_binary(currency_hint) do
     hint = String.trim(currency_hint)
-
-    currency_instructions =
-      if hint == "" do
-        "The 3-letter ISO 4217 currency code of the invoice grand total."
-      else
-        "The 3-letter ISO 4217 currency code of the grand total. If several currencies appear, " <>
-          "choose #{hint} when present, otherwise choose the currency of the grand total."
-      end
 
     %{
       "amount_to_pay" => %{
@@ -103,23 +98,35 @@ defmodule ZaimuTomo.ClairicClient do
         "nullable" => false,
         "source_only" => false,
         "instructions" =>
-          "The invoice issue date in ISO 8601 YYYY-MM-DD format (not the payment due date)."
+          "The invoice, issue, billing, or receipt date in ISO 8601 YYYY-MM-DD format " <>
+            "(not the payment due date, service period date, or print date). " <>
+            "Interpret dot-separated dates (DD.MM.YYYY) and dates on Swiss or European " <>
+            "invoices (DE/FR/IT or CHF/EUR) as day-first unless US month-first formatting " <>
+            "is explicitly indicated."
       },
       "invoice_number" => %{
         "type" => "text",
         "nullable" => true,
         "instructions" =>
-          "The invoice, receipt, or bill reference number as printed. Return null if none is printed."
+          "The document's invoice, bill, receipt, order, booking, or ticket number as printed " <>
+            "(such as Invoice Number, N° de facture, Rechnungsnummer, Order/Bestellnummer, " <>
+            "Ticket/Quittungsnummer, or a document reference when no separate invoice number " <>
+            "is printed). Ignore customer/member/account numbers, IBANs, and payment reference " <>
+            "lines (such as N° de référence) when a distinct invoice number is printed. " <>
+            "Return null only if no such identifier appears."
       },
-      # Use `type: "enum"` instead of `text` + `knowledge: true`: Clairic's
-      # `state_only` literal-text check applies only to `text`/`number` (so
-      # `enum` still maps `$`/`Fr.`/`€` symbols to ISO codes), while avoiding
-      # `knowledge: true`'s ungrounded prior-knowledge prompt.
+      # Keep `currency` literal and nullable so Clairic reports only what is
+      # explicitly printed on the grand total; `ClairicClient.Harness` applies
+      # `currency_hint` fallback and multi-currency tie-breaking deterministically.
       "currency" => %{
         "type" => "enum",
         "enum" => currency_enum(hint),
-        "nullable" => false,
-        "instructions" => currency_instructions
+        "nullable" => true,
+        "instructions" =>
+          "The 3-letter ISO 4217 currency code explicitly printed for the invoice grand total " <>
+            "(map local symbols such as Fr./SFr. to CHF, € to EUR, and $ with USD context to USD; " <>
+            "ignore unrelated currencies in legal footers such as company share capital). " <>
+            "Return null if no currency is printed for the grand total."
       },
       "reason_for_payment" => %{
         "type" => "text",
@@ -141,7 +148,7 @@ defmodule ZaimuTomo.ClairicClient do
 
   @doc """
   Extracts structured invoice fields from OCR markdown (and optional embedded
-  media) using Clairic.
+  media) using Clairic and applies `ZaimuTomo.ClairicClient.Harness`.
 
   ## Options
 
@@ -156,6 +163,16 @@ defmodule ZaimuTomo.ClairicClient do
     * `:images` — optional list of embedded base64 images / data URIs.
     * `:documents` — optional list of embedded PDF data URIs / objects.
     * `:reference_date` — optional ISO date for relative date instructions.
+    * `:invoice_number_p_null_threshold` — optional `0.0..1.0` threshold; when
+      set and `invoice_number` is `nil` with `p_null <= threshold`, recovers
+      Clairic's `guess` if confidence meets `:invoice_number_min_confidence`.
+    * `:invoice_number_min_confidence` — minimum confidence floor for
+      `invoice_number` guess recovery (default `0.5`).
+    * `:currency_p_null_threshold` — `p_null` cutoff above which `currency_hint`
+      fallback applies (default `0.5`).
+    * `:currency_tiebreak_confidence` — confidence below which a multi-currency
+      hint tie-break applies when `currency_hint` is present with an amount
+      (default `0.9`).
     * `:req_options` — extra `Req` options (such as `plug: {Req.Test, stub}`).
   """
   @spec extract_invoice(String.t(), String.t(), keyword()) ::
@@ -169,7 +186,7 @@ defmodule ZaimuTomo.ClairicClient do
          payload = build_payload(markdown, currency_hint, cfg, opts),
          {latency_ms, response} <- timed_post(url, payload, cfg),
          {:ok, body} <- decode_response(response, cfg.endpoint_style) do
-      parse_systemone_response(body, cfg.model, latency_ms)
+      parse_systemone_response(body, cfg, markdown, currency_hint, latency_ms)
     end
   end
 
@@ -211,7 +228,8 @@ defmodule ZaimuTomo.ClairicClient do
              @default_max_retries,
              0,
              :invalid_max_retries
-           ) do
+           ),
+         {:ok, harness_opts} <- resolve_harness_opts(merged) do
       {:ok,
        %{
          endpoint_style: style,
@@ -221,6 +239,7 @@ defmodule ZaimuTomo.ClairicClient do
          model: model,
          receive_timeout: receive_timeout,
          max_retries: max_retries,
+         harness: harness_opts,
          req_options: Keyword.get(merged, :req_options, [])
        }}
     end
@@ -408,16 +427,26 @@ defmodule ZaimuTomo.ClairicClient do
   defp unwrap_body(:direct, body) when is_map(body), do: {:ok, body}
   defp unwrap_body(:direct, _body), do: {:error, :invalid_response}
 
-  defp parse_systemone_response(%{"answers" => answers} = body, fallback_model, latency_ms)
+  defp parse_systemone_response(
+         %{"answers" => answers} = body,
+         cfg,
+         markdown,
+         currency_hint,
+         latency_ms
+       )
        when is_map(answers) do
-    with {:ok, attrs, fields_meta} <- map_answers(answers),
+    with {:ok, raw_attrs, raw_meta, guesses} <- map_answers(answers),
+         {attrs, fields_meta, interventions} =
+           Harness.apply(raw_attrs, raw_meta, guesses, markdown, currency_hint, cfg.harness),
          {:ok, extracted_data} <- validate_extracted_data(attrs) do
       {:ok,
        %{
          extracted_data: extracted_data,
-         model: response_model(body, fallback_model),
+         model: response_model(body, cfg.model),
          schema_version: @schema_version,
          fields: fields_meta,
+         guesses: guesses,
+         harness_interventions: interventions,
          truncated: Map.get(body, "truncated") == true,
          usage: normalize_usage(Map.get(body, "usage")),
          latency_ms: latency_ms
@@ -425,21 +454,25 @@ defmodule ZaimuTomo.ClairicClient do
     end
   end
 
-  defp parse_systemone_response(_body, _fallback_model, _latency_ms),
+  defp parse_systemone_response(_body, _cfg, _markdown, _currency_hint, _latency_ms),
     do: {:error, :invalid_response}
 
   defp map_answers(answers) do
-    Enum.reduce_while(@field_map, {:ok, %{}, %{}}, fn keys, {:ok, attrs, meta} ->
-      map_answer_entry(answers, keys, attrs, meta)
+    Enum.reduce_while(@field_map, {:ok, %{}, %{}, %{}}, fn keys, {:ok, attrs, meta, guesses} ->
+      map_answer_entry(answers, keys, attrs, meta, guesses)
     end)
   end
 
-  defp map_answer_entry(answers, {clairic_key, target_key}, attrs, meta) do
+  defp map_answer_entry(answers, {clairic_key, target_key}, attrs, meta, guesses) do
     with {:ok, %{} = answer} <- Map.fetch(answers, clairic_key),
          {:ok, value} <- convert_field_value(clairic_key, Map.get(answer, "value")) do
+      guess = normalize_guess(clairic_key, Map.get(answer, "guess"))
+      field_meta = extract_field_meta(answer, guess)
+      next_guesses = if is_nil(guess), do: guesses, else: Map.put(guesses, target_key, guess)
+
       {:cont,
-       {:ok, Map.put(attrs, target_key, value),
-        Map.put(meta, target_key, extract_field_meta(answer))}}
+       {:ok, Map.put(attrs, target_key, value), Map.put(meta, target_key, field_meta),
+        next_guesses}}
     else
       :error ->
         {:halt, {:error, :invalid_response}}
@@ -457,6 +490,14 @@ defmodule ZaimuTomo.ClairicClient do
   defp convert_field_value(_key, value) when is_binary(value), do: {:ok, blank_to_nil(value)}
   defp convert_field_value(_key, nil), do: {:ok, nil}
   defp convert_field_value(_key, _other), do: {:error, :invalid_type}
+
+  defp normalize_guess("amount_to_pay", value) when is_number(value) do
+    {:ok, cents} = amount_to_cents(value)
+    cents
+  end
+
+  defp normalize_guess(_key, value) when is_binary(value), do: blank_to_nil(value)
+  defp normalize_guess(_key, _other), do: nil
 
   defp amount_to_cents(value) when is_integer(value), do: {:ok, value * 100}
 
@@ -482,12 +523,22 @@ defmodule ZaimuTomo.ClairicClient do
 
   # Keep only numeric/boolean scoring signals and numeric character offset pairs
   # so OCR text excerpts can never leak through `fields`.
-  defp extract_field_meta(answer) do
+  defp extract_field_meta(answer, guess) do
     answer
     |> Map.take(["confidence", "p_null", "valid", "complete"])
-    |> maybe_put_spans(Map.get(answer, "spans"))
+    |> maybe_put_has_guess(guess)
+    |> maybe_put_spans(Map.get(answer, "spans") || normalize_single_span(Map.get(answer, "span")))
     |> Map.reject(fn {_k, v} -> is_nil(v) end)
   end
+
+  defp maybe_put_has_guess(meta, nil), do: meta
+  defp maybe_put_has_guess(meta, _guess), do: Map.put(meta, "has_guess", true)
+
+  defp normalize_single_span([s, e])
+       when is_integer(s) and is_integer(e) and s >= 0 and e >= s,
+       do: [[s, e]]
+
+  defp normalize_single_span(_other), do: nil
 
   defp maybe_put_spans(meta, spans) when is_list(spans) do
     cleaned =
@@ -500,6 +551,63 @@ defmodule ZaimuTomo.ClairicClient do
   end
 
   defp maybe_put_spans(meta, _other), do: meta
+
+  defp resolve_harness_opts(merged) do
+    defaults = Harness.defaults()
+
+    with {:ok, currency_p_null} <-
+           parse_prob_opt(
+             Keyword.get(merged, :currency_p_null_threshold),
+             defaults.currency_p_null_threshold,
+             false,
+             :invalid_currency_p_null_threshold
+           ),
+         {:ok, currency_tiebreak} <-
+           parse_prob_opt(
+             Keyword.get(merged, :currency_tiebreak_confidence),
+             defaults.currency_tiebreak_confidence,
+             false,
+             :invalid_currency_tiebreak_confidence
+           ),
+         {:ok, inv_p_null} <-
+           parse_prob_opt(
+             Keyword.get(merged, :invoice_number_p_null_threshold),
+             defaults.invoice_number_p_null_threshold,
+             true,
+             :invalid_invoice_number_p_null_threshold
+           ),
+         {:ok, inv_min_conf} <-
+           parse_prob_opt(
+             Keyword.get(merged, :invoice_number_min_confidence),
+             defaults.invoice_number_min_confidence,
+             false,
+             :invalid_invoice_number_min_confidence
+           ) do
+      {:ok,
+       %{
+         currency_p_null_threshold: currency_p_null,
+         currency_tiebreak_confidence: currency_tiebreak,
+         invoice_number_p_null_threshold: inv_p_null,
+         invoice_number_min_confidence: inv_min_conf
+       }}
+    end
+  end
+
+  defp parse_prob_opt(nil, default, _allow_nil?, _error), do: {:ok, default}
+  defp parse_prob_opt("", default, _allow_nil?, _error), do: {:ok, default}
+
+  defp parse_prob_opt(val, _default, _allow_nil?, _error)
+       when is_number(val) and val >= 0 and val <= 1,
+       do: {:ok, val / 1}
+
+  defp parse_prob_opt(val, _default, _allow_nil?, error) when is_binary(val) do
+    case Float.parse(String.trim(val)) do
+      {num, ""} when num >= 0 and num <= 1 -> {:ok, num}
+      _invalid -> {:error, error}
+    end
+  end
+
+  defp parse_prob_opt(_val, _default, _allow_nil?, error), do: {:error, error}
 
   defp validate_extracted_data(attrs) do
     case ExtractedData.changeset(attrs) |> Ecto.Changeset.apply_action(:parse) do
