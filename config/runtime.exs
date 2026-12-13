@@ -90,6 +90,15 @@ if config_env() != :test do
     total_timeout: parse_integer_env.("TYPESAFE_TOTAL_TIMEOUT", 10_000, 1),
     max_retries: parse_integer_env.("TYPESAFE_MAX_RETRIES", 0, 0)
 
+  # Cloudflare Clef is offline-sweep only: forward raw env values and let
+  # `ZaimuTomo.ClefClient` apply defaults and validate on demand rather than
+  # blocking production web-app boot.
+  config :zaimu_tomo, :clef,
+    account_id: System.get_env("CLOUDFLARE_ACCOUNT_ID"),
+    api_token: System.get_env("CLOUDFLARE_API_TOKEN"),
+    base_url: System.get_env("CLOUDFLARE_AI_URL"),
+    model: System.get_env("CLEF_MODEL")
+
   # The documents queue is bounded so OCR + LLM runs don't fan out. Local dev
   # with a single-NPU FLM backend should set OBAN_DOCUMENTS_CONCURRENCY=1.
   # The typesafe queue bounds concurrent TypeSafe shadow verification runs.

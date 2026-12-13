@@ -43,6 +43,10 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   @optional_non_deploy_env_vars MapSet.new([
                                   "CI",
+                                  "CLEF_MODEL",
+                                  "CLOUDFLARE_ACCOUNT_ID",
+                                  "CLOUDFLARE_AI_URL",
+                                  "CLOUDFLARE_API_TOKEN",
                                   "ECTO_IPV6",
                                   "DNS_CLUSTER_QUERY",
                                   "FLM_API_KEY",

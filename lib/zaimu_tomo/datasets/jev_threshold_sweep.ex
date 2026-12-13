@@ -17,6 +17,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   financial values.
   """
 
+  alias ZaimuTomo.ClefClient
   alias ZaimuTomo.Datasets.Exporters
   alias ZaimuTomo.Storage
   alias ZaimuTomo.TypeSafeClient
@@ -282,15 +283,30 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         {:ok, fun}
 
       nil ->
-        case check_live_replay_prompt_version(prompt_version_filter) do
-          :ok -> build_live_replay_fun(Keyword.get(opts, :model))
-          {:error, _reason} = err -> err
+        with :ok <- check_live_replay_prompt_version(prompt_version_filter),
+             {:ok, provider} <- normalize_replay_provider(Keyword.get(opts, :provider)) do
+          build_live_replay_fun(provider, Keyword.get(opts, :model))
         end
 
       other ->
         {:error, {:invalid_replay_fun, other}}
     end
   end
+
+  defp normalize_replay_provider(nil), do: {:ok, :typesafe}
+  defp normalize_replay_provider(:typesafe), do: {:ok, :typesafe}
+  defp normalize_replay_provider(:cloudflare), do: {:ok, :cloudflare}
+
+  defp normalize_replay_provider(provider) when is_binary(provider) do
+    case String.downcase(String.trim(provider)) do
+      "" -> {:ok, :typesafe}
+      "typesafe" -> {:ok, :typesafe}
+      "cloudflare" -> {:ok, :cloudflare}
+      other -> {:error, {:invalid_provider, other}}
+    end
+  end
+
+  defp normalize_replay_provider(other), do: {:error, {:invalid_provider, other}}
 
   defp check_live_replay_prompt_version(:all), do: :ok
 
@@ -304,7 +320,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp build_live_replay_fun(model_override) do
+  defp build_live_replay_fun(:typesafe, model_override) do
     if TypeSafeClient.enabled?() do
       overrides =
         if is_binary(model_override) and model_override != "",
@@ -317,6 +333,27 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
        end}
     else
       {:error, :typesafe_not_configured}
+    end
+  end
+
+  defp build_live_replay_fun(:cloudflare, model_override) do
+    overrides =
+      if is_binary(model_override) and model_override != "",
+        do: [model: model_override],
+        else: []
+
+    case ClefClient.validate_config(overrides) do
+      {:ok, _cfg} ->
+        {:ok,
+         fn markdown, candidate, currency_hint ->
+           ClefClient.verify_extraction(markdown, candidate, currency_hint, overrides)
+         end}
+
+      {:error, reason} when reason in [:missing_account_id, :missing_api_token] ->
+        {:error, {:cloudflare_not_configured, reason}}
+
+      {:error, reason} ->
+        {:error, reason}
     end
   end
 
@@ -482,6 +519,10 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp normalize_usage(other), do: other
 
   defp format_replay_error({:http, status}) when is_integer(status), do: "http_#{status}"
+
+  defp format_replay_error({:cloudflare_error, codes}) when is_list(codes),
+    do: "cloudflare_error:#{Enum.join(codes, ",")}"
+
   defp format_replay_error(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_replay_error(reason), do: inspect(reason)
 

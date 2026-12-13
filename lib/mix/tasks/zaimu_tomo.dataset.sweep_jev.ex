@@ -8,12 +8,14 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --splits train,validation
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --replay --save-replay tmp/v001_replayed.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --replay --provider cloudflare --model clef-2 --save-replay tmp/v001_clef2.jsonl
       mix zaimu_tomo.dataset.sweep_jev --from-s3 --version v001 --thresholds 0.2,0.25,0.3,0.35,0.4,0.7
 
   Local `--input` runs without booting Postgres or the web endpoint; `--replay`
-  loads runtime config (`TYPESAFE_API_KEY`, `TYPESAFE_MODEL`, `TYPESAFE_URL`)
-  and starts `:req_llm` only. `--from-s3` and `--s3-key` boot the application
-  to read from object storage.
+  loads runtime config (`TYPESAFE_API_KEY` for `--provider typesafe`, or
+  `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` for `--provider cloudflare`)
+  and starts only the required HTTP client (`:req_llm` / `:req`). `--from-s3`
+  and `--s3-key` boot the application to read from object storage.
 
   ## Options
 
@@ -31,15 +33,18 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--focus-threshold` — threshold in `0..1` used for per-field metrics and
       missed/false-positive diagnostics (default: best F2 threshold).
     * `--case-limit` — max missed errors and false positives printed (default `15`).
-    * `--replay` — re-score eligible records live via `ZaimuTomo.TypeSafeClient`
-      (requires `TYPESAFE_API_KEY` in the environment).
-    * `--model` — optional TypeSafe model override when `--replay` is set.
+    * `--replay` — re-score eligible records live via the selected decision
+      provider (`typesafe` by default, or `cloudflare` for Clef models).
+    * `--provider` — decision provider when `--replay` is set (`typesafe` or
+      `cloudflare`; default `typesafe`).
+    * `--model` — optional model override when `--replay` is set (for example
+      `jev-1.14.0`, `clef-2`, `@cf/cloudflare/clef-2`, `clef-flash`).
     * `--concurrency` — parallel replay workers (`1..16`, default `4`).
     * `--save-replay` — optional path to save the replayed JSONL records so
       follow-up sweeps can run offline.
     * `--output-json` — optional path to write the full sweep report as JSON.
   """
-  @shortdoc "Sweeps Jev review thresholds offline (or via live replay) against a dataset"
+  @shortdoc "Sweeps Jev/Clef review thresholds offline (or via live replay) against a dataset"
 
   use Mix.Task
 
@@ -50,7 +55,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   usage: mix zaimu_tomo.dataset.sweep_jev \
   (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
   [--splits LIST] [--prompt-version LIST] [--thresholds LIST] \
-  [--focus-threshold FLOAT] [--case-limit N] [--replay] [--model MODEL] \
+  [--focus-threshold FLOAT] [--case-limit N] [--replay] \
+  [--provider typesafe|cloudflare] [--model MODEL] \
   [--concurrency N] [--save-replay PATH] [--output-json PATH]
   """
 
@@ -65,6 +71,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     focus_threshold: :string,
     case_limit: :integer,
     replay: :boolean,
+    provider: :string,
     model: :string,
     concurrency: :integer,
     save_replay: :string,
@@ -97,7 +104,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
   defp run_local(opts) do
     if Keyword.get(opts, :replay, false) do
-      prepare_replay_runtime()
+      prepare_replay_runtime(Keyword.get(opts, :provider))
     end
 
     case JevThresholdSweep.sweep(opts) do
@@ -107,6 +114,12 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
       {:error, :typesafe_not_configured} ->
         Mix.raise(
           "jev threshold sweep replay requires TYPESAFE_API_KEY to be set in the environment"
+        )
+
+      {:error, {:cloudflare_not_configured, missing}} ->
+        Mix.raise(
+          "cloudflare Clef replay requires CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN " <>
+            "(missing: #{missing})"
         )
 
       {:error, {:prompt_version_not_found, requested, available}} ->
@@ -126,8 +139,19 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     end
   end
 
-  defp prepare_replay_runtime do
+  defp prepare_replay_runtime(provider) do
     Mix.Task.run("app.config")
-    {:ok, _started} = Application.ensure_all_started(:req_llm)
+
+    case provider do
+      p when is_binary(p) ->
+        if String.downcase(String.trim(p)) == "cloudflare" do
+          {:ok, _started} = Application.ensure_all_started(:req)
+        else
+          {:ok, _started} = Application.ensure_all_started(:req_llm)
+        end
+
+      _other ->
+        {:ok, _started} = Application.ensure_all_started(:req_llm)
+    end
   end
 end
