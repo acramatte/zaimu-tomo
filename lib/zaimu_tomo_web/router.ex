@@ -73,6 +73,7 @@ defmodule ZaimuTomoWeb.Router do
 
       live "/spending", SpendingLive.Index, :index
       live "/income", IncomeLive.Index, :index
+      get "/payslips/:id/file", PayslipController, :file
 
       # preview/download must be regular browser GETs handled inside authenticated scope
       get "/documents/:id/preview", DocumentController, :preview

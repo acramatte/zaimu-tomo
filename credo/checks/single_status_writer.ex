@@ -7,7 +7,9 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
       `ZaimuTomo.DocumentProcessing.ExtractedContent.ExtractedContent`
     * Statement `:extracted_at` / `:failure_code` writes (in modules referencing
       `Statement` or `"statements"`) are restricted to
-      `ZaimuTomo.Statements.Statement` and `ZaimuTomo.Statements.ExtractJob`
+      `ZaimuTomo.Statements.Statement` and `ZaimuTomo.Statements.ExtractJob`,
+      and payslip ones to `ZaimuTomo.Payslips.Payslip` and
+      `ZaimuTomo.Payslips.ExtractJob`
     * `:status` writes in modules referencing `JournalEntry` / `"journal_entries"`
       or `TaxDeductionClaim` / `"tax_deduction_claims"` are restricted to their
       respective schema modules
@@ -43,6 +45,14 @@ defmodule ZaimuTomo.Credo.Check.SingleStatusWriter do
         "lib/zaimu_tomo/statements/extract_job.ex"
       ],
       ref_pattern: ~r/\bStatement\b|"statements"/
+    },
+    %{
+      fields: [:extracted_at, :failure_code],
+      allowed_files: [
+        "lib/zaimu_tomo/payslips/payslip.ex",
+        "lib/zaimu_tomo/payslips/extract_job.ex"
+      ],
+      ref_pattern: ~r/\bPayslip\b|"payslips"/
     },
     %{
       fields: [:status],

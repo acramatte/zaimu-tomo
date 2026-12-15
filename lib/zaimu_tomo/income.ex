@@ -18,6 +18,8 @@ defmodule ZaimuTomo.Income do
   alias ZaimuTomo.Accounting
   alias ZaimuTomo.Accounts.Scope
   alias ZaimuTomo.Income.IncomeRecord
+  alias ZaimuTomo.Payslips
+  alias ZaimuTomo.Payslips.Payslip
   alias ZaimuTomo.Repo
 
   @doc "The scoped user's income records, newest month first."
@@ -40,13 +42,49 @@ defmodule ZaimuTomo.Income do
     IncomeRecord.changeset(record, attrs)
   end
 
-  @spec create_income_record(Scope.t(), map()) ::
-          {:ok, IncomeRecord.t()} | {:error, Ecto.Changeset.t(IncomeRecord.t())}
-  def create_income_record(%Scope{user: user}, attrs) do
-    %IncomeRecord{user_id: user.id}
-    |> IncomeRecord.changeset(attrs)
-    |> Repo.insert()
+  @doc """
+  Records a month of income. With a payslip, the month is confirmed from that
+  upload: the payslip must be the user's and read (`:ready`), and each
+  payslip backs at most one month. `attrs` are the reviewed figures, which may
+  differ from what was read.
+  """
+  @spec create_income_record(Scope.t(), map(), Payslip.t() | nil) ::
+          {:ok, IncomeRecord.t()}
+          | {:error, Ecto.Changeset.t(IncomeRecord.t()) | :payslip_not_ready}
+  def create_income_record(%Scope{user: user} = scope, attrs, payslip \\ nil) do
+    with {:ok, payslip_id} <- confirmable_payslip_id(scope, payslip) do
+      %IncomeRecord{user_id: user.id, payslip_id: payslip_id}
+      |> IncomeRecord.changeset(attrs)
+      |> Repo.insert()
+    end
   end
+
+  defp confirmable_payslip_id(_scope, nil), do: {:ok, nil}
+
+  defp confirmable_payslip_id(%Scope{user: user}, %Payslip{} = payslip) do
+    payslip = Repo.get_by(Payslip, id: payslip.id, user_id: user.id)
+
+    if payslip && Payslips.status(payslip, Payslips.has_live_job?(payslip.id)) == :ready,
+      do: {:ok, payslip.id},
+      else: {:error, :payslip_not_ready}
+  end
+
+  @doc """
+  Income form values prefilled from a read payslip, in the form's major units.
+  """
+  @spec attrs_from_payslip(Payslip.t()) :: map()
+  def attrs_from_payslip(%Payslip{} = payslip) do
+    %{
+      "month" => Calendar.strftime(payslip.month, "%Y-%m"),
+      "source" => payslip.employer,
+      "currency" => payslip.currency,
+      "gross" => major(payslip.gross_cents),
+      "social_contributions" => major(payslip.social_contributions_cents),
+      "withholding_tax" => major(payslip.withholding_tax_cents)
+    }
+  end
+
+  defp major(cents), do: cents |> Decimal.div(100) |> Decimal.round(2) |> Decimal.to_string()
 
   @spec update_income_record(Scope.t(), IncomeRecord.t(), map()) ::
           {:ok, IncomeRecord.t()} | {:error, Ecto.Changeset.t(IncomeRecord.t())}

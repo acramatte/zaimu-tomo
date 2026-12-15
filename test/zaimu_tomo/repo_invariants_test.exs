@@ -297,7 +297,8 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       workers = [
         ZaimuTomo.DocumentProcessing.OCRJob,
         ZaimuTomo.DocumentProcessing.VerificationJob,
-        ZaimuTomo.Statements.ExtractJob
+        ZaimuTomo.Statements.ExtractJob,
+        ZaimuTomo.Payslips.ExtractJob
       ]
 
       for worker <- workers do

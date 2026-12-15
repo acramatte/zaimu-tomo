@@ -370,6 +370,28 @@ defmodule ZaimuTomo.Langfuse do
       """}}
   end
 
+  defp fetch_local_prompt("extract-payslip") do
+    {:ok,
+     {"local:extract-payslip", "extract-payslip", 0,
+      """
+      Read a payslip (fiche de salaire, Lohnabrechnung) from its OCR text. Answer directly; do not explain.
+
+      Rules:
+      - Return only structured output matching the schema. Never ask questions.
+      - employer: the paying company's name as printed.
+      - month: the pay period as YYYY-MM. Use the period paid, not the date the payslip was printed.
+      - currency: ISO 4217 code. Prefer {{currency_hint}} when it is the payslip's currency.
+      - Write every amount in cents as a non-negative integer.
+      - gross_cents: total gross pay (salaire brut, Bruttolohn), including bonuses and the 13th salary paid this month.
+      - social_contributions_cents: the sum of every social deduction: AVS/AI/APG (AHV/IV/EO), AC (ALV), LPP (BVG, pension fund), AANP (NBU), and IJM/KTG daily allowance insurance. Use 0 when none are printed.
+      - withholding_tax_cents: tax withheld at source (impôt à la source, Quellensteuer). Use 0 when none is printed.
+      - net_paid_cents: the amount paid out to the employee (salaire net versé, Auszahlung).
+
+      OCR Text:
+      {{ocr_markdown}}
+      """}}
+  end
+
   defp fetch_local_prompt(name), do: {:error, {:local_prompt_not_found, name}}
 
   defp fetch_prompt_from_api(name, label) do

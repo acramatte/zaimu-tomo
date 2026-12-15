@@ -3,6 +3,10 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
 
   alias ZaimuTomo.Income
   alias ZaimuTomo.Income.IncomeRecord
+  alias ZaimuTomo.Payslips
+  alias ZaimuTomoWeb.ProcessingRefresh
+
+  @max_file_size_mb 20
 
   @impl true
   def render(assigns) do
@@ -14,6 +18,132 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     </p>
 
     <div class="grid grid-12" style="margin-top:20px">
+      <div class="card span-12" id="payslips">
+        <div class="card-head">
+          <div class="card-title">Payslips</div>
+          <div class="card-meta">Read automatically · counted once you confirm the figures</div>
+        </div>
+
+        <.form for={%{}} id="payslip-upload-form" phx-change="validate_upload" phx-submit="upload">
+          <div class="drop-zone" phx-drop-target={@uploads.payslip.ref}>
+            <label for={@uploads.payslip.ref} style="cursor:pointer;display:block">
+              <.live_file_input upload={@uploads.payslip} class="sr-only" />
+              <div class="glyph">+</div>
+              <div class="h">Drop a payslip PDF or photo</div>
+              <div class="sub">One payslip per file · click to <span class="kbd">browse</span></div>
+            </label>
+          </div>
+          <div
+            :for={entry <- @uploads.payslip.entries}
+            class="statement-upload-entry"
+            id={"payslip-upload-entry-#{entry.ref}"}
+          >
+            <span class="name">{entry.client_name}</span>
+            <progress value={entry.progress} max="100" />
+            <button
+              type="button"
+              class="btn sm"
+              phx-click="cancel_upload"
+              phx-value-ref={entry.ref}
+              aria-label="Remove file"
+            >
+              ×
+            </button>
+            <p
+              :for={err <- upload_errors(@uploads.payslip, entry)}
+              role="alert"
+              class="statement-upload-error"
+            >
+              {upload_error_label(err)}
+            </p>
+          </div>
+          <div :if={@uploads.payslip.entries != []} style="margin-top:12px">
+            <.button type="submit" variant="primary" phx-disable-with="Uploading...">
+              Upload and read
+            </.button>
+          </div>
+        </.form>
+
+        <div
+          :for={%{payslip: payslip, status: status} <- @payslips}
+          class={["feed-item", status == :processing && "processing"]}
+          id={"payslip-#{payslip.id}"}
+        >
+          <div class="stat">{payslip_stat(payslip)}</div>
+          <div class="body">
+            <div class="title">
+              {payslip_title(payslip)}
+              <.status_pill status={payslip_pill(payslip, status)} />
+            </div>
+            <div class="desc">{payslip_detail(payslip, status)}</div>
+          </div>
+          <div class="actions">
+            <div class="row-actions">
+              <button
+                :if={status == :ready and is_nil(payslip.income_record)}
+                type="button"
+                class="btn sm primary"
+                id={"review-payslip-#{payslip.id}"}
+                phx-click="review_payslip"
+                phx-value-id={payslip.id}
+              >
+                Review
+              </button>
+              <button
+                :if={status in [:failed, :stalled] and is_nil(payslip.income_record)}
+                type="button"
+                class="btn sm"
+                id={"retry-payslip-#{payslip.id}"}
+                phx-click="retry_payslip"
+                phx-value-id={payslip.id}
+              >
+                Read again
+              </button>
+              <button
+                :if={
+                  status == :ready and
+                    Payslips.retryable?(
+                      status,
+                      Payslips.check(payslip),
+                      not is_nil(payslip.income_record)
+                    )
+                }
+                type="button"
+                class="icon-btn"
+                id={"retry-payslip-#{payslip.id}"}
+                phx-click="retry_payslip"
+                phx-value-id={payslip.id}
+                aria-label="Read the payslip again"
+                title="Read again"
+              >
+                <.icon name="hero-arrow-path" class="w-4 h-4" />
+              </button>
+              <a
+                class="icon-btn"
+                href={~p"/payslips/#{payslip.id}/file"}
+                target="_blank"
+                aria-label="Open payslip"
+                title="Open payslip"
+              >
+                <.icon name="hero-eye" class="w-4 h-4" />
+              </a>
+              <button
+                type="button"
+                class="icon-btn icon-btn-danger"
+                id={"delete-payslip-#{payslip.id}"}
+                phx-click="delete_payslip"
+                phx-value-id={payslip.id}
+                data-confirm={"Delete the payslip #{payslip.filename}? A month confirmed from it stays."}
+                aria-label="Delete payslip"
+                title="Delete"
+              >
+                <.icon name="hero-trash" class="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div class="card span-7">
         <div class="card-head">
           <div class="card-title">Recorded months</div>
@@ -33,7 +163,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
             <div class="title">
               {record.source} <span class="muted">· {Calendar.strftime(record.month, "%B %Y")}</span>
             </div>
-            <div class="desc muted">
+            <div class="desc">
               Gross {fmt_cents(record.gross_cents, record.currency)} · contributions {fmt_cents(
                 record.social_contributions_cents,
                 record.currency
@@ -41,35 +171,65 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
                 do: " · tax #{fmt_cents(record.withholding_tax_cents, record.currency)}"}
             </div>
           </div>
-          <div class="actions">
+          <div class="actions income-actions">
             <span class="amt">{fmt_cents(IncomeRecord.net_cents(record), record.currency)}</span>
-            <button
-              type="button"
-              class="btn sm"
-              id={"edit-income-#{record.id}"}
-              phx-click="edit"
-              phx-value-id={record.id}
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              class="btn sm ghost"
-              id={"delete-income-#{record.id}"}
-              phx-click="delete"
-              phx-value-id={record.id}
-              data-confirm={"Delete #{record.source}, #{Calendar.strftime(record.month, "%B %Y")}?"}
-            >
-              Delete
-            </button>
+            <div class="row-actions">
+              <a
+                :if={record.payslip_id}
+                class="icon-btn"
+                href={~p"/payslips/#{record.payslip_id}/file"}
+                target="_blank"
+                id={"income-payslip-#{record.id}"}
+                aria-label="Open the payslip"
+                title="Open payslip"
+              >
+                <.icon name="hero-document-text" class="w-4 h-4" />
+              </a>
+              <button
+                type="button"
+                class="icon-btn"
+                id={"edit-income-#{record.id}"}
+                phx-click="edit"
+                phx-value-id={record.id}
+                aria-label="Edit month"
+                title="Edit"
+              >
+                <.icon name="hero-pencil-square" class="w-4 h-4" />
+              </button>
+              <button
+                type="button"
+                class="icon-btn icon-btn-danger"
+                id={"delete-income-#{record.id}"}
+                phx-click="delete"
+                phx-value-id={record.id}
+                data-confirm={"Delete #{record.source}, #{Calendar.strftime(record.month, "%B %Y")}?"}
+                aria-label="Delete month"
+                title="Delete"
+              >
+                <.icon name="hero-trash" class="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
 
       <div class="card span-5">
         <div class="card-head">
-          <div class="card-title">{if @editing, do: "Edit month", else: "Add a month"}</div>
+          <div class="card-title">{form_title(@editing, @confirming)}</div>
         </div>
+        <p
+          :if={@confirming}
+          class="muted"
+          id="income-confirming"
+          style="margin:0 0 12px;font-size:13px"
+        >
+          Read from <a href={~p"/payslips/#{@confirming.id}/file"} target="_blank">{@confirming.filename}</a>.
+          Check each figure against the payslip before saving; only saved figures count.
+          <span :if={match?({:off_by, _}, Payslips.check(@confirming))} class="over">
+            The figures read do not add up to the net pay
+            ({fmt_cents_delta(elem(Payslips.check(@confirming), 1))}).
+          </span>
+        </p>
         <.form for={@form} id="income-form" phx-change="validate" phx-submit="save">
           <div style="display:grid;gap:12px">
             <.input
@@ -112,9 +272,13 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
           </div>
           <div style="margin-top:16px;display:flex;gap:8px">
             <.button type="submit" variant="primary" phx-disable-with="Saving...">
-              {if @editing, do: "Save month", else: "Add month"}
+              {cond do
+                @editing -> "Save month"
+                @confirming -> "Confirm as income"
+                true -> "Add month"
+              end}
             </.button>
-            <button :if={@editing} type="button" class="btn" phx-click="cancel_edit">
+            <button :if={@editing || @confirming} type="button" class="btn" phx-click="cancel_edit">
               Cancel
             </button>
           </div>
@@ -130,13 +294,26 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
 
   @impl true
   def mount(_params, _session, socket) do
+    if connected?(socket), do: Payslips.subscribe(socket.assigns.current_scope)
+
     {:ok,
      socket
      |> assign(:page_title, "Income")
      |> assign(:current_path, "/income")
+     |> allow_upload(:payslip,
+       accept: Payslips.accepted_extensions(),
+       max_file_size: @max_file_size_mb * 1_000_000,
+       max_entries: 1
+     )
      |> assign_records()
      |> reset_form()}
   end
+
+  @impl true
+  def handle_info({:payslip_updated, _id}, socket), do: {:noreply, assign_records(socket)}
+
+  def handle_info(:refresh_processing, socket),
+    do: {:noreply, ProcessingRefresh.on_tick(socket, &assign_records/1)}
 
   @impl true
   def handle_event("validate", %{"income_record" => params}, socket) do
@@ -149,7 +326,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
 
     result =
       case socket.assigns.editing do
-        nil -> Income.create_income_record(scope, params)
+        nil -> Income.create_income_record(scope, params, socket.assigns.confirming)
         record -> Income.update_income_record(scope, record, params)
       end
 
@@ -161,9 +338,92 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
          |> assign_records()
          |> reset_form()}
 
+      {:error, :payslip_not_ready} ->
+        {:noreply,
+         socket
+         |> put_flash(:error, "This payslip is not ready to confirm.")
+         |> assign_records()
+         |> reset_form()}
+
       {:error, changeset} ->
         {:noreply, assign(socket, :form, to_form(changeset))}
     end
+  end
+
+  def handle_event("validate_upload", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel_upload", %{"ref" => ref}, socket),
+    do: {:noreply, cancel_upload(socket, :payslip, ref)}
+
+  def handle_event("upload", _params, socket) do
+    scope = socket.assigns.current_scope
+
+    results =
+      consume_uploaded_entries(socket, :payslip, fn %{path: path}, entry ->
+        {:ok, Payslips.upload_payslip(scope, path, entry.client_name)}
+      end)
+
+    socket =
+      case results do
+        [{:ok, _payslip}] ->
+          put_flash(socket, :info, "Payslip uploaded. Reading it now.")
+
+        [{:error, {:already_uploaded, _}}] ->
+          put_flash(socket, :info, "This payslip is already uploaded.")
+
+        [{:error, _reason}] ->
+          put_flash(socket, :error, "Unable to store the payslip. Try again.")
+
+        [] ->
+          put_flash(socket, :error, "Choose a payslip file first.")
+      end
+
+    {:noreply, assign_records(socket)}
+  end
+
+  def handle_event("review_payslip", %{"id" => id}, socket) do
+    with {:ok, payslip} <- Payslips.fetch_payslip(socket.assigns.current_scope, id),
+         %{extracted_at: %DateTime{}} <- payslip do
+      changeset =
+        Income.change_income_record(new_record(socket), Income.attrs_from_payslip(payslip))
+
+      {:noreply,
+       socket
+       |> assign(:editing, nil)
+       |> assign(:confirming, payslip)
+       |> assign(:form, to_form(changeset))}
+    else
+      _ -> {:noreply, socket}
+    end
+  end
+
+  def handle_event("retry_payslip", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    socket =
+      with {:ok, payslip} <- Payslips.fetch_payslip(scope, id),
+           {:ok, _payslip} <- Payslips.retry_extraction(scope, payslip) do
+        put_flash(socket, :info, "Reading the payslip again.")
+      else
+        _ -> put_flash(socket, :error, "This payslip cannot be read again.")
+      end
+
+    {:noreply, assign_records(socket)}
+  end
+
+  def handle_event("delete_payslip", %{"id" => id}, socket) do
+    scope = socket.assigns.current_scope
+
+    with {:ok, payslip} <- Payslips.fetch_payslip(scope, id) do
+      Payslips.delete_payslip(scope, payslip)
+    end
+
+    socket =
+      if socket.assigns.confirming && to_string(socket.assigns.confirming.id) == id,
+        do: reset_form(socket),
+        else: socket
+
+    {:noreply, socket |> put_flash(:info, "Payslip deleted.") |> assign_records()}
   end
 
   def handle_event("edit", %{"id" => id}, socket) do
@@ -172,6 +432,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     {:noreply,
      socket
      |> assign(:editing, record)
+     |> assign(:confirming, nil)
      |> assign(:form, record |> Income.change_income_record() |> to_form())}
   end
 
@@ -192,12 +453,19 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
   end
 
   defp assign_records(socket) do
-    assign(socket, :records, Income.list_income_records(socket.assigns.current_scope))
+    scope = socket.assigns.current_scope
+    payslips = Payslips.list_payslips(scope)
+
+    socket
+    |> assign(:records, Income.list_income_records(scope))
+    |> assign(:payslips, payslips)
+    |> ProcessingRefresh.schedule(Enum.any?(payslips, &(&1.status == :processing)))
   end
 
   defp reset_form(socket) do
     socket
     |> assign(:editing, nil)
+    |> assign(:confirming, nil)
     |> assign(:form, socket |> new_record() |> Income.change_income_record() |> to_form())
   end
 
@@ -207,6 +475,56 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
       currency: socket.assigns.current_scope.user.base_currency
     }
   end
+
+  defp form_title(%IncomeRecord{}, _confirming), do: "Edit month"
+  defp form_title(nil, %{}), do: "Confirm payslip"
+  defp form_title(nil, nil), do: "Add a month"
+
+  defp payslip_title(%{employer: employer, month: %Date{} = month}) when is_binary(employer),
+    do: "#{employer} · #{Calendar.strftime(month, "%B %Y")}"
+
+  defp payslip_title(payslip), do: payslip.filename
+
+  defp payslip_stat(%{month: %Date{} = month}), do: Calendar.strftime(month, "%b")
+
+  defp payslip_stat(payslip),
+    do: payslip.filename |> Path.extname() |> String.trim_leading(".") |> String.upcase()
+
+  # One word per row: what the payslip needs next, or that it already counts.
+  defp payslip_pill(%{income_record: %IncomeRecord{}}, _status), do: "confirmed"
+  defp payslip_pill(_payslip, :ready), do: "review"
+  defp payslip_pill(_payslip, status), do: Atom.to_string(status)
+
+  defp payslip_detail(%{income_record: %IncomeRecord{}} = payslip, _status),
+    do:
+      "Net paid #{fmt_cents(payslip.net_paid_cents, payslip.currency)} · counted in disposable income"
+
+  defp payslip_detail(_payslip, :processing), do: "Reading the payslip…"
+
+  defp payslip_detail(payslip, :stalled),
+    do: "Reading stopped before it finished · #{payslip.filename}"
+
+  defp payslip_detail(payslip, :failed),
+    do: "Could not read it: #{Payslips.describe_failure(payslip.failure_code)}"
+
+  defp payslip_detail(payslip, :ready) do
+    figures =
+      "Gross #{fmt_cents(payslip.gross_cents, payslip.currency)} · net paid " <>
+        fmt_cents(payslip.net_paid_cents, payslip.currency)
+
+    case Payslips.check(payslip) do
+      :balanced -> figures <> " · check the figures to count them"
+      {:off_by, gap} -> figures <> " · figures do not add up (#{fmt_cents_delta(gap)})"
+    end
+  end
+
+  defp upload_error_label(:too_large), do: "The file is larger than #{@max_file_size_mb} MB."
+
+  defp upload_error_label(:not_accepted),
+    do: "Upload a PDF or a photo (JPG or PNG) of the payslip."
+
+  defp upload_error_label(:too_many_files), do: "Upload one payslip at a time."
+  defp upload_error_label(_error), do: "The file could not be uploaded."
 
   # `<input type="month">` shows only a `YYYY-MM` value.
   defp month_value(%Date{} = date), do: Calendar.strftime(date, "%Y-%m")
