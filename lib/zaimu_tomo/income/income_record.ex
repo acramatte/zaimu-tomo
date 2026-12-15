@@ -31,6 +31,9 @@ defmodule ZaimuTomo.Income.IncomeRecord do
     field :withholding_tax, :decimal, virtual: true
 
     belongs_to :user, ZaimuTomo.Accounts.User
+    # Set by `Income.create_income_record/3` when the month is confirmed from
+    # an uploaded payslip; nil for a month typed by hand.
+    belongs_to :payslip, ZaimuTomo.Payslips.Payslip
 
     timestamps(type: :utc_datetime)
   end
@@ -63,6 +66,7 @@ defmodule ZaimuTomo.Income.IncomeRecord do
       message: "already has income recorded for this month"
     )
     |> check_constraint(:gross, name: :income_records_amounts_check)
+    |> unique_constraint(:payslip_id, message: "is already confirmed as income")
   end
 
   # Fills the virtual amount fields of a stored record from its cents, so the

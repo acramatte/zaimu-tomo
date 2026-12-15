@@ -6,6 +6,7 @@ defmodule ZaimuTomo.Application do
   use Application
 
   alias ZaimuTomo.DocumentProcessing.AttemptOutcomes
+  alias ZaimuTomo.Payslips.AttemptOutcomes, as: PayslipAttemptOutcomes
   alias ZaimuTomo.Statements.AttemptOutcomes, as: StatementAttemptOutcomes
 
   @impl true
@@ -14,6 +15,7 @@ defmodule ZaimuTomo.Application do
     ZaimuTomo.ObanFailureLogger.attach()
     AttemptOutcomes.attach()
     StatementAttemptOutcomes.attach()
+    PayslipAttemptOutcomes.attach()
 
     children =
       [

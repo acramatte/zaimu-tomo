@@ -42,6 +42,16 @@ defmodule ZaimuTomo.LLMClient do
     lines: [type: {:list, {:map, @statement_line_schema}}, required: true]
   ]
 
+  @payslip_schema [
+    employer: [type: :string, required: true],
+    month: [type: :string, required: true, doc: "YYYY-MM"],
+    currency: [type: :string, required: true],
+    gross_cents: [type: :integer, required: true],
+    social_contributions_cents: [type: :integer, required: true],
+    withholding_tax_cents: [type: :integer, required: true],
+    net_paid_cents: [type: :integer, required: true]
+  ]
+
   @type role :: :extractor | :verifier
   @type backend :: :ollama | :flm | :mistral | :nousresearch
   @type structured_output_mode :: :json_schema | :tool_strict
@@ -336,6 +346,63 @@ defmodule ZaimuTomo.LLMClient do
         )
 
         error
+    end
+  end
+
+  @doc """
+  Reads a payslip's figures from its OCR text with the extractor backend.
+
+  Returns the structured object with string keys (`employer`, `month` as
+  `YYYY-MM`, `currency`, and the amounts in cents). The caller validates it:
+  `Payslips.Payslip.read_changeset/2` turns a bad read into a failure the user
+  can retry. `currency_hint` is the user's base currency.
+  """
+  @spec extract_payslip(String.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def extract_payslip(markdown, currency_hint) when is_binary(markdown) do
+    config = backend_config!(:extractor)
+    model = req_llm_model!(config)
+    opts = Keyword.merge(req_llm_opts(config), extractor_request_opts())
+
+    case Langfuse.fetch_prompt("extract-payslip", %{
+           currency_hint: currency_hint,
+           ocr_markdown: markdown
+         }) do
+      {:ok, prompt} ->
+        span_llm(:extract_payslip, :extractor, model, fn ->
+          generate_payslip(model, prompt, opts, config)
+        end)
+
+      {:error, reason} ->
+        Logger.error("[LLM] Payslip prompt fetch failed: #{inspect(reason)}")
+        {:error, reason}
+    end
+  end
+
+  defp generate_payslip(model, prompt, opts, config) do
+    case Langfuse.trace_llm_generation("extract-payslip", model.id, prompt, fn ->
+           ReqLLM.generate_object(model, prompt.content, @payslip_schema, opts)
+         end) do
+      {:ok, response} ->
+        case structured_object(response) do
+          {:ok, object} ->
+            {:ok, object}
+
+          {:error, :no_structured_output} ->
+            Logger.error(
+              "[LLM] Payslip response missing structured object with #{backend_summary(:extractor, config)}"
+            )
+
+            {:error, :missing_structured_output}
+        end
+
+      {:error, reason} ->
+        failure = request_failure(reason)
+
+        Logger.error(
+          "[LLM] Payslip request failed with #{backend_summary(:extractor, config)}: #{inspect(failure)}"
+        )
+
+        {:error, failure}
     end
   end
 

@@ -88,6 +88,8 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
         <span class="pill posted">Read</span>
       <% "verified" -> %>
         <span class="pill verified">Verified</span>
+      <% "confirmed" -> %>
+        <span class="pill posted">Confirmed</span>
       <% "failed" -> %>
         <span class="pill failed">Failed</span>
       <% "stalled" -> %>

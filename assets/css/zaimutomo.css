@@ -1502,6 +1502,8 @@ input.low-conf { border-color: var(--warn); background: var(--warn-tint); }
 .icon-btn:hover { background: var(--panel-2); color: var(--ink); }
 .icon-btn-danger:hover { background: var(--danger-tint, color-mix(in oklab, var(--danger) 12%, transparent)); color: var(--danger); }
 .row-actions { display: inline-flex; align-items: center; gap: 2px; }
+.feed-item .actions.income-actions { align-items: center; gap: 12px; }
+.income-actions .row-actions { min-width: 76px; justify-content: flex-end; }
 /* Whole-row preview trigger: the link wraps stat+body but renders transparently
    inside the .feed-item grid via display:contents */
 .row-preview-link {
