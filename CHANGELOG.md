@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.7.0](https://github.com/acramatte/zaimu-tomo/compare/v0.6.0...v0.7.0) (2026-12-15)
+
+
+### Features
+
+* add a live in-app notification inbox ([cc7cafc](https://github.com/acramatte/zaimu-tomo/commit/cc7cafc717a74deb9f2796e368d3251a91496551))
+
+
+### Bug Fixes
+
+* **deps:** bump phoenix_live_view to 1.2.17 for CVE-2026-147458 ([#190](https://github.com/acramatte/zaimu-tomo/issues/190)) ([ceae27c](https://github.com/acramatte/zaimu-tomo/commit/ceae27cdcabf3979236fd76c8ea76a547e30d99c))
+* process drop zone batches larger than five files ([920a55e](https://github.com/acramatte/zaimu-tomo/commit/920a55e1a30da80ac82a2f2c6683c81992e931fb))
+
 ## [0.6.0](https://github.com/acramatte/zaimu-tomo/compare/v0.5.0...v0.6.0) (2026-12-12)
 
 
