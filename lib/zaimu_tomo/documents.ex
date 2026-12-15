@@ -49,7 +49,7 @@ defmodule ZaimuTomo.Documents do
 
     from(d in Document,
       where: d.user_id == ^scope.user.id,
-      order_by: [desc: d.inserted_at],
+      order_by: [desc: d.inserted_at, desc: d.id],
       preload: [extracted_content: ^ec_query]
     )
     |> Repo.all()

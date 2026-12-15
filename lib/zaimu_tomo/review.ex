@@ -84,6 +84,32 @@ defmodule ZaimuTomo.Review do
   end
 
   @doc """
+  The scope's inbox: documents a person can act on now, newest upload first,
+  each as `%{document: document, status: status, content: content}`. These
+  are invoices to check or book (`"review"`) and runs to retry (`"failed"`,
+  `"stalled"`). A document still processing joins once its run ends.
+  """
+  @spec list_inbox(Scope.t()) :: [
+          %{document: Document.t(), status: String.t(), content: ExtractedContent.t() | nil}
+        ]
+  def list_inbox(%Scope{} = scope) do
+    documents = Documents.list_documents(scope)
+    states = DocumentProcessing.processing_states(Enum.map(documents, & &1.id))
+
+    documents
+    |> Enum.map(fn document ->
+      content = List.first(document.extracted_content)
+
+      %{
+        document: document,
+        status: document_status(states[document.id], content),
+        content: content
+      }
+    end)
+    |> Enum.filter(&(&1.status in ["review", "failed", "stalled"]))
+  end
+
+  @doc """
   The scope's invoices still to check or book (`document_status/2` is
   `"review"`), newest upload first, each as `%{document: document, data: data}`
   where `data` is the extraction with any corrections made while checking.

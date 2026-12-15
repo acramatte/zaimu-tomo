@@ -35,14 +35,18 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
 
     socket =
       socket
-      |> assign(:current_path, "/documents")
       # Opened from the journal's booking queue: going back returns there.
       |> assign(:from_journal?, params["from"] == "journal")
+      # Opened from the inbox: the review queue stays beside the invoice, and
+      # finishing it moves on to the next one.
+      |> assign(:inbox, if(params["from"] == "inbox", do: []))
+      |> assign(:current_path, if(params["from"] == "inbox", do: "/inbox", else: "/documents"))
       |> assign(:preview_kind, preview_kind(document))
       |> assign(:categories, Accounting.list_categories(socket.assigns.current_scope))
       |> assign(:show_rejection_form, false)
       |> assign(:feedback_value, nil)
       |> load_document(document)
+      |> refresh_inbox()
 
     if connected?(socket), do: schedule_refresh(socket)
 
@@ -52,308 +56,437 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   @impl true
   def render(assigns) do
     ~H"""
-    <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
-      <.link
-        :if={@from_journal?}
-        id="invoice-back-to-journal"
-        class="btn sm"
-        navigate={~p"/journal_entries"}
-      >
-        ← Journal entries
-      </.link>
-      <.link :if={!@from_journal?} class="btn sm" navigate={~p"/documents"}>← Documents</.link>
-      <span id="invoice-status">
-        <.status_pill
-          status={Review.document_status(@processing_state, @extracted_content)}
-          run={@run}
-        />
-      </span>
-      <button
-        :if={@processing_state in [:failed, :stuck]}
-        type="button"
-        phx-click="retry_processing"
-        class="btn sm"
-      >
-        <.icon name="hero-arrow-path" class="w-4 h-4" /> Retry processing
-      </button>
-    </div>
-    <h1 class="view-title" style="margin-top:8px">{@page_title}</h1>
-    <p class="view-sub">{subtitle(@stage, @data, @document)}</p>
-
-    <div class="review-layout">
-      <aside class="card review-doc" id="review-document-viewer">
-        <div class="review-doc-toolbar">
-          <.icon name="hero-document" class="ico muted" />
-          <span class="review-doc-name" title={@document.filename}>{@document.filename}</span>
-          <.document_actions document={@document} preview_kind={@preview_kind} />
-        </div>
-        <div
-          class="review-doc-body"
-          id="review-document-body"
-          phx-hook=".DesktopPreview"
-          phx-update="ignore"
-        >
-          <%= case @preview_kind do %>
-            <% :pdf -> %>
-              <iframe
-                data-src={~p"/documents/#{@document}/preview" <> "#navpanes=0&view=FitH"}
-                title={"Preview of #{@document.filename}"}
-              ></iframe>
-            <% :image -> %>
-              <div class="doc-modal-image">
-                <img data-src={~p"/documents/#{@document}/preview"} alt={@document.filename} />
-              </div>
-            <% nil -> %>
-              <div class="doc-modal-empty">
-                <div class="view-sub">Inline preview not available for this file type.</div>
-              </div>
-          <% end %>
-        </div>
-        <script :type={Phoenix.LiveView.ColocatedHook} name=".DesktopPreview">
-          // The viewer is hidden below 1025px (see .review-doc in zaimutomo.css),
-          // where the Source document card links out instead. Browsers still fetch
-          // hidden iframes, so only set src once the viewer can actually show.
-          export default {
-            mounted() {
-              this.media = window.matchMedia("(min-width: 1025px)")
-              this.load = () => {
-                if (!this.media.matches) return
-                this.el.querySelectorAll("[data-src]").forEach((el) => {
-                  el.src = el.dataset.src
-                  el.removeAttribute("data-src")
-                })
-              }
-              this.load()
-              this.media.addEventListener("change", this.load)
-            },
-            destroyed() {
-              this.media.removeEventListener("change", this.load)
-            }
-          }
-        </script>
-      </aside>
-
-      <div class="review-main">
-        <section class="card review-doc-card" id="review-document-card">
-          <div class="review-doc-card-body">
-            <div class="review-doc-card-icon">
-              <.icon name="hero-document-text" class="w-6 h-6" />
-            </div>
-            <div style="min-width:0">
-              <div class="review-doc-name" title={@document.filename}>{@document.filename}</div>
-              <div class="muted" style="font-size:12px;margin-top:2px">
-                {file_type_label(@document)}{if !@preview_kind, do: " · Preview not available"}
-              </div>
-              <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
-                <.document_actions document={@document} preview_kind={@preview_kind} />
-              </div>
-            </div>
-          </div>
-        </section>
-
-        <ol class="invoice-steps" id="invoice-steps" aria-label="Invoice progress">
-          <li :for={{label, state} <- steps(@stage)} class={"invoice-step #{state}"}>
-            <span class="invoice-step-dot" aria-hidden="true">
-              <.icon :if={state == "done"} name="hero-check" class="w-3 h-3" />
-              <.icon :if={state == "bad"} name="hero-x-mark" class="w-3 h-3" />
-            </span>
-            {label}
-          </li>
-        </ol>
-
-        <section
-          :if={@verification_pending? && @stage == :check}
-          id="invoice-verifying"
-          class="card"
-        >
-          <div class="muted" style="display:flex;align-items:center;gap:10px">
-            <span class="spinner"></span> Verifying the extraction against the document.
-          </div>
-          <div
-            :if={retry_note(@verification_run)}
-            id="invoice-verification-retry"
-            class="mt-2 text-[color:var(--info)]"
+    <div class={@inbox && "inbox-shell"}>
+      <.inbox_queue :if={@inbox} inbox={@inbox} document={@document} />
+      <div style="min-width:0">
+        <div style="display:flex;align-items:center;gap:12px;margin-bottom:6px">
+          <.link
+            :if={@from_journal?}
+            id="invoice-back-to-journal"
+            class="btn sm"
+            navigate={~p"/journal_entries"}
           >
-            {retry_note(@verification_run)}
-          </div>
-        </section>
-
-        <section :if={@verification && @stage == :check} class="card" style="border-color:var(--warn)">
-          <div class="card-head" style="margin-bottom:10px">
-            <div class="card-title">Verifier flagged this extraction</div>
-            <.status_pill status="review" />
-          </div>
-          <div class="detail-row">
-            <div class="name muted">Verifier result</div>
-            <div>{verification_status_label(@verification["status"])}</div>
-          </div>
-          <div :if={@verification["field_issues"]} class="detail-row">
-            <div class="name muted">Flagged fields</div>
-            <div class="mono dim">{@verification["field_issues"]}</div>
-          </div>
-          <div class="detail-row">
-            <div class="name muted">Reason</div>
-            <div>{@verification["reason"]}</div>
-          </div>
-        </section>
-
-        <section :if={@typesafe_shadow && @stage == :check} class="card">
-          <div class="card-head" style="margin-bottom:10px">
-            <div class="card-title">Quality checks</div>
-            <.status_pill status={typesafe_pill_status(@typesafe_shadow["status"])} />
-          </div>
-          <p class="muted" style="margin:0;font-size:12px">
-            Independent check: {typesafe_status_label(@typesafe_shadow["status"])}. It does not change posting.
-          </p>
-          <details class="quality-check-details" style="margin-top:10px">
-            <summary>View independent check</summary>
-            <div class="detail-row" style="margin-top:10px">
-              <div class="name muted">Jev result</div>
-              <div>{typesafe_status_label(@typesafe_shadow["status"])}</div>
-            </div>
-            <div :if={@typesafe_shadow["model"]} class="detail-row">
-              <div class="name muted">Model</div>
-              <div class="mono dim">{@typesafe_shadow["model"]}</div>
-            </div>
-            <div :if={@typesafe_shadow["prompt_version"]} class="detail-row">
-              <div class="name muted">Prompt version</div>
-              <div class="mono dim">{@typesafe_shadow["prompt_version"]}</div>
-            </div>
-            <div :if={@typesafe_shadow["max_error_probability"]} class="detail-row">
-              <div class="name muted">Highest error probability</div>
-              <div class="mono dim">
-                {format_probability(@typesafe_shadow["max_error_probability"])}
-              </div>
-            </div>
-            <div :if={@typesafe_shadow["review_threshold"]} class="detail-row">
-              <div class="name muted">Review threshold</div>
-              <div class="mono dim">{format_probability(@typesafe_shadow["review_threshold"])}</div>
-            </div>
-            <div :if={@typesafe_shadow["field_issues"]} class="detail-row">
-              <div class="name muted">Flagged fields</div>
-              <div class="mono dim">{@typesafe_shadow["field_issues"]}</div>
-            </div>
-            <div :if={@typesafe_shadow["error"]} class="detail-row">
-              <div class="name muted">Error</div>
-              <div class="mono dim">{@typesafe_shadow["error"]}</div>
-            </div>
-            <div :if={typesafe_field_probabilities(@typesafe_shadow) != []} class="detail-row">
-              <div class="name muted">Field probabilities</div>
-              <div class="mono dim">
-                {typesafe_field_probabilities(@typesafe_shadow)
-                |> Enum.map_join(" · ", fn {field, probability} ->
-                  "#{field} #{format_probability(probability)}"
-                end)}
-              </div>
-            </div>
-          </details>
-        </section>
-
-        <div
-          :if={@stage == :check and @duplicates.candidates != []}
-          id="duplicate-panel"
-          class="card"
-          style="border-color:var(--warn)"
-        >
-          <%!-- Enter submits with the first submit button in document order, so
-          this one goes before the confirmations: Enter must never confirm. --%>
-          <button
-            :if={@pending_verdict}
-            id="invoice-default-submit"
-            class="sr-only"
-            type="submit"
-            form="invoice-form"
-            tabindex="-1"
-            aria-hidden="true"
-          >
-            Post
-          </button>
-          <div class="card-title" style="margin-bottom:6px">
-            {Duplicates.title(@duplicates.verdict)}
-          </div>
-          <div class="muted" style="font-size:14px;margin-bottom:10px">
-            <%= case @duplicates.verdict do %>
-              <% :same_file_blocked -> %>
-                This is the same uploaded file as a recorded entry, and the invoice details match it. Reject this duplicate review.
-              <% :file_reuse -> %>
-                Same file as the entry posted on {Duplicates.file_match_posted_on(@duplicates)}. Is this a reused bill for a new period?
-              <% :invoice_number -> %>
-                This invoice number is already recorded for this issuer. Correct the data below or reject the document.
-              <% _ -> %>
-                An invoice with the same issuer, date, amount, and currency was already recorded. Verify the document before posting.
-            <% end %>
-          </div>
-          <.duplicate_candidate
-            :for={%{entry: entry, reason: reason} <- @duplicates.candidates}
-            candidate={entry}
-            reason={reason}
-          />
-          <button
-            :if={@pending_verdict == :possible}
-            class="btn sm primary"
-            type="submit"
-            form="invoice-form"
-            name="confirm"
-            value="possible"
-            phx-disable-with="Posting…"
-          >
-            Post anyway
-          </button>
-          <button
-            :if={@pending_verdict == :file_reuse}
-            id="confirm-file-reuse"
-            class="btn sm primary"
-            type="submit"
-            form="invoice-form"
-            name="confirm"
-            value="file_reuse"
-            phx-disable-with="Posting…"
-          >
-            Yes, post as a reused bill
-          </button>
-        </div>
-
-        <%= case @stage do %>
-          <% :processing -> %>
-            <.processing_card
-              document={@document}
-              processing_state={@processing_state}
+            ← Journal entries
+          </.link>
+          <.link :if={!@from_journal?} class="btn sm" navigate={~p"/documents"}>← Documents</.link>
+          <span id="invoice-status">
+            <.status_pill
+              status={Review.document_status(@processing_state, @extracted_content)}
               run={@run}
             />
-          <% :check -> %>
-            <.check_card
-              values={@values}
-              original={@original_values}
-              changed={@changed}
-              amount_error={@amount_error}
-              categories={@categories}
-              trace?={@trace?}
-              feedback_value={@feedback_value}
-              show_rejection_form={@show_rejection_form}
-              rejection_form={@rejection_form}
-            />
-          <% :posted -> %>
-            <.posted_card
-              data={@data}
-              changes={@changes}
-              review_decision={@review_decision}
-              entry={@entry}
-              values={@values}
-              categories={@categories}
-              document={@document}
-              extracted_content={@extracted_content}
-            />
-          <% :rejected -> %>
-            <.rejected_card
-              review_decision={@review_decision}
-              document={@document}
-              extracted_content={@extracted_content}
-            />
-        <% end %>
+          </span>
+          <button
+            :if={@processing_state in [:failed, :stuck]}
+            type="button"
+            phx-click="retry_processing"
+            class="btn sm"
+          >
+            <.icon name="hero-arrow-path" class="w-4 h-4" /> Retry processing
+          </button>
+        </div>
+        <h1 class="view-title" style="margin-top:8px">{@page_title}</h1>
+        <p class="view-sub">{subtitle(@stage, @data, @document)}</p>
+
+        <div class="review-layout">
+          <aside class="card review-doc" id="review-document-viewer">
+            <div class="review-doc-toolbar">
+              <.icon name="hero-document" class="ico muted" />
+              <span class="review-doc-name" title={@document.filename}>{@document.filename}</span>
+              <.document_actions document={@document} preview_kind={@preview_kind} />
+            </div>
+            <div
+              class="review-doc-body"
+              id="review-document-body"
+              phx-hook=".DesktopPreview"
+              phx-update="ignore"
+            >
+              <%= case @preview_kind do %>
+                <% :pdf -> %>
+                  <iframe
+                    data-src={~p"/documents/#{@document}/preview" <> "#navpanes=0&view=FitH"}
+                    title={"Preview of #{@document.filename}"}
+                  ></iframe>
+                <% :image -> %>
+                  <div class="doc-modal-image">
+                    <img data-src={~p"/documents/#{@document}/preview"} alt={@document.filename} />
+                  </div>
+                <% nil -> %>
+                  <div class="doc-modal-empty">
+                    <div class="view-sub">Inline preview not available for this file type.</div>
+                  </div>
+              <% end %>
+            </div>
+            <script :type={Phoenix.LiveView.ColocatedHook} name=".DesktopPreview">
+              // The viewer is hidden below 1025px (see .review-doc in zaimutomo.css),
+              // where the Source document card links out instead. Browsers still fetch
+              // hidden iframes, so only set src once the viewer can actually show.
+              export default {
+                mounted() {
+                  this.media = window.matchMedia("(min-width: 1025px)")
+                  this.load = () => {
+                    if (!this.media.matches) return
+                    this.el.querySelectorAll("[data-src]").forEach((el) => {
+                      el.src = el.dataset.src
+                      el.removeAttribute("data-src")
+                    })
+                  }
+                  this.load()
+                  this.media.addEventListener("change", this.load)
+                },
+                destroyed() {
+                  this.media.removeEventListener("change", this.load)
+                }
+              }
+            </script>
+          </aside>
+
+          <div class="review-main">
+            <section class="card review-doc-card" id="review-document-card">
+              <div class="review-doc-card-body">
+                <div class="review-doc-card-icon">
+                  <.icon name="hero-document-text" class="w-6 h-6" />
+                </div>
+                <div style="min-width:0">
+                  <div class="review-doc-name" title={@document.filename}>{@document.filename}</div>
+                  <div class="muted" style="font-size:12px;margin-top:2px">
+                    {file_type_label(@document)}{if !@preview_kind, do: " · Preview not available"}
+                  </div>
+                  <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">
+                    <.document_actions document={@document} preview_kind={@preview_kind} />
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <ol class="invoice-steps" id="invoice-steps" aria-label="Invoice progress">
+              <li :for={{label, state} <- steps(@stage)} class={"invoice-step #{state}"}>
+                <span class="invoice-step-dot" aria-hidden="true">
+                  <.icon :if={state == "done"} name="hero-check" class="w-3 h-3" />
+                  <.icon :if={state == "bad"} name="hero-x-mark" class="w-3 h-3" />
+                </span>
+                {label}
+              </li>
+            </ol>
+
+            <section
+              :if={@verification_pending? && @stage == :check}
+              id="invoice-verifying"
+              class="card"
+            >
+              <div class="muted" style="display:flex;align-items:center;gap:10px">
+                <span class="spinner"></span> Verifying the extraction against the document.
+              </div>
+              <div
+                :if={retry_note(@verification_run)}
+                id="invoice-verification-retry"
+                class="mt-2 text-[color:var(--info)]"
+              >
+                {retry_note(@verification_run)}
+              </div>
+            </section>
+
+            <section
+              :if={@verification && @stage == :check}
+              class="card"
+              style="border-color:var(--warn)"
+            >
+              <div class="card-head" style="margin-bottom:10px">
+                <div class="card-title">Verifier flagged this extraction</div>
+                <.status_pill status="review" />
+              </div>
+              <div class="detail-row">
+                <div class="name muted">Verifier result</div>
+                <div>{verification_status_label(@verification["status"])}</div>
+              </div>
+              <div :if={@verification["field_issues"]} class="detail-row">
+                <div class="name muted">Flagged fields</div>
+                <div class="mono dim">{@verification["field_issues"]}</div>
+              </div>
+              <div class="detail-row">
+                <div class="name muted">Reason</div>
+                <div>{@verification["reason"]}</div>
+              </div>
+            </section>
+
+            <section :if={@typesafe_shadow && @stage == :check} class="card">
+              <div class="card-head" style="margin-bottom:10px">
+                <div class="card-title">Quality checks</div>
+                <.status_pill status={typesafe_pill_status(@typesafe_shadow["status"])} />
+              </div>
+              <p class="muted" style="margin:0;font-size:12px">
+                Independent check: {typesafe_status_label(@typesafe_shadow["status"])}. It does not change posting.
+              </p>
+              <details class="quality-check-details" style="margin-top:10px">
+                <summary>View independent check</summary>
+                <div class="detail-row" style="margin-top:10px">
+                  <div class="name muted">Jev result</div>
+                  <div>{typesafe_status_label(@typesafe_shadow["status"])}</div>
+                </div>
+                <div :if={@typesafe_shadow["model"]} class="detail-row">
+                  <div class="name muted">Model</div>
+                  <div class="mono dim">{@typesafe_shadow["model"]}</div>
+                </div>
+                <div :if={@typesafe_shadow["prompt_version"]} class="detail-row">
+                  <div class="name muted">Prompt version</div>
+                  <div class="mono dim">{@typesafe_shadow["prompt_version"]}</div>
+                </div>
+                <div :if={@typesafe_shadow["max_error_probability"]} class="detail-row">
+                  <div class="name muted">Highest error probability</div>
+                  <div class="mono dim">
+                    {format_probability(@typesafe_shadow["max_error_probability"])}
+                  </div>
+                </div>
+                <div :if={@typesafe_shadow["review_threshold"]} class="detail-row">
+                  <div class="name muted">Review threshold</div>
+                  <div class="mono dim">
+                    {format_probability(@typesafe_shadow["review_threshold"])}
+                  </div>
+                </div>
+                <div :if={@typesafe_shadow["field_issues"]} class="detail-row">
+                  <div class="name muted">Flagged fields</div>
+                  <div class="mono dim">{@typesafe_shadow["field_issues"]}</div>
+                </div>
+                <div :if={@typesafe_shadow["error"]} class="detail-row">
+                  <div class="name muted">Error</div>
+                  <div class="mono dim">{@typesafe_shadow["error"]}</div>
+                </div>
+                <div :if={typesafe_field_probabilities(@typesafe_shadow) != []} class="detail-row">
+                  <div class="name muted">Field probabilities</div>
+                  <div class="mono dim">
+                    {typesafe_field_probabilities(@typesafe_shadow)
+                    |> Enum.map_join(" · ", fn {field, probability} ->
+                      "#{field} #{format_probability(probability)}"
+                    end)}
+                  </div>
+                </div>
+              </details>
+            </section>
+
+            <div
+              :if={@stage == :check and @duplicates.candidates != []}
+              id="duplicate-panel"
+              class="card"
+              style="border-color:var(--warn)"
+            >
+              <%!-- Enter submits with the first submit button in document order, so
+          this one goes before the confirmations: Enter must never confirm. --%>
+              <button
+                :if={@pending_verdict}
+                id="invoice-default-submit"
+                class="sr-only"
+                type="submit"
+                form="invoice-form"
+                tabindex="-1"
+                aria-hidden="true"
+              >
+                Post
+              </button>
+              <div class="card-title" style="margin-bottom:6px">
+                {Duplicates.title(@duplicates.verdict)}
+              </div>
+              <div class="muted" style="font-size:14px;margin-bottom:10px">
+                <%= case @duplicates.verdict do %>
+                  <% :same_file_blocked -> %>
+                    This is the same uploaded file as a recorded entry, and the invoice details match it. Reject this duplicate review.
+                  <% :file_reuse -> %>
+                    Same file as the entry posted on {Duplicates.file_match_posted_on(@duplicates)}. Is this a reused bill for a new period?
+                  <% :invoice_number -> %>
+                    This invoice number is already recorded for this issuer. Correct the data below or reject the document.
+                  <% _ -> %>
+                    An invoice with the same issuer, date, amount, and currency was already recorded. Verify the document before posting.
+                <% end %>
+              </div>
+              <.duplicate_candidate
+                :for={%{entry: entry, reason: reason} <- @duplicates.candidates}
+                candidate={entry}
+                reason={reason}
+              />
+              <button
+                :if={@pending_verdict == :possible}
+                class="btn sm primary"
+                type="submit"
+                form="invoice-form"
+                name="confirm"
+                value="possible"
+                phx-disable-with="Posting…"
+              >
+                Post anyway
+              </button>
+              <button
+                :if={@pending_verdict == :file_reuse}
+                id="confirm-file-reuse"
+                class="btn sm primary"
+                type="submit"
+                form="invoice-form"
+                name="confirm"
+                value="file_reuse"
+                phx-disable-with="Posting…"
+              >
+                Yes, post as a reused bill
+              </button>
+            </div>
+
+            <%= case @stage do %>
+              <% :processing -> %>
+                <.processing_card
+                  document={@document}
+                  processing_state={@processing_state}
+                  run={@run}
+                />
+              <% :check -> %>
+                <.check_card
+                  values={@values}
+                  original={@original_values}
+                  changed={@changed}
+                  amount_error={@amount_error}
+                  categories={@categories}
+                  trace?={@trace?}
+                  feedback_value={@feedback_value}
+                  show_rejection_form={@show_rejection_form}
+                  rejection_form={@rejection_form}
+                  next?={next_in_inbox?(@inbox, @document)}
+                />
+              <% :posted -> %>
+                <.posted_card
+                  data={@data}
+                  changes={@changes}
+                  review_decision={@review_decision}
+                  entry={@entry}
+                  values={@values}
+                  categories={@categories}
+                  document={@document}
+                  extracted_content={@extracted_content}
+                  next?={next_in_inbox?(@inbox, @document)}
+                />
+              <% :rejected -> %>
+                <.rejected_card
+                  review_decision={@review_decision}
+                  document={@document}
+                  extracted_content={@extracted_content}
+                />
+            <% end %>
+          </div>
+        </div>
       </div>
     </div>
     """
   end
+
+  # ── Inbox queue ────────────────────────────────────────────────────────────
+
+  attr :inbox, :list, required: true
+  attr :document, :map, required: true
+
+  defp inbox_queue(assigns) do
+    ids = Enum.map(assigns.inbox, & &1.document.id)
+    index = Enum.find_index(ids, &(&1 == assigns.document.id))
+    step = fn by -> index && Enum.at(ids, index + by) end
+
+    assigns =
+      assign(assigns,
+        position: index && index + 1,
+        prev_id: index && index > 0 && step.(-1),
+        next_id: step.(1)
+      )
+
+    ~H"""
+    <nav class="card inbox-queue" id="inbox-queue" phx-hook=".InboxKeys" aria-label="Inbox">
+      <div class="inbox-queue-head">
+        <div>
+          <div class="card-title">Inbox</div>
+          <div class="muted" id="inbox-position" style="font-size:12px">
+            {if @position,
+              do: "#{@position} of #{length(@inbox)}",
+              else: "#{length(@inbox)} left"}
+          </div>
+        </div>
+        <div style="display:flex;gap:4px">
+          <.link
+            :if={@prev_id}
+            navigate={~p"/documents/#{@prev_id}?from=inbox"}
+            class="icon-btn"
+            data-inbox-prev
+            aria-label="Previous (K)"
+            title="Previous (K)"
+          >
+            <.icon name="hero-chevron-up" class="w-4 h-4" />
+          </.link>
+          <.link
+            :if={@next_id}
+            navigate={~p"/documents/#{@next_id}?from=inbox"}
+            class="icon-btn"
+            data-inbox-next
+            aria-label="Next (J)"
+            title="Next (J)"
+          >
+            <.icon name="hero-chevron-down" class="w-4 h-4" />
+          </.link>
+        </div>
+      </div>
+      <div class="inbox-queue-list">
+        <.link
+          :for={item <- @inbox}
+          id={"inbox-item-#{item.document.id}"}
+          navigate={~p"/documents/#{item.document}?from=inbox"}
+          class={["inbox-item", item.document.id == @document.id && "active"]}
+          aria-current={item.document.id == @document.id && "page"}
+        >
+          <% data = item_data(item.content) %>
+          <div class="inbox-item-name">{(data && data.issuer) || item.document.filename}</div>
+          <div :if={data && data.amount_to_pay_cents && data.currency} class="inbox-item-meta">
+            {fmt_cents(data.amount_to_pay_cents, data.currency)}
+          </div>
+          <div :if={flag = inbox_flag(item)} class={["inbox-item-flag", item.status]}>{flag}</div>
+        </.link>
+        <div :if={@inbox == []} class="muted" style="padding:14px;font-size:13px">
+          Nothing else needs you.
+        </div>
+      </div>
+      <div class="inbox-keys"><kbd>J</kbd> <kbd>K</kbd> next and previous</div>
+      <script :type={Phoenix.LiveView.ColocatedHook} name=".InboxKeys">
+        // J and K step through the queue, unless the reviewer is typing.
+        export default {
+          mounted() {
+            this.onKey = (e) => {
+              if (e.metaKey || e.ctrlKey || e.altKey) return
+              if (e.target.closest("input, textarea, select, [contenteditable]")) return
+              const target = { j: "[data-inbox-next]", k: "[data-inbox-prev]" }[e.key]
+              const link = target && this.el.querySelector(target)
+              if (link) link.click()
+            }
+            window.addEventListener("keydown", this.onKey)
+          },
+          destroyed() {
+            window.removeEventListener("keydown", this.onKey)
+          }
+        }
+      </script>
+    </nav>
+    """
+  end
+
+  defp item_data(%{review_decision: %ReviewDecision{} = decision}),
+    do: ReviewDecision.effective_data(decision)
+
+  defp item_data(%{extracted_data: data}), do: data
+  defp item_data(nil), do: nil
+
+  # What is left to do, when it is more than checking a clean extraction.
+  defp inbox_flag(%{status: "failed"}), do: "Failed · retry it"
+  defp inbox_flag(%{status: "stalled"}), do: "Stalled · retry it"
+
+  defp inbox_flag(%{content: %{review_decision: %{journal_entry: %{status: "uncategorized"}}}}),
+    do: "Needs a category"
+
+  defp inbox_flag(%{content: %{verification_status: status}})
+       when status in ["needs_review", "rejected"],
+       do: "Verifier flagged"
+
+  defp inbox_flag(%{content: %{verification_status: "verification_failed"}}),
+    do: "Not verified"
+
+  defp inbox_flag(%{content: %{verification_status: "pending"}}), do: "Verifying"
+  defp inbox_flag(_item), do: nil
 
   # ── Stage cards ────────────────────────────────────────────────────────────
 
@@ -410,6 +543,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   attr :trace?, :boolean, required: true
   attr :feedback_value, :integer, default: nil
   attr :show_rejection_form, :boolean, required: true
+  attr :next?, :boolean, default: false
   attr :rejection_form, :map, required: true
 
   defp check_card(assigns) do
@@ -525,7 +659,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
             Reject
           </button>
           <button id="post-invoice" type="submit" class="btn sm primary" phx-disable-with="Posting…">
-            Post to journal
+            {if @next?, do: "Post & next", else: "Post to journal"}
           </button>
         </div>
       </.form>
@@ -633,6 +767,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   attr :categories, :list, required: true
   attr :document, :map, required: true
   attr :extracted_content, :map, required: true
+  attr :next?, :boolean, default: false
 
   defp posted_card(assigns) do
     assigns = assign(assigns, :changed, Enum.map(assigns.changes, &elem(&1, 0)))
@@ -693,7 +828,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
             <div class="invoice-actions">
               <span></span>
               <button type="submit" class="btn sm primary" phx-disable-with="Booking…">
-                Book entry
+                {if @next?, do: "Book & next", else: "Book entry"}
               </button>
             </div>
           </.form>
@@ -848,7 +983,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
            %{"status" => params["tax_treatment_status"] || "undecided"}
          ) do
       {:ok, _entry} ->
-        {:noreply, socket |> put_flash(:info, "Entry booked") |> reload()}
+        finish(socket, "Entry booked")
 
       {:error, :already_posted} ->
         {:noreply, socket |> put_flash(:error, "This entry is already booked") |> reload()}
@@ -879,11 +1014,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       {:ok, _} ->
         Review.score_rejected_extraction(ec, feedback_value)
 
-        {:noreply,
-         socket
-         |> assign(:show_rejection_form, false)
-         |> put_flash(:info, "Invoice rejected")
-         |> reload()}
+        socket |> assign(:show_rejection_form, false) |> finish("Invoice rejected")
 
       {:error, %Ecto.Changeset{} = changeset} ->
         {:noreply, assign(socket, :rejection_form, to_form(changeset))}
@@ -935,7 +1066,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
 
   def handle_info({type, %ZaimuTomo.Documents.Document{}}, socket)
       when type in [:created, :updated, :deleted] do
-    {:noreply, socket}
+    {:noreply, refresh_inbox(socket)}
   end
 
   def handle_info(%{document_id: id}, %{assigns: %{document: %{id: id}}} = socket) do
@@ -943,7 +1074,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   end
 
   def handle_info(%{document_id: _id}, socket) do
-    {:noreply, socket}
+    {:noreply, refresh_inbox(socket)}
   end
 
   def handle_info(:refresh_processing, socket) do
@@ -993,11 +1124,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       {:ok, _decision} ->
         Review.score_posted_extraction(ec, changes, socket.assigns.feedback_value)
 
-        {:noreply,
-         socket
-         |> assign(:pending_verdict, nil)
-         |> put_flash(:info, "Invoice posted to the journal")
-         |> reload()}
+        socket |> assign(:pending_verdict, nil) |> finish("Invoice posted to the journal")
 
       {:error, {:confirmation_required, _verdict}} ->
         {:noreply, assign_duplicates(socket, Review.duplicate_check(rd, data))}
@@ -1077,8 +1204,34 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
         socket.assigns.document.id
       )
 
-    load_document(socket, document)
+    socket |> load_document(document) |> refresh_inbox()
   end
+
+  defp refresh_inbox(%{assigns: %{inbox: inbox}} = socket) when is_list(inbox),
+    do: assign(socket, :inbox, Review.list_inbox(socket.assigns.current_scope))
+
+  defp refresh_inbox(socket), do: socket
+
+  defp next_in_inbox?(inbox, document) when is_list(inbox),
+    do: Enum.any?(inbox, &(&1.document.id != document.id))
+
+  defp next_in_inbox?(_inbox, _document), do: false
+
+  # Done with this invoice. From the inbox, go on to the next one in the
+  # queue as it was shown (wrapping to the top), or to the empty inbox.
+  defp finish(%{assigns: %{inbox: inbox, document: current}} = socket, message)
+       when is_list(inbox) do
+    shown = Enum.map(inbox, & &1.document.id)
+    remaining = socket.assigns.current_scope |> Review.list_inbox() |> Enum.map(& &1.document.id)
+    remaining = remaining -- [current.id]
+    {before, rest} = Enum.split_while(shown, &(&1 != current.id))
+    next = Enum.find(rest ++ before, &(&1 in remaining)) || List.first(remaining)
+    to = if next, do: ~p"/documents/#{next}?from=inbox", else: ~p"/inbox"
+
+    {:noreply, socket |> put_flash(:info, message) |> push_navigate(to: to)}
+  end
+
+  defp finish(socket, message), do: {:noreply, socket |> put_flash(:info, message) |> reload()}
 
   defp load_document(socket, document) do
     processing_state = DocumentProcessing.processing_state(document)

@@ -77,6 +77,7 @@ defmodule ZaimuTomoWeb.Router do
       get "/documents/:id/preview", DocumentController, :preview
       get "/documents/:id/download", DocumentController, :download
 
+      live "/inbox", InboxLive, :index
       live "/documents", DocumentLive.Index, :index
       live "/documents/new", DocumentLive.Form, :new
       live "/documents/:id", DocumentLive.Show, :show

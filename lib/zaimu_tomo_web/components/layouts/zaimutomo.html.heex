@@ -83,6 +83,18 @@
           </svg>
           <span class="nav-label">Dashboard</span>
         </.nav_item>
+        <.nav_item navigate={~p"/inbox"} current_path={@current_path} label="Inbox">
+          <svg
+            class="ico"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+          >
+            <path d="M2 9l2-6h8l2 6v4H2z" /><path d="M2 9h3.5l1 2h3l1-2H14" />
+          </svg>
+          <span class="nav-label">Inbox</span>
+        </.nav_item>
         <.nav_item navigate={~p"/accounts"} current_path={@current_path} label="Accounts">
           <svg
             class="ico"
@@ -368,7 +380,9 @@
           window.removeEventListener("phx:navigate", this._onNavigate)
         },
         updateActive() {
-          const path = window.location.pathname
+          // An invoice opened from the inbox belongs to the inbox.
+          const from = new URLSearchParams(window.location.search).get("from")
+          const path = from === "inbox" ? "/inbox" : window.location.pathname
           this.el.querySelectorAll(".nav-item[href]").forEach(el => {
             const href = el.getAttribute("href")
             el.classList.toggle("active", href === path || (href !== "/" && path.startsWith(href)))

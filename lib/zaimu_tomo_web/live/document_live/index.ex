@@ -85,6 +85,14 @@ defmodule ZaimuTomoWeb.DocumentLive.Index do
     <div class="card">
       <div class="card-head">
         <div class="card-title">{@tabs[@tab]}</div>
+        <.link
+          :if={@tab == "needs_action" and @tab_counts["needs_action"] > 0}
+          id="documents-open-inbox"
+          class="btn sm primary"
+          navigate={~p"/inbox"}
+        >
+          Review in inbox
+        </.link>
       </div>
       {live_render(@socket, ZaimuTomoWeb.DocumentUploadLive, id: "doc-upload")}
       <div class="feed" id="documents-feed" phx-update="stream" style="margin-top:16px">
