@@ -627,8 +627,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
           >
             {word},
           </span>
-        </span><br /><em>accounted</em>
-        for.
+        </span><br /><em>accounted</em> for.
       </h2>
 
       <div class="auth-tape">
