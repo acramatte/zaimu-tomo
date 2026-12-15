@@ -213,7 +213,8 @@ defmodule ZaimuTomo.Accounting do
       to the entry as an immutable posting-time snapshot.
     * `:source_file_reuse_confirmed` — `true` only when the reviewer explicitly
       confirmed a reuse of the same file; defaults to `false`.
-    * `:booking` — a map with `category`, `need_or_want` and `notes`. When
+    * `:booking` — a map with `category`, `need_or_want`, `notes`, and an
+      optional `mandatory_kind`. When
       given, the entry is categorized and posted in the same multi (step
       `:posted_journal_entry`), so an invoice can be checked and booked in one
       step. Without it the entry stays `uncategorized`.
@@ -318,8 +319,9 @@ defmodule ZaimuTomo.Accounting do
   # ---------------------------------------------------------------------------
 
   @doc """
-  Books an uncategorized entry: saves its category, need/want choice and tax
-  treatment and writes the `journal_entry_posted` event, in one transaction.
+  Books an uncategorized entry: saves its category, need/want choice,
+  mandatory charge (`nil` for ordinary spending), and tax treatment and writes
+  the `journal_entry_posted` event, in one transaction.
 
   Posting happens once. The entry row is locked and must still be
   `uncategorized`; for an entry that is already posted this returns
@@ -327,15 +329,23 @@ defmodule ZaimuTomo.Accounting do
   treatment only moves through `revise_tax_deduction_claim/3`, so
   `tax_claim_attrs` takes a draft status only.
   """
-  @spec post_entry(JournalEntry.t(), integer(), String.t(), String.t(), String.t() | nil, map()) ::
-          {:ok, JournalEntry.t()} | {:error, :already_posted | Ecto.Changeset.t()}
+  @spec post_entry(
+          JournalEntry.t(),
+          integer(),
+          String.t(),
+          String.t(),
+          String.t() | nil,
+          map(),
+          String.t() | nil
+        ) :: {:ok, JournalEntry.t()} | {:error, :already_posted | Ecto.Changeset.t()}
   def post_entry(
         %JournalEntry{} = entry,
         user_id,
         category,
         need_or_want,
         notes \\ nil,
-        tax_claim_attrs \\ %{}
+        tax_claim_attrs \\ %{},
+        mandatory_kind \\ nil
       ) do
     true = entry.user_id == user_id
 
@@ -345,6 +355,7 @@ defmodule ZaimuTomo.Accounting do
       JournalEntry.changeset_for_categorize(unposted, %{
         category: category,
         need_or_want: need_or_want,
+        mandatory_kind: mandatory_kind,
         notes: notes
       })
     end)
@@ -497,6 +508,27 @@ defmodule ZaimuTomo.Accounting do
       entry_count: Enum.sum_by(categories, & &1.entry_count),
       categories: categories
     }
+  end
+
+  @doc """
+  Totals of the scoped user's posted entries dated in `[first, until)`, keyed
+  by `mandatory_kind`. Ordinary spending is under the `nil` key; kinds with no
+  entries are absent. Currencies are summed as equivalent, as in
+  `monthly_spending/2`.
+  """
+  @spec posted_totals_by_mandatory_kind(Scope.t(), Date.t(), Date.t()) :: %{
+          (String.t() | nil) => integer()
+        }
+  def posted_totals_by_mandatory_kind(%Scope{user: user}, %Date{} = first, %Date{} = until) do
+    from(je in JournalEntry,
+      where:
+        je.user_id == ^user.id and je.status == "posted" and je.date >= ^first and
+          je.date < ^until,
+      group_by: je.mandatory_kind,
+      select: {je.mandatory_kind, sum(je.amount_cents)}
+    )
+    |> Repo.all()
+    |> Map.new()
   end
 
   @doc """
@@ -856,6 +888,7 @@ defmodule ZaimuTomo.Accounting do
       metadata: %{
         category: entry.category,
         need_or_want: entry.need_or_want,
+        mandatory_kind: entry.mandatory_kind,
         tax_deduction_status: tax_status
       }
     })

@@ -1,7 +1,7 @@
 defmodule ZaimuTomoWeb.PageController do
   use ZaimuTomoWeb, :controller
 
-  alias ZaimuTomo.{Accounting, FinancialAccounts, Review}
+  alias ZaimuTomo.{Accounting, FinancialAccounts, Income, Review}
   alias ZaimuTomoWeb.Spending
 
   @categories [
@@ -320,7 +320,9 @@ defmodule ZaimuTomoWeb.PageController do
       ytd_year: today.year,
       activity: @activity,
       upcoming: @upcoming,
-      needs_action_count: needs_action_count
+      needs_action_count: needs_action_count,
+      disposable_month: Income.disposable_income(scope, today, today),
+      disposable_ytd: Income.disposable_income(scope, Date.new!(today.year, 1, 1), today)
     }
   end
 end

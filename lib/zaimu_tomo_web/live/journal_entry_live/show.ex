@@ -119,6 +119,10 @@ defmodule ZaimuTomoWeb.JournalEntryLive.Show do
               <div class="name">Need / Want</div>
               <div>{need_or_want_label(@entry.need_or_want)}</div>
             </div>
+            <div id="journal-entry-mandatory-kind" class="detail-row">
+              <div class="name">Mandatory charge</div>
+              <div>{JournalEntry.mandatory_kind_label(@entry.mandatory_kind)}</div>
+            </div>
             <div id="journal-entry-tax-treatment" class="detail-row">
               <div class="name">Tax treatment</div>
               <div>{tax_treatment_label(@entry.tax_deduction_claim)}</div>

@@ -180,7 +180,7 @@ defmodule ZaimuTomo.Review do
       legitimate reuse, for example a reused QR-bill). It applies only when
       the duplicate check inside the transaction returns that same verdict;
       see `posting_decision/2`.
-    * `:booking` — `%{category, need_or_want, notes}`; when given, the journal
+    * `:booking` — `%{category, need_or_want, notes, mandatory_kind}`; when given, the journal
       entry is created already categorized and posted instead of
       `uncategorized`, in the same transaction.
     * `:tax_claim_attrs` — attributes for the entry's tax deduction claim,

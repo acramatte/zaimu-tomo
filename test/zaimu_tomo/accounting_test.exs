@@ -46,6 +46,42 @@ defmodule ZaimuTomo.AccountingTest do
       assert %{need_or_want: ["can't be blank"]} = errors_on(changeset)
     end
 
+    test "books a mandatory charge and records it in the posting event" do
+      user = user_fixture()
+      scope = user_scope_fixture(user)
+      entry = create_entry(scope, user)
+
+      assert {:ok, updated} =
+               Accounting.post_entry(
+                 entry,
+                 user.id,
+                 "Insurance",
+                 "need",
+                 nil,
+                 %{},
+                 "health_basic"
+               )
+
+      assert updated.mandatory_kind == "health_basic"
+
+      assert %EventLog{metadata: %{"mandatory_kind" => "health_basic"}} =
+               Repo.get_by(EventLog,
+                 event_type: "journal_entry_posted",
+                 invoice_id: to_string(entry.id)
+               )
+    end
+
+    test "rejects an unknown mandatory charge" do
+      user = user_fixture()
+      scope = user_scope_fixture(user)
+      entry = create_entry(scope, user)
+
+      assert {:error, changeset} =
+               Accounting.post_entry(entry, user.id, "Insurance", "need", nil, %{}, "pillar_3a")
+
+      assert %{mandatory_kind: ["is invalid"]} = errors_on(changeset)
+    end
+
     test "rejects unsupported need or want values" do
       user = user_fixture()
       scope = user_scope_fixture(user)

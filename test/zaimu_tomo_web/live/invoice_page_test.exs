@@ -111,7 +111,29 @@ defmodule ZaimuTomoWeb.InvoicePageTest do
       assert entry.category == "Office"
       assert entry.need_or_want == "need"
       assert entry.notes == "Checked against the PDF"
+      assert entry.mandatory_kind == nil
       assert entry.tax_deduction_claim.status == "candidate"
+    end
+
+    test "posting can book the invoice as a mandatory charge", %{
+      conn: conn,
+      scope: scope,
+      user: user
+    } do
+      review =
+        scope |> document_fixture() |> extracted_content_fixture(user) |> pending_review_fixture()
+
+      {:ok, live, _html} = live(conn, invoice_path(review))
+
+      submit_invoice(live, %{"mandatory_kind" => "health_basic"})
+
+      assert has_element?(
+               live,
+               "#invoice-mandatory-kind-display",
+               "Basic health insurance (LAMal)"
+             )
+
+      assert entry_for(review).mandatory_kind == "health_basic"
     end
 
     test "a corrected amount in major units amends the invoice and keeps the extracted value", %{
@@ -253,6 +275,7 @@ defmodule ZaimuTomoWeb.InvoicePageTest do
       assert event.metadata == %{
                "category" => "Office",
                "need_or_want" => "need",
+               "mandatory_kind" => nil,
                "tax_deduction_status" => "candidate"
              }
     end

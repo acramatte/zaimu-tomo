@@ -102,7 +102,8 @@ defmodule ZaimuTomo.ReviewFixtures do
   @doc """
   Approves an invoice with `attrs` over the default extracted data and a
   unique invoice number, and returns its journal entry: posted with a
-  booking, or still uncategorized with `post: false`.
+  booking (as the compulsory charge given by `:mandatory_kind`), or still
+  uncategorized with `post: false`.
   """
   def journal_entry_fixture(scope, attrs \\ %{}, opts \\ []) do
     document =
@@ -120,7 +121,13 @@ defmodule ZaimuTomo.ReviewFixtures do
 
     booking =
       if Keyword.get(opts, :post, true),
-        do: [booking: %{category: "Office", need_or_want: "need"}],
+        do: [
+          booking: %{
+            category: "Office",
+            need_or_want: "need",
+            mandatory_kind: Keyword.get(opts, :mandatory_kind)
+          }
+        ],
         else: []
 
     {:ok, decision} = Review.approve_invoice(content.id, scope.user.id, nil, booking)
