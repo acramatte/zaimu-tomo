@@ -11,6 +11,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
   use ZaimuTomoWeb, :live_view
 
   alias ZaimuTomo.Accounting
+  alias ZaimuTomo.Accounting.JournalEntry
   alias ZaimuTomo.Accounting.TaxDeductionClaim
   alias ZaimuTomo.DocumentProcessing
   alias ZaimuTomo.DocumentProcessing.ExtractedData
@@ -755,6 +756,15 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
           options={TaxDeductionClaim.status_options()}
         />
       </div>
+      <.input
+        id="invoice-mandatory-kind"
+        name="invoice[mandatory_kind]"
+        value={@values["mandatory_kind"]}
+        type="select"
+        label="Mandatory charge"
+        prompt="None, ordinary spending"
+        options={JournalEntry.mandatory_kind_options()}
+      />
     </div>
     """
   end
@@ -814,6 +824,10 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
           <div class="detail-row">
             <div class="name muted">Need or want</div>
             <div>{need_or_want_label(@entry.need_or_want)}</div>
+          </div>
+          <div class="detail-row" id="invoice-mandatory-kind-display">
+            <div class="name muted">Mandatory charge</div>
+            <div>{JournalEntry.mandatory_kind_label(@entry.mandatory_kind)}</div>
           </div>
           <div class="detail-row" id="invoice-tax-treatment">
             <div class="name muted">Tax treatment</div>
@@ -980,7 +994,8 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
            params["category"],
            params["need_or_want"],
            rd.review_notes,
-           %{"status" => params["tax_treatment_status"] || "undecided"}
+           %{"status" => params["tax_treatment_status"] || "undecided"},
+           params["mandatory_kind"]
          ) do
       {:ok, _entry} ->
         finish(socket, "Entry booked")
@@ -1107,6 +1122,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       booking: %{
         category: values["category"],
         need_or_want: values["need_or_want"],
+        mandatory_kind: values["mandatory_kind"],
         notes: comment
       },
       tax_claim_attrs: %{"status" => values["tax_treatment_status"] || "undecided"},
@@ -1278,6 +1294,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
       "comment" => (rd && rd.review_notes) || "",
       "category" => "",
       "need_or_want" => "",
+      "mandatory_kind" => "",
       "tax_treatment_status" => "undecided"
     })
   end

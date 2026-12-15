@@ -61,6 +61,29 @@ defmodule ZaimuTomoWeb.PageHTML do
     """
   end
 
+  # ── Disposable income rows ────────────────────────────────────────────────
+
+  attr :id, :string, required: true
+  attr :label, :string, required: true
+  attr :field, :atom, required: true
+  attr :month, :map, required: true
+  attr :ytd, :map, required: true
+  attr :sign, :integer, default: 1, doc: "-1 shows the amount as a deduction"
+  attr :total, :boolean, default: false
+
+  def disposable_row(assigns) do
+    ~H"""
+    <div class={["budget-row disposable-row", @total && "total"]} id={@id}>
+      <div class="name">{@label}</div>
+      <div class="num">{fmt_cents(@sign * Map.fetch!(@month, @field), @month.currency)}</div>
+      <div class="num">{fmt_cents(@sign * Map.fetch!(@ytd, @field), @ytd.currency)}</div>
+    </div>
+    """
+  end
+
+  def savings_rate(nil), do: "—"
+  def savings_rate(rate), do: "#{round(rate * 100)}%"
+
   # ── Donut chart SVG ───────────────────────────────────────────────────────
 
   attr :segments, :list, required: true

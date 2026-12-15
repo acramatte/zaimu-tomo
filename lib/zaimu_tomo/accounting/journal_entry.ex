@@ -9,6 +9,8 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
   alias ZaimuTomo.Review.ReviewDecision
 
   @need_or_want_values ["need", "want"]
+  # Compulsory charges that disposable income subtracts from gross income.
+  @mandatory_kinds ["tax", "health_basic", "social"]
   @duplicate_invoice_index "journal_entries_user_issuer_number_unique_index"
   @duplicate_source_file_index "journal_entries_user_source_document_sha256_unique_index"
 
@@ -24,6 +26,7 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
           invoice_number: String.t() | nil,
           category: String.t() | nil,
           need_or_want: String.t() | nil,
+          mandatory_kind: String.t() | nil,
           status: String.t() | nil,
           notes: String.t() | nil,
           source_document_sha256: String.t() | nil,
@@ -46,6 +49,7 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
     field :invoice_number, :string
     field :category, :string
     field :need_or_want, :string
+    field :mandatory_kind, :string
     field :status, :string
     field :notes, :string
     # Posting-time snapshot of the source document's fingerprint. A database
@@ -110,19 +114,35 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
   def duplicate_source_file_index, do: @duplicate_source_file_index
 
   @doc """
-  Books an entry with its category and need/want choice. Booking is what posts
-  an entry, so the status is set here and is not an input.
+  Books an entry with its category and need/want choice, and optionally the
+  compulsory charge it is (`mandatory_kind`: a tax, basic health insurance, or
+  social contributions). Booking is what posts an entry, so the status is set
+  here and is not an input.
   """
   @spec changeset_for_categorize(t(), map()) :: Ecto.Changeset.t(t())
   def changeset_for_categorize(%__MODULE__{} = entry, attrs) do
     entry
-    |> cast(attrs, [:category, :need_or_want, :notes])
+    |> cast(attrs, [:category, :need_or_want, :mandatory_kind, :notes])
     |> validate_required([:category, :need_or_want])
     |> validate_inclusion(:need_or_want, @need_or_want_values)
+    |> validate_inclusion(:mandatory_kind, @mandatory_kinds)
     |> put_change(:status, "posted")
     |> check_constraint(:need_or_want, name: :journal_entries_need_or_want_check)
+    |> check_constraint(:mandatory_kind, name: :journal_entries_mandatory_kind_check)
   end
 
   @spec need_or_want_values() :: [String.t()]
   def need_or_want_values, do: @need_or_want_values
+
+  @doc "Select options for the mandatory charge an entry can be booked as."
+  @spec mandatory_kind_options() :: [{String.t(), String.t()}]
+  def mandatory_kind_options do
+    Enum.map(@mandatory_kinds, &{mandatory_kind_label(&1), &1})
+  end
+
+  @spec mandatory_kind_label(String.t() | nil) :: String.t()
+  def mandatory_kind_label("tax"), do: "Taxes"
+  def mandatory_kind_label("health_basic"), do: "Basic health insurance (LAMal)"
+  def mandatory_kind_label("social"), do: "Social contributions"
+  def mandatory_kind_label(nil), do: "None"
 end

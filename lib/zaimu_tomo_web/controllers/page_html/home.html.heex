@@ -138,6 +138,112 @@
         </div>
       </div>
 
+      <%!-- ── Disposable income ── --%>
+      <div class="card span-12" id="disposable-income">
+        <div class="card-head">
+          <div class="card-title">Disposable income</div>
+          <div class="card-meta">
+            Gross pay after contributions, taxes, and LAMal ·
+            <.link navigate={~p"/income"} class="muted">record income →</.link>
+          </div>
+        </div>
+        <div
+          :if={@disposable_month.gross_cents == 0 and @disposable_ytd.gross_cents == 0}
+          id="disposable-income-empty"
+          class="empty-state"
+        >
+          <div class="h">No income recorded this year</div>
+          <div class="muted">
+            Add your monthly payslips on the <.link navigate={~p"/income"}>Income</.link>
+            page to see what is left after compulsory charges.
+          </div>
+        </div>
+        <div :if={@disposable_month.gross_cents != 0 or @disposable_ytd.gross_cents != 0}>
+          <div class="spending-period-summary">
+            <div>
+              <div class="label">{@spending_month} disposable income</div>
+              <div class="spending-period-amount tnum mono" id="disposable-income-month">
+                {fmt_cents(@disposable_month.disposable_cents, @disposable_month.currency)}
+              </div>
+            </div>
+            <div class="spending-period-comparison">
+              <div class="label">{@ytd_year} year to date</div>
+              <div class="spending-period-amount tnum mono" id="disposable-income-ytd">
+                {fmt_cents(@disposable_ytd.disposable_cents, @disposable_ytd.currency)}
+              </div>
+            </div>
+          </div>
+          <div class="budget-row disposable-row spending-row-labels" aria-hidden="true">
+            <div class="name"></div>
+            <div class="num">{@spending_month}</div>
+            <div class="num">Year to date</div>
+          </div>
+          <.disposable_row
+            id="disposable-gross"
+            label="Gross income"
+            field={:gross_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+          />
+          <.disposable_row
+            id="disposable-social"
+            label="Social contributions"
+            field={:social_contributions_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            sign={-1}
+          />
+          <.disposable_row
+            id="disposable-taxes"
+            label="Taxes"
+            field={:taxes_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            sign={-1}
+          />
+          <.disposable_row
+            id="disposable-health"
+            label="Basic health insurance (LAMal)"
+            field={:health_insurance_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            sign={-1}
+          />
+          <.disposable_row
+            id="disposable-total"
+            label="Disposable income"
+            field={:disposable_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            total
+          />
+          <.disposable_row
+            id="disposable-spending"
+            label="Other spending"
+            field={:other_spending_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            sign={-1}
+          />
+          <.disposable_row
+            id="disposable-savings"
+            label="Savings"
+            field={:savings_cents}
+            month={@disposable_month}
+            ytd={@disposable_ytd}
+            total
+          />
+          <div class="budget-row disposable-row" id="disposable-savings-rate">
+            <div class="name muted">Savings rate</div>
+            <div class="num dim">{savings_rate(@disposable_month.savings_rate)}</div>
+            <div class="num dim">{savings_rate(@disposable_ytd.savings_rate)}</div>
+          </div>
+          <p class="muted" style="margin:10px 0 0;font-size:12px">
+            Taxes paid once a year land in the month they are dated; the year-to-date column evens them out.
+          </p>
+        </div>
+      </div>
+
       <%!-- ── Current month spending ── --%>
       <div class="card span-7">
         <div class="spending-period-summary">

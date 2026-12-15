@@ -434,6 +434,14 @@ body {
 .budget-row.spending-row {
   grid-template-columns: 1fr 130px 130px 80px;
 }
+.budget-row.disposable-row {
+  grid-template-columns: 1fr 150px 150px;
+}
+.budget-row.disposable-row.total {
+  border-top: 1px solid var(--ink-2);
+  font-weight: 600;
+}
+.budget-row.disposable-row.total .num { color: var(--ink); }
 .budget-row.spending-row-labels {
   padding-top: 0;
   padding-bottom: 6px;
