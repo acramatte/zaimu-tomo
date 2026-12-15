@@ -9,12 +9,14 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
-     allow_upload(socket, :document,
+     socket
+     |> assign(:skipped, [])
+     |> allow_upload(:document,
        accept: ~w(.jpg .jpeg .png .tiff .heic .heif .webp .pdf .docx .odt .txt),
        max_file_size: 20_000_000,
        auto_upload: true,
        chunk_size: 64_000 * 3,
-       max_entries: 5
+       max_entries: 20
      )}
   end
 
@@ -35,6 +37,14 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
           </div>
         </label>
       </div>
+
+      <p
+        :if={@skipped != []}
+        role="alert"
+        style="color:var(--danger);font-size:11.5px;margin-top:8px;overflow-wrap:anywhere"
+      >
+        {skipped_message(@skipped, @uploads.document.max_entries)}
+      </p>
 
       <div :if={@uploads.document.entries != []} style="margin-top:10px">
         <div
@@ -83,7 +93,7 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
 
   @impl true
   def handle_event("validate", _params, socket) do
-    {:noreply, socket}
+    {:noreply, skip_overflow(socket)}
   end
 
   def handle_event("save", _params, socket) do
@@ -92,6 +102,18 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
 
   def handle_event("cancel-upload", %{"ref" => ref}, socket) do
     {:noreply, cancel_upload(socket, :document, ref)}
+  end
+
+  # Files beyond max_entries are never preflighted, so they would sit at 0% and
+  # block the batch forever. Cancelling them here, before the browser starts
+  # uploading, drops them from the input's active files so the rest go through.
+  defp skip_overflow(socket) do
+    %{entries: entries, max_entries: max} = socket.assigns.uploads.document
+    overflow = Enum.drop(entries, max)
+
+    overflow
+    |> Enum.reduce(socket, &cancel_upload(&2, :document, &1.ref))
+    |> assign(:skipped, Enum.map(overflow, & &1.client_name))
   end
 
   defp consume_done(socket) do
@@ -138,6 +160,11 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
     if sock.parent_pid, do: send(sock.parent_pid, {:document_uploaded, document})
 
     sock
+  end
+
+  defp skipped_message(names, max) do
+    ngettext("1 file skipped", "%{count} files skipped", length(names)) <>
+      " (up to #{max} at a time): #{Enum.join(names, ", ")}. Drop them again once these finish."
   end
 
   defp error_to_string(:too_large), do: "Too large"

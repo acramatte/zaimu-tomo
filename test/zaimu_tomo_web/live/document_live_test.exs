@@ -289,6 +289,39 @@ defmodule ZaimuTomoWeb.DocumentLiveTest do
       assert {:ok, "invoice bytes"} = Storage.read_object(document.object_key)
     end
 
+    test "the dashboard drop zone processes a batch over the limit and skips the extra files",
+         %{conn: conn, scope: scope} do
+      {:ok, index_live, _html} = live(conn, ~p"/documents")
+      upload_live = find_live_child(index_live, "doc-upload")
+
+      limit = 20
+
+      files =
+        for i <- 1..(limit + 2) do
+          %{name: "invoice-#{i}.pdf", content: "bytes #{i}", type: "application/pdf"}
+        end
+
+      upload = file_input(upload_live, "#doc-upload-form", :document, files)
+
+      # A drop sends the selected files with the form's change event, like the browser.
+      html = upload_live |> form("#doc-upload-form") |> render_change(upload)
+      doc = LazyHTML.from_fragment(html)
+      skipped = doc |> LazyHTML.query("[role=alert]") |> LazyHTML.text()
+      assert skipped =~ "2 files skipped"
+      assert skipped =~ "invoice-#{limit + 1}.pdf, invoice-#{limit + 2}.pdf"
+      refute skipped =~ "invoice-#{limit}.pdf"
+      assert doc |> LazyHTML.query("progress") |> Enum.count() == limit
+
+      # The browser only uploads the files the server kept.
+      upload = %{upload | entries: Enum.take(upload.entries, limit)}
+
+      for i <- 1..limit, do: assert(render_upload(upload, "invoice-#{i}.pdf") =~ "100%")
+      render_hook(upload_live, "save", %{})
+
+      assert scope |> Documents.list_documents() |> Enum.map(& &1.filename) |> Enum.sort() ==
+               Enum.sort(for i <- 1..limit, do: "invoice-#{i}.pdf")
+    end
+
     test "replaces the stored object only after updating the document", %{
       conn: conn,
       scope: scope
