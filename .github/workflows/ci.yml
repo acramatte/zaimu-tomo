@@ -8,7 +8,8 @@ on:
   # Include ready_for_review so converting a draft PR triggers fresh CI
   # and unlocks PR Gate AI evaluation without requiring a dummy push.
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    # Retargeting changes the diff without changing the head commit.
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}

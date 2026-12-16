@@ -11,7 +11,7 @@ defmodule ZaimuTomo.PrGate.DependencyDiff do
     phoenix phoenix_html phoenix_live_view plug plug_crypto postgrex req req_llm
   ))
 
-  @lock_line_regex ~r/^([+-])\s*"([a-z0-9_]+)":\s*\{:hex,\s*:[a-z0-9_]+,\s*"(\d+)\.(\d+)\.(\d+)(-[^"]+)?"/
+  @lock_line_regex ~r/\A([+-])\s*"([a-z0-9_]+)":\s*(\{:hex, .+\}),\s*\z/
 
   @type change_kind ::
           :patch
@@ -56,23 +56,18 @@ defmodule ZaimuTomo.PrGate.DependencyDiff do
      }}
   end
 
-  @doc "Renders human-readable package version deltas from a `mix.lock` patch."
+  @doc "Summarizes fully parsed Hex patches, leaving other patches for raw review."
   @spec summarize_lockfile_patch(String.t() | nil) :: String.t()
   def summarize_lockfile_patch(patch) do
     case parse_lockfile_deltas(patch) do
-      {:ok, %{deltas: deltas, unparseable_lines: unparseable}} ->
-        lines =
-          Enum.map(
-            deltas,
-            &"  #{&1.package}: #{&1.from || "new"} -> #{&1.to || "removed"} (#{&1.change_kind})"
-          )
+      {:ok, %{deltas: deltas, unparseable_lines: 0}} ->
+        Enum.map_join(
+          deltas,
+          "\n",
+          &"  #{&1.package}: #{&1.from || "new"} -> #{&1.to || "removed"} (#{&1.change_kind})"
+        )
 
-        extra =
-          if unparseable > 0, do: ["  (unparseable changed lines: #{unparseable})"], else: []
-
-        Enum.join(lines ++ extra, "\n")
-
-      {:error, :missing_patch} ->
+      _ ->
         ""
     end
   end
@@ -97,29 +92,46 @@ defmodule ZaimuTomo.PrGate.DependencyDiff do
   @doc "Returns added/removed unified diff lines excluding `+++`/`---` headers."
   @spec diff_changed_lines(String.t()) :: [String.t()]
   def diff_changed_lines(patch) when is_binary(patch) do
-    patch
-    |> String.split("\n")
-    |> Enum.filter(fn line ->
-      (String.starts_with?(line, "+") and not String.starts_with?(line, "+++")) or
-        (String.starts_with?(line, "-") and not String.starts_with?(line, "---"))
-    end)
+    lines = String.split(patch, "\n")
+    # Only the pre-hunk file headers are metadata; +++ inside a hunk is content.
+    content =
+      case Enum.drop_while(lines, &(not String.starts_with?(&1, "@@ "))) do
+        [] -> lines
+        hunks -> hunks
+      end
+
+    Enum.filter(content, &String.starts_with?(&1, ["+", "-"]))
   end
 
   defp parse_lock_line(line, acc) do
-    case Regex.run(@lock_line_regex, line) do
-      [_, sign, pkg, maj, min, pat | rest] ->
-        pre = List.first(rest) || ""
+    with [_, sign, pkg, entry] <- Regex.run(@lock_line_regex, line),
+         side = if(sign == "-", do: :removed, else: :added),
+         false <- Map.has_key?(acc[side], pkg),
+         {:ok, version} <- hex_version(pkg, entry),
+         {:ok, v} <- Version.parse(version) do
+      info = %{
+        version: version,
+        tuple: {v.major, v.minor, v.patch},
+        prerelease?: v.pre != [] or v.build != nil
+      }
 
-        info = %{
-          version: "#{maj}.#{min}.#{pat}#{pre}",
-          tuple: {String.to_integer(maj), String.to_integer(min), String.to_integer(pat)},
-          prerelease?: pre != ""
-        }
+      put_in(acc, [side, pkg], info)
+    else
+      _ -> %{acc | unparseable: acc.unparseable + 1}
+    end
+  end
 
-        put_in(acc, [if(sign == "-", do: :removed, else: :added), pkg], info)
+  # Parse the whole tuple as data. Never evaluate a PR lockfile or intern its atoms.
+  defp hex_version(pkg, entry) do
+    opts = [static_atoms_encoder: fn name, _ -> {:ok, {:atom, name}} end]
 
-      nil ->
-        %{acc | unparseable: acc.unparseable + 1}
+    with {:ok, {:{}, _, fields} = ast} <- Code.string_to_quoted(entry, opts),
+         [{:atom, "hex"}, {:atom, ^pkg}, version, hash, tools, deps, "hexpm", outer] <- fields,
+         true <- is_binary(version) and is_binary(hash) and is_binary(outer),
+         true <- is_list(tools) and is_list(deps) and Macro.quoted_literal?(ast) do
+      {:ok, version}
+    else
+      _ -> :error
     end
   end
 

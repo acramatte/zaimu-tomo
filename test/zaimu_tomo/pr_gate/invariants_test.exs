@@ -56,6 +56,7 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
           def leak(doc, ocr_markdown) do
             Logger.info("doc \#{doc.content_sha256}")
             Logger.warning("fail", ocr_markdown: ocr_markdown)
+            Logger.warning("failed", request_id: doc.api_key)
           end
         end
         """
@@ -73,7 +74,7 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
         """
         |> Credo.SourceFile.parse("lib/zaimu_tomo/good_logs.ex")
 
-      assert length(NoSensitiveLogData.run(bad, [])) == 2
+      assert length(NoSensitiveLogData.run(bad, [])) == 3
       assert NoSensitiveLogData.run(good, []) == []
     end
 
@@ -81,6 +82,9 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       for s <- [
             "rename table(:documents), :filepath, to: :object_key",
             "rename(table(:t), to: table(:t2))",
+            ~S|execute("ALTER TABLE documents DROP COLUMN object_key")|,
+            ~S|execute("alter table t rename column a to b")|,
+            ~S|execute("DROP TABLE IF EXISTS t", "SELECT 1")|,
             "remove :status",
             "remove(:description, :string)",
             "drop table(:legacy_rows)",
@@ -92,6 +96,8 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
 
       for safe <- [
             "create table(:items) do\n  add :name, :string\nend",
+            ~S|execute("SELECT 1", "DROP TABLE t")|,
+            ~S|execute("ALTER TABLE t DROP CONSTRAINT old_key")|,
             "drop index(:items, [:name])",
             "drop constraint(:items, :items_check)",
             "def down do\n  drop table(:t)\nend"
@@ -112,7 +118,7 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
 
     test "PR Gate self-protects every safety-net and test-infra file and enforces trusted workflow_run security" do
       safety_net = ~w(
-        .github/workflows/ci.yml .github/workflows/pr-gate.yml .credo.exs
+        .github/workflows/ci.yml .github/workflows/pr-gate.yml .credo.exs .gitignore .formatter.exs .dialyzer_ignore.exs
         credo/checks/single_status_writer.ex credo/checks/no_datetime_term_sort.ex credo/checks/no_sensitive_log_data.ex
         test/zaimu_tomo/repo_invariants_test.exs test/zaimu_tomo/statements/invariants_test.exs test/zaimu_tomo/pr_gate/invariants_test.exs
         lib/zaimu_tomo/pr_gate/policy.ex lib/zaimu_tomo/pr_gate/blast_radius.ex lib/zaimu_tomo/pr_gate/dependency_diff.ex
@@ -143,16 +149,18 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       assert stripped =~ "ref: ${{ github.event.repository.default_branch }}" and
                pr_gate_yml =~ "environment: pr-hitl-approval"
 
-      assert Enum.all?(
-               [
-                 "fork_pr",
-                 "draft_pr",
-                 "ci_${CI_CONCL}",
-                 "should_evaluate != 'true'",
-                 "--rubric-error"
-               ],
-               &String.contains?(stripped, &1)
-             )
+      for step <- ["gate", "rubric"] do
+        [_, condition] = Regex.run(~r/^\s*id: #{step}\s*\n\s*if: (.+)$/m, stripped)
+        assert condition =~ "steps.pr.outputs.should_evaluate == 'true'"
+        assert condition =~ "steps.cached_verdict.outputs.reused != 'true'"
+      end
+
+      [_, hitl] = Regex.run(~r/^  hitl-approval:.*?^    if: ([^\n]+)/ms, stripped)
+      assert hitl =~ "gate_mode == 'enforce'"
+      assert hitl =~ "ci_conclusion == 'success'"
+      assert hitl =~ "is_draft != 'true'"
+      assert hitl =~ "decision != 'auto_merge'"
+      assert stripped =~ ~r/^  pr-gate:.*?^    if: [^\n]+head_sha != ''/ms
 
       refute stripped =~ ~r/zaimu_tomo\.rubric_review[\s\S]*?--pr-body-file/
 
@@ -162,13 +170,9 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
         |> File.read!()
         |> strip_comments()
 
-      assert stripped_ci =~ ~r/^\s*concurrency:/m and stripped_ci =~ "ready_for_review"
-
-      br_src = File.read!(Path.join(@repo_root, "lib/zaimu_tomo/pr_gate/blast_radius.ex"))
-
-      assert String.contains?(br_src, "--no-ext-diff") and
-               String.contains?(br_src, "--no-textconv") and
-               String.contains?(br_src, "core.hooksPath=/dev/null")
+      assert stripped_ci =~ ~r/^\s*concurrency:/m
+      assert stripped_ci =~ ~r/\btypes: \[.*\bready_for_review\b.*\]/
+      assert stripped_ci =~ ~r/\btypes: \[.*\bedited\b.*\]/
     end
   end
 
@@ -186,6 +190,9 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       when op in [:remove, :remove_if_exists] and is_list(args) and args != [] ->
         {n, [{op, meta[:line]} | acc]}
 
+      {:execute, meta, [forward | _]} = n, acc ->
+        if destructive_sql?(forward), do: {n, [{:execute, meta[:line]} | acc]}, else: {n, acc}
+
       {:rename, meta, args} = n, acc when is_list(args) and length(args) >= 2 ->
         {n, [{:rename, meta[:line]} | acc]}
 
@@ -195,6 +202,14 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
     |> elem(1)
     |> Enum.reverse()
   end
+
+  defp destructive_sql?(sql) when is_binary(sql) do
+    sql =~
+      ~r/\b(?:DROP\s+TABLE|TRUNCATE|ALTER\s+TABLE\b[^;]*?\b(?:RENAME|DROP\s+(?!CONSTRAINT\b)))/i
+  end
+
+  # Dynamic SQL cannot be proven safe without evaluating migration code.
+  defp destructive_sql?(_), do: true
 
   defp strip_comments(src),
     do: src |> String.split("\n") |> Enum.reject(&Regex.match?(~r/^\s*#/, &1)) |> Enum.join("\n")

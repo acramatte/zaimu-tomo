@@ -61,27 +61,31 @@ defmodule ZaimuTomo.PrGate.DiffAssembler do
 
   defp zone_priority(path, _z), do: if(String.starts_with?(path, "test/"), do: 1, else: 0)
 
+  defp to_section(%{binary?: true, path: path}), do: %{path: path, kind: :missing_patch, text: ""}
+
   defp to_section(%{path: "assets/package-lock.json"}),
     do: %{path: "assets/package-lock.json", kind: :missing_patch, text: ""}
 
-  defp to_section(%{path: "mix.lock", patch: patch} = f) do
+  defp to_section(%{path: "mix.lock", patch: patch} = file) do
     case DependencyDiff.summarize_lockfile_patch(patch) do
       "" ->
-        missing_or_empty(f)
+        patch_section(file)
 
-      s ->
+      summary ->
         %{
           path: "mix.lock",
           kind: :lock_summary,
-          text: "--- mix.lock (summarized package version deltas)\n" <> s
+          text: "--- mix.lock (summarized package version deltas)\n" <> summary
         }
     end
   end
 
-  defp to_section(%{path: path, patch: patch}) when is_binary(patch) and patch != "",
+  defp to_section(file), do: patch_section(file)
+
+  defp patch_section(%{path: path, patch: patch}) when is_binary(patch) and patch != "",
     do: %{path: path, kind: :include, text: "--- #{path}\n#{patch}"}
 
-  defp to_section(f), do: missing_or_empty(f)
+  defp patch_section(f), do: missing_or_empty(f)
 
   defp missing_or_empty(%{path: path, additions: add, deletions: del}) when add + del > 0,
     do: %{path: path, kind: :missing_patch, text: ""}

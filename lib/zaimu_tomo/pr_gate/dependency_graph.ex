@@ -17,23 +17,58 @@ defmodule ZaimuTomo.PrGate.DependencyGraph do
   @doc "Builds a module dependency graph across all `.ex` files under `lib/`."
   @spec build_dependency_graph(Path.t(), keyword()) :: graph()
   def build_dependency_graph(repo_root \\ ".", opts \\ []) do
-    ast_graph =
-      repo_root
-      |> Path.join("lib/**/*.ex")
-      |> Path.wildcard()
-      |> Enum.sort()
-      |> Enum.reduce(%{file_to_modules: %{}, dependencies: %{}}, fn file, acc ->
-        rel = Path.relative_to(file, repo_root)
-        {mods, deps} = extract_file_modules_and_deps(file)
-        acc |> put_in([:file_to_modules, rel], mods) |> merge_module_deps(mods, deps)
-      end)
-
-    if Keyword.get(opts, :include_compiler_manifest, true) and
-         Path.expand(repo_root) == Path.expand(".") do
-      merge_compiler_manifest(ast_graph)
+    if opts[:base] && not same_lib_tree?(repo_root, opts[:base]) do
+      base_graph(repo_root, opts[:base])
     else
-      ast_graph
+      graph =
+        repo_root
+        |> Path.join("lib/**/*.ex")
+        |> Path.wildcard()
+        |> Enum.reduce(empty_graph(), fn file, acc ->
+          add_source(acc, Path.relative_to(file, repo_root), File.read!(file))
+        end)
+
+      maybe_merge_manifest(graph, repo_root, opts)
     end
+  end
+
+  defp same_lib_tree?(root, base) do
+    git!(root, ["diff", "--no-ext-diff", "--no-textconv", "--name-only", base, "--", "lib/"]) ==
+      ""
+  end
+
+  # A stacked base is untrusted. Read its blobs without checking out or compiling it.
+  defp base_graph(root, base) do
+    tree = git!(root, ["ls-tree", "-rz", base, "--", "lib/"])
+
+    for record <- String.split(tree, "\0", trim: true),
+        [info, path] = String.split(record, "\t", parts: 2),
+        String.ends_with?(path, ".ex"),
+        reduce: empty_graph() do
+      acc ->
+        [_, "blob", oid] = String.split(info)
+        add_source(acc, path, git!(root, ["cat-file", "blob", oid]))
+    end
+  end
+
+  defp git!(root, args) do
+    {out, 0} = System.cmd("git", args, cd: root)
+    out
+  end
+
+  defp empty_graph, do: %{file_to_modules: %{}, dependencies: %{}}
+
+  defp add_source(graph, path, source) do
+    ast = Code.string_to_quoted!(source, file: path, warn_on_unnecessary_quotes: false)
+    {mods, deps, _} = walk_ast(ast, {[], MapSet.new(), %{}})
+    graph |> put_in([:file_to_modules, path], Enum.reverse(mods)) |> merge_module_deps(mods, deps)
+  end
+
+  defp maybe_merge_manifest(graph, repo_root, opts) do
+    if Keyword.get(opts, :include_compiler_manifest, true) and
+         Path.expand(repo_root) == Path.expand("."),
+       do: merge_compiler_manifest(graph),
+       else: graph
   end
 
   @doc "Computes direct and hub-bounded transitive reverse dependents for `changed_files`."
@@ -130,19 +165,6 @@ defmodule ZaimuTomo.PrGate.DependencyGraph do
   end
 
   defp to_mod_name(_, _), do: []
-
-  defp extract_file_modules_and_deps(file) do
-    case file
-         |> File.read!()
-         |> Code.string_to_quoted(file: file, warn_on_unnecessary_quotes: false) do
-      {:ok, ast} ->
-        {mods, deps, _} = walk_ast(ast, {[], MapSet.new(), %{}})
-        {Enum.reverse(mods), deps}
-
-      {:error, _} ->
-        {[], MapSet.new()}
-    end
-  end
 
   defp walk_ast({:defmodule, _, [{:__aliases__, _, parts}, [do: body]]}, {mods, deps, aliases}) do
     {nested, body_deps, _} = walk_ast(body, {[], deps, %{}})

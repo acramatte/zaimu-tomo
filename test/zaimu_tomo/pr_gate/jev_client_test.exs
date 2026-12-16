@@ -77,6 +77,22 @@ defmodule ZaimuTomo.PrGate.JevClientTest do
     assert {jev.usage.input_tokens, jev.usage.output_tokens} == {620, 24}
   end
 
+  test "honors pinned model IDs and rejects errors inside successful responses" do
+    evaluator = fn model, _, _, _ ->
+      assert %{provider: :typesafe, id: "jev-99.0.1"} = model
+
+      {:ok,
+       %ReqLLM.Response{
+         id: "failed",
+         model: "jev-99.0.1",
+         context: ReqLLM.Context.new(),
+         error: :timeout
+       }}
+    end
+
+    assert {:error, :timeout} = eval_tiny(model: "jev-99.0.1", evaluator: evaluator)
+  end
+
   test "returns :missing_api_key when api_key is absent" do
     for key <- [nil, ""], do: assert({:error, :missing_api_key} == eval_tiny(api_key: key))
   end

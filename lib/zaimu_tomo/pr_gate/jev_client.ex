@@ -5,8 +5,8 @@ defmodule ZaimuTomo.PrGate.JevClient do
   """
 
   alias ZaimuTomo.PrGate.DiffAssembler
+  alias ZaimuTomo.TypeSafeClient
 
-  @default_base_url "https://api.typesafe.ai"
   @default_model "jev-latest"
   @max_diff_chars 32_000
   @max_body_chars 2_000
@@ -70,12 +70,12 @@ defmodule ZaimuTomo.PrGate.JevClient do
   @doc "Evaluates a PR's structured state and diff via `ReqLLM.evaluate/4`."
   @spec evaluate(map(), map(), keyword()) :: {:ok, map()} | {:error, term()}
   def evaluate(pr_input, facts, opts \\ []) when is_map(pr_input) and is_map(facts) do
-    case Keyword.get(opts, :api_key) do
-      key when is_binary(key) and byte_size(key) > 0 ->
-        run_eval(key, pr_input, facts, opts)
+    config =
+      opts |> Keyword.put_new(:model, @default_model) |> Keyword.put_new(:total_timeout, 30_000)
 
-      _ ->
-        {:error, :missing_api_key}
+    with {:ok, response} <-
+           TypeSafeClient.evaluate(build_state(pr_input, facts), @questions, config) do
+      parse_map(response.object, response.model, response.usage, true)
     end
   end
 
@@ -110,32 +110,6 @@ defmodule ZaimuTomo.PrGate.JevClient do
     do: parse_map(map, gk(map, :model), gk(map, :usage), false)
 
   def deserialize_assessment(_), do: {:error, :invalid_response}
-
-  defp run_eval(key, pr_in, facts, opts) do
-    model = Keyword.get(opts, :model, @default_model)
-    spec = if String.starts_with?(model, "typesafe:"), do: model, else: "typesafe:#{model}"
-    evaluator = Keyword.get(opts, :evaluator, &ReqLLM.evaluate/4)
-
-    req_opts = [
-      api_key: key,
-      base_url: Keyword.get(opts, :base_url, @default_base_url),
-      receive_timeout: Keyword.get(opts, :receive_timeout, 30_000),
-      total_timeout: Keyword.get(opts, :total_timeout, 30_000),
-      max_retries: Keyword.get(opts, :max_retries, 0),
-      req_http_options: Keyword.get(opts, :req_http_options, [])
-    ]
-
-    case evaluator.(spec, build_state(pr_in, facts), @questions, req_opts) do
-      {:ok, %ReqLLM.Response{object: a} = r} when is_map(a) ->
-        parse_map(a, r.model, r.usage, true)
-
-      {:error, reason} ->
-        {:error, classify_error(reason)}
-
-      _ ->
-        {:error, :invalid_response}
-    end
-  end
 
   defp resolve_diff_body(pr_in, facts) do
     raw = to_string(gk(pr_in, :diff_body) || "")
@@ -255,23 +229,4 @@ defmodule ZaimuTomo.PrGate.JevClient do
     }
 
   defp norm_usage(_), do: %{input_tokens: 0, output_tokens: 0, total_tokens: 0}
-
-  defp classify_error(%ReqLLM.Error.API.Timeout{}), do: :timeout
-
-  defp classify_error(%ReqLLM.Error.API.Request{status: s})
-       when is_integer(s) and s not in 200..299, do: {:http, s}
-
-  defp classify_error(%ReqLLM.Error.API.Request{cause: %ReqLLM.Error.API.Response{status: s}})
-       when is_integer(s) and s not in 200..299, do: {:http, s}
-
-  defp classify_error(%ReqLLM.Error.API.Request{cause: %ReqLLM.Error.API.Response{status: s}})
-       when s in 200..299, do: :invalid_response
-
-  defp classify_error(%ReqLLM.Error.API.Request{cause: %{reason: :timeout}}), do: :timeout
-
-  defp classify_error(%ReqLLM.Error.API.Request{cause: %{__struct__: m}})
-       when m in [Req.TransportError, Finch.TransportError, Mint.TransportError], do: :transport
-
-  defp classify_error(%ReqLLM.Error.API.Response{}), do: :invalid_response
-  defp classify_error(_), do: :request_failed
 end

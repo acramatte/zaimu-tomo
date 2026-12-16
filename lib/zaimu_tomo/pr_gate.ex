@@ -47,7 +47,7 @@ defmodule ZaimuTomo.PrGate do
           is_fork: Keyword.get(opts, :fork, false)
         })
 
-      {:ok, evaluate_pr(pr_input, Keyword.put(opts, :repo_root, repo_root))}
+      {:ok, evaluate_pr(pr_input, Keyword.merge(opts, repo_root: repo_root, base: base))}
     end
   end
 
