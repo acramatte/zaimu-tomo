@@ -33,7 +33,8 @@ config :zaimu_tomo, :mistral,
 # configuration at boot from environment variables in every environment.
 config :zaimu_tomo, :ai_workflow,
   extractor: [backend: :flm, model: "gemma4-it:e4b"],
-  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096]
+  verifier: [backend: :flm, model: "phi4-mini-it:4b", max_tokens: 4096],
+  decision: [backend: :typesafe]
 
 config :zaimu_tomo, :typesafe,
   enabled: false,
@@ -45,7 +46,16 @@ config :zaimu_tomo, :typesafe,
   total_timeout: 10_000,
   max_retries: 0
 
-config :zaimu_tomo, :clef, []
+config :zaimu_tomo, :cloudflare,
+  enabled: false,
+  account_id: nil,
+  api_token: nil,
+  base_url: "https://api.cloudflare.com/client/v4",
+  model: "clef-2",
+  review_threshold: 0.55,
+  receive_timeout: 30_000,
+  total_timeout: 10_000,
+  max_retries: 1
 
 # Durable background jobs for document processing (Oban OSS). The documents
 # queue is deliberately small: OCR + LLM runs are expensive and, in local dev

@@ -14,10 +14,18 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
   import ZaimuTomo.DocumentsFixtures
 
   setup do
+    original_workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
     original_typesafe = Application.fetch_env!(:zaimu_tomo, :typesafe)
+    original_cloudflare = Application.get_env(:zaimu_tomo, :cloudflare)
     original_langfuse = Application.get_env(:zaimu_tomo, :langfuse)
 
     Application.put_env(:zaimu_tomo, :langfuse, enabled: false, environment: "test")
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(original_workflow, :decision, backend: "typesafe")
+    )
 
     Application.put_env(:zaimu_tomo, :typesafe,
       enabled: true,
@@ -27,7 +35,14 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
     )
 
     on_exit(fn ->
+      Application.put_env(:zaimu_tomo, :ai_workflow, original_workflow)
       Application.put_env(:zaimu_tomo, :typesafe, original_typesafe)
+
+      if original_cloudflare do
+        Application.put_env(:zaimu_tomo, :cloudflare, original_cloudflare)
+      else
+        Application.delete_env(:zaimu_tomo, :cloudflare)
+      end
 
       if original_langfuse do
         Application.put_env(:zaimu_tomo, :langfuse, original_langfuse)
@@ -86,6 +101,58 @@ defmodule ZaimuTomo.TypeSafeVerificationTest do
                )
 
       refute_enqueued(worker: Worker)
+    end
+
+    test "enqueues according to Cloudflare enabled state when decision backend is cloudflare" do
+      workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+
+      Application.put_env(
+        :zaimu_tomo,
+        :ai_workflow,
+        Keyword.put(workflow, :decision, backend: "cloudflare")
+      )
+
+      Application.put_env(:zaimu_tomo, :typesafe, enabled: false)
+      Application.put_env(:zaimu_tomo, :cloudflare, enabled: false)
+
+      user = user_fixture()
+      scope = user_scope_fixture(user)
+      disabled_doc = document_fixture(scope)
+
+      assert {:ok, _content} =
+               PipelineWorker.persist_and_emit_success(
+                 disabled_doc,
+                 extracted_data(),
+                 %{"pages" => []},
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      refute_enqueued(worker: Worker)
+
+      Application.put_env(:zaimu_tomo, :cloudflare,
+        enabled: true,
+        account_id: "acct-test",
+        api_token: "cf-token"
+      )
+
+      enabled_doc = document_fixture(scope)
+
+      assert {:ok, content} =
+               PipelineWorker.persist_and_emit_success(
+                 enabled_doc,
+                 extracted_data(),
+                 %{"pages" => []},
+                 nil,
+                 "CHF",
+                 %{}
+               )
+
+      assert_enqueued(
+        worker: Worker,
+        args: %{"extracted_content_id" => content.id, "currency_hint" => "CHF"}
+      )
     end
 
     test "a failed job insert commits the extraction with an enqueue_failed shadow" do

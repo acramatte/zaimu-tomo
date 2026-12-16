@@ -16,9 +16,13 @@ defmodule ZaimuTomo.ClefClient do
 
   @default_base_url "https://api.cloudflare.com/client/v4"
   @default_model "clef-2"
-  @default_review_threshold 0.5
+  @default_review_threshold 0.55
   @default_receive_timeout 30_000
+  @default_total_timeout 10_000
   @default_max_retries 1
+  @default_retry_delay_ms 250
+  @max_retry_backoff_ms 2_000
+  @retryable_statuses [408, 429, 500, 502, 503, 504]
 
   @type config :: %{
           base_url: String.t(),
@@ -28,9 +32,50 @@ defmodule ZaimuTomo.ClefClient do
           body_model: String.t(),
           review_threshold: float(),
           receive_timeout: pos_integer(),
+          total_timeout: pos_integer(),
           max_retries: non_neg_integer(),
+          retry_delay_ms: non_neg_integer(),
           req_options: keyword()
         }
+
+  @doc """
+  Returns true when Clef is configured and enabled for shadow verification.
+
+  Honors an explicit boolean `:enabled` flag in `:zaimu_tomo, :cloudflare`, falling
+  back to whether `validate_config/0` succeeds when `:enabled` is omitted.
+  """
+  @spec enabled?() :: boolean()
+  def enabled? do
+    cfg = app_config()
+
+    case Keyword.fetch(cfg, :enabled) do
+      {:ok, enabled} when is_boolean(enabled) -> enabled
+      _unset -> match?({:ok, _cfg}, validate_config())
+    end
+  end
+
+  @doc "Returns the configured Clef model selector (defaults to `\"clef-2\"`)."
+  @spec configured_model() :: String.t()
+  def configured_model do
+    case normalize_model(Keyword.get(app_config(), :model)) do
+      {:ok, {_path_model, body_model}} -> body_model
+      {:error, _reason} -> @default_model
+    end
+  end
+
+  @doc "Returns the configured overall wall-clock timeout in milliseconds."
+  @spec total_timeout() :: pos_integer()
+  def total_timeout do
+    case parse_int_opt(
+           Keyword.get(app_config(), :total_timeout),
+           @default_total_timeout,
+           1,
+           :invalid_total_timeout
+         ) do
+      {:ok, timeout} -> timeout
+      {:error, _reason} -> @default_total_timeout
+    end
+  end
 
   @doc "Validates effective Cloudflare Clef configuration without issuing an HTTP request."
   @spec validate_config(keyword()) :: {:ok, config()} | {:error, atom()}
@@ -50,10 +95,13 @@ defmodule ZaimuTomo.ClefClient do
     * `:api_token` — Cloudflare Workers AI Bearer token (or `CLOUDFLARE_API_TOKEN`).
     * `:model` — model selector or full Workers AI ID (`"clef-2"`,
       `"@cf/cloudflare/clef-2"`, `"clef"`, `"clef-flash"`).
-    * `:review_threshold` — `0.0..1.0` error probability threshold (default `0.5`).
-    * `:receive_timeout` — HTTP receive timeout in ms (default `30_000`).
+    * `:review_threshold` — `0.0..1.0` error probability threshold (default `0.55`).
+    * `:receive_timeout` — per-attempt HTTP receive timeout in ms (default `30_000`).
+    * `:total_timeout` — overall wall-clock budget across all attempts and retry
+      delays in ms (default `10_000`).
     * `:max_retries` — transient retry count (default `1`).
-    * `:images` — optional list of embedded base64 image data URIs (up to 32 for Clef 2).
+    * `:retry_delay_ms` — base retry backoff in ms when no `Retry-After` header
+      is sent (default `250`).
     * `:req_options` — extra `Req` options (e.g. `plug: {Req.Test, stub}`).
   """
   @spec verify_extraction(
@@ -69,7 +117,7 @@ defmodule ZaimuTomo.ClefClient do
     with {:ok, cfg} <- resolve_config(opts),
          {:ok, %{state: state, questions: questions, field_by_question: field_by_question}} <-
            TypeSafeClient.verification_payload(markdown, extracted_data, currency_hint),
-         payload = build_payload(cfg.body_model, state, questions, opts),
+         payload = build_payload(cfg.body_model, state, questions),
          {:ok, body} <- post_request(cfg, payload),
          {:ok, probabilities} <- parse_probabilities(body, questions, field_by_question) do
       model = response_model(body, cfg.body_model)
@@ -87,6 +135,15 @@ defmodule ZaimuTomo.ClefClient do
 
   def verify_extraction(_markdown, _extracted_data, _currency_hint, _opts),
     do: {:error, :invalid_input}
+
+  @doc """
+  Formats a `{:cloudflare_error, codes}` reason as a stable, body-free class:
+  `"cloudflare_error"` when Cloudflare sent no numeric codes, else
+  `"cloudflare_error:<codes>"`.
+  """
+  @spec error_class([integer()]) :: String.t()
+  def error_class([]), do: "cloudflare_error"
+  def error_class(codes) when is_list(codes), do: "cloudflare_error:" <> Enum.join(codes, ",")
 
   @doc "Normalizes a Clef model selector or full Workers AI ID into `{path_model, body_model}`."
   @spec normalize_model(String.t() | nil) :: {:ok, {String.t(), String.t()}} | {:error, atom()}
@@ -135,12 +192,26 @@ defmodule ZaimuTomo.ClefClient do
              1,
              :invalid_receive_timeout
            ),
+         {:ok, total_timeout} <-
+           parse_int_opt(
+             Keyword.get(merged, :total_timeout),
+             @default_total_timeout,
+             1,
+             :invalid_total_timeout
+           ),
          {:ok, max_retries} <-
            parse_int_opt(
              Keyword.get(merged, :max_retries),
              @default_max_retries,
              0,
              :invalid_max_retries
+           ),
+         {:ok, retry_delay_ms} <-
+           parse_int_opt(
+             Keyword.get(merged, :retry_delay_ms),
+             @default_retry_delay_ms,
+             0,
+             :invalid_retry_delay_ms
            ) do
       {:ok,
        %{
@@ -151,72 +222,175 @@ defmodule ZaimuTomo.ClefClient do
          body_model: body_model,
          review_threshold: threshold,
          receive_timeout: receive_timeout,
+         total_timeout: total_timeout,
          max_retries: max_retries,
+         retry_delay_ms: retry_delay_ms,
          req_options: Keyword.get(merged, :req_options, [])
        }}
     end
   end
 
-  defp build_payload(body_model, state, questions, opts) do
-    payload = %{
+  defp build_payload(body_model, state, questions) do
+    %{
       "model" => body_model,
       "state" => state,
       "questions" => encode_questions(questions)
     }
-
-    case Keyword.get(opts, :images) do
-      images when is_list(images) and images != [] -> Map.put(payload, "images", images)
-      _none -> payload
-    end
   end
 
   defp encode_questions(questions) do
     Map.new(questions, fn {id, spec} ->
-      encoded =
-        %{
-          "type" => encode_question_type(Map.fetch!(spec, :type)),
-          "instructions" => Map.fetch!(spec, :instructions)
-        }
-        |> maybe_put_criteria(Map.get(spec, :criteria))
+      # The shared questions are all `:boolean` with `true`/`false` criteria.
+      :boolean = Map.fetch!(spec, :type)
 
-      {id, encoded}
+      {id,
+       %{
+         "type" => "noul",
+         "instructions" => Map.fetch!(spec, :instructions),
+         "criteria" => Map.new(Map.fetch!(spec, :criteria), fn {k, v} -> {to_string(k), v} end)
+       }}
     end)
   end
 
-  defp encode_question_type(:boolean), do: "noul"
-  defp encode_question_type(:noul), do: "noul"
-  defp encode_question_type(type) when is_binary(type), do: type
-
-  defp maybe_put_criteria(encoded, nil), do: encoded
-
-  defp maybe_put_criteria(encoded, criteria) when is_map(criteria) do
-    stringified =
-      Map.new(criteria, fn
-        {k, v} when is_atom(k) -> {Atom.to_string(k), v}
-        {k, v} -> {k, v}
-      end)
-
-    Map.put(encoded, "criteria", stringified)
-  end
-
-  defp maybe_put_criteria(encoded, criteria) when is_list(criteria),
-    do: Map.put(encoded, "criteria", criteria)
-
+  # `receive_timeout` bounds each socket read, not the call: a 200 whose body
+  # trickles in, a slow connect, or a pool checkout can each run past the
+  # budget. As in ReqLLM's TimeoutBudget, the attempts run in a task the caller
+  # stops at the deadline, so the call ends near `total_timeout` whatever the
+  # transport does. Task.async keeps `$callers`, so Req.Test stubs still apply.
   defp post_request(cfg, payload) do
     url = "#{cfg.base_url}/accounts/#{URI.encode(cfg.account_id)}/ai/run/#{cfg.path_model}"
+    deadline_ms = System.monotonic_time(:millisecond) + cfg.total_timeout
 
-    req_opts =
-      Keyword.merge(cfg.req_options,
-        json: payload,
-        headers: [{"authorization", "Bearer #{cfg.api_token}"}],
-        receive_timeout: cfg.receive_timeout,
-        retry: if(cfg.max_retries == 0, do: false, else: :transient),
-        max_retries: cfg.max_retries
+    task = Task.async(fn -> run_attempts(url, cfg, payload, deadline_ms) end)
+
+    case Task.yield(task, cfg.total_timeout) || Task.shutdown(task, :brutal_kill) do
+      {:ok, {:returned, result}} -> result
+      {:ok, {:raised, kind, reason, stacktrace}} -> :erlang.raise(kind, reason, stacktrace)
+      {:exit, reason} -> exit(reason)
+      nil -> {:error, :timeout}
+    end
+  end
+
+  # A crash is re-raised in the caller with its stacktrace instead of reaching
+  # the linked caller as an exit signal.
+  defp run_attempts(url, cfg, payload, deadline_ms) do
+    {:returned, do_post_with_budget(url, cfg, payload, 0, deadline_ms)}
+  catch
+    kind, reason -> {:raised, kind, reason, __STACKTRACE__}
+  end
+
+  defp do_post_with_budget(url, cfg, payload, attempt, deadline_ms) do
+    remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
+
+    if remaining_ms <= 0 do
+      {:error, :timeout}
+    else
+      req_opts =
+        Keyword.merge(cfg.req_options,
+          json: payload,
+          headers: [{"authorization", "Bearer #{cfg.api_token}"}],
+          receive_timeout: min(cfg.receive_timeout, remaining_ms),
+          # Fixed per config: Req starts a Finch pool for each distinct
+          # connect_options, so the per-attempt remaining budget would leak pools.
+          connect_options: [timeout: cfg.total_timeout],
+          retry: false
+        )
+
+      result = Req.post(url, req_opts)
+      maybe_retry_within_budget(result, url, cfg, payload, attempt, deadline_ms)
+    end
+  end
+
+  defp maybe_retry_within_budget(result, url, cfg, payload, attempt, deadline_ms) do
+    if attempt < cfg.max_retries and retryable_result?(result) do
+      delay_ms = retry_delay_ms(result, attempt, cfg.retry_delay_ms)
+      remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
+
+      retry_if_within_budget(
+        result,
+        url,
+        cfg,
+        payload,
+        attempt,
+        deadline_ms,
+        delay_ms,
+        remaining_ms
       )
+    else
+      decode_response(result)
+    end
+  end
 
-    url
-    |> Req.post(req_opts)
-    |> decode_response()
+  defp retry_if_within_budget(
+         _result,
+         url,
+         cfg,
+         payload,
+         attempt,
+         deadline_ms,
+         delay_ms,
+         remaining_ms
+       )
+       when delay_ms < remaining_ms do
+    if delay_ms > 0, do: Process.sleep(delay_ms)
+    do_post_with_budget(url, cfg, payload, attempt + 1, deadline_ms)
+  end
+
+  defp retry_if_within_budget(
+         result,
+         _url,
+         _cfg,
+         _payload,
+         _attempt,
+         _deadline_ms,
+         _delay_ms,
+         _remaining_ms
+       ) do
+    decode_response(result)
+  end
+
+  defp retryable_result?({:ok, %Req.Response{status: status}})
+       when status in @retryable_statuses,
+       do: true
+
+  defp retryable_result?({:error, %Req.TransportError{}}), do: true
+  defp retryable_result?(_other), do: false
+
+  defp retry_delay_ms({:ok, %Req.Response{} = response}, attempt, base_delay_ms) do
+    case parse_retry_after_ms(Req.Response.get_header(response, "retry-after")) do
+      {:ok, ms} -> ms
+      :error -> backoff_delay_ms(attempt, base_delay_ms)
+    end
+  end
+
+  defp retry_delay_ms(_result, attempt, base_delay_ms),
+    do: backoff_delay_ms(attempt, base_delay_ms)
+
+  defp backoff_delay_ms(_attempt, 0), do: 0
+
+  defp backoff_delay_ms(attempt, base_delay_ms) do
+    min(base_delay_ms * Integer.pow(2, attempt), @max_retry_backoff_ms)
+  end
+
+  # Retry-After is delay-seconds or an HTTP-date; a date already past means
+  # retry now.
+  defp parse_retry_after_ms([raw | _rest]) when is_binary(raw) do
+    trimmed = String.trim(raw)
+
+    case Integer.parse(trimmed) do
+      {seconds, ""} when seconds >= 0 -> {:ok, seconds * 1_000}
+      {_seconds, _rest} -> :error
+      :error -> parse_retry_after_date_ms(trimmed)
+    end
+  end
+
+  defp parse_retry_after_ms(_headers), do: :error
+
+  defp parse_retry_after_date_ms(raw) do
+    case Req.Utils.parse_http_date(raw) do
+      {:ok, retry_at} -> {:ok, max(DateTime.diff(retry_at, DateTime.utc_now(), :millisecond), 0)}
+      {:error, _reason} -> :error
+    end
   end
 
   defp decode_response({:ok, %Req.Response{status: status, body: body}})
@@ -324,5 +498,5 @@ defmodule ZaimuTomo.ClefClient do
 
   defp parse_int_opt(_val, _default, _min, error), do: {:error, error}
 
-  defp app_config, do: Application.get_env(:zaimu_tomo, :clef, [])
+  defp app_config, do: Application.get_env(:zaimu_tomo, :cloudflare, [])
 end

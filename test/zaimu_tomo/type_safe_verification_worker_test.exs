@@ -17,11 +17,19 @@ defmodule ZaimuTomo.TypeSafeVerificationWorkerTest do
   import ZaimuTomo.ReviewFixtures
 
   setup do
+    original_workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
     original_config = Application.fetch_env!(:zaimu_tomo, :typesafe)
+    original_cloudflare = Application.get_env(:zaimu_tomo, :cloudflare)
     original_langfuse = Application.get_env(:zaimu_tomo, :langfuse)
     test_pid = self()
 
     Application.put_env(:zaimu_tomo, :langfuse, enabled: false, environment: "test")
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(original_workflow, :decision, backend: "typesafe")
+    )
 
     Application.put_env(:zaimu_tomo, :typesafe,
       enabled: true,
@@ -51,7 +59,14 @@ defmodule ZaimuTomo.TypeSafeVerificationWorkerTest do
     )
 
     on_exit(fn ->
+      Application.put_env(:zaimu_tomo, :ai_workflow, original_workflow)
       Application.put_env(:zaimu_tomo, :typesafe, original_config)
+
+      if original_cloudflare do
+        Application.put_env(:zaimu_tomo, :cloudflare, original_cloudflare)
+      else
+        Application.delete_env(:zaimu_tomo, :cloudflare)
+      end
 
       if original_langfuse do
         Application.put_env(:zaimu_tomo, :langfuse, original_langfuse)
@@ -263,6 +278,218 @@ defmodule ZaimuTomo.TypeSafeVerificationWorkerTest do
 
     ["00", enqueued_trace_id, _span_id, _flags] = String.split(job.args["traceparent"], "-")
     assert_received {:inside_trace_id, ^enqueued_trace_id}
+  end
+
+  test "dispatches through Cloudflare Clef-2 when decision backend is cloudflare" do
+    stub = :clef_shadow_worker_ok
+    Req.Test.set_req_test_to_shared(%{})
+
+    workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(workflow, :decision, backend: "cloudflare")
+    )
+
+    Application.put_env(:zaimu_tomo, :typesafe, enabled: false)
+
+    Application.put_env(:zaimu_tomo, :cloudflare,
+      enabled: true,
+      base_url: "https://api.cloudflare.test/client/v4",
+      account_id: "acct-worker",
+      api_token: "cf-worker-token",
+      model: "clef-2",
+      review_threshold: 0.55,
+      max_retries: 0,
+      req_options: [plug: {Req.Test, stub}]
+    )
+
+    Req.Test.expect(stub, fn conn ->
+      assert conn.request_path == "/client/v4/accounts/acct-worker/ai/run/@cf/cloudflare/clef-2"
+      req = conn |> Req.Test.raw_body() |> Jason.decode!()
+      assert req["model"] == "clef-2"
+
+      answers =
+        Map.new(req["questions"], fn {id, _spec} ->
+          prob = if id == "amount_supported", do: 0.30, else: 0.96
+          {id, %{"type" => "noul", "noul" => prob}}
+        end)
+
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        200,
+        Jason.encode!(%{
+          "success" => true,
+          "result" => %{
+            "model" => "clef-2",
+            "answers" => answers,
+            "usage" => %{"input_tokens" => 310, "output_tokens" => 0}
+          },
+          "errors" => [],
+          "messages" => []
+        })
+      )
+    end)
+
+    extracted_content = extracted_content_fixture_with_markdown()
+
+    assert :ok =
+             perform_job(Worker, %{
+               extracted_content_id: extracted_content.id,
+               currency_hint: "CHF",
+               traceparent: nil
+             })
+
+    updated = ExtractedContentContext.get_by_id(extracted_content.id)
+    shadow = updated.analysis["verification"]["typesafe_shadow"]
+
+    assert shadow["status"] == "needs_review"
+    assert shadow["model"] == "clef-2"
+    assert shadow["review_threshold"] == 0.55
+    assert shadow["field_issues"] == "amount_to_pay_cents"
+    assert shadow["max_error_probability"] == 0.7
+  end
+
+  test "formats Cloudflare API error codes cleanly and no-ops when Cloudflare is disabled" do
+    stub = :clef_shadow_worker_err
+    Req.Test.set_req_test_to_shared(%{})
+
+    workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(workflow, :decision, backend: "cloudflare")
+    )
+
+    Application.put_env(:zaimu_tomo, :typesafe, enabled: false)
+
+    Application.put_env(:zaimu_tomo, :cloudflare,
+      enabled: true,
+      base_url: "https://api.cloudflare.test/client/v4",
+      account_id: "acct-worker",
+      api_token: "cf-worker-token",
+      max_retries: 0,
+      req_options: [plug: {Req.Test, stub}]
+    )
+
+    Req.Test.expect(stub, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(
+        200,
+        Jason.encode!(%{
+          "success" => false,
+          "errors" => [%{"code" => 5006, "message" => "invalid model"}]
+        })
+      )
+    end)
+
+    extracted_content = extracted_content_fixture_with_markdown()
+
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 perform_job(Worker, %{
+                   extracted_content_id: extracted_content.id,
+                   currency_hint: "CHF",
+                   traceparent: nil
+                 })
+      end)
+
+    assert log =~ "class=cloudflare_error:5006"
+
+    updated = ExtractedContentContext.get_by_id(extracted_content.id)
+
+    assert updated.analysis["verification"]["typesafe_shadow"] == %{
+             "status" => "verification_failed",
+             "error" => "cloudflare_error:5006"
+           }
+
+    # Disabled Cloudflare leaves the row untouched without issuing HTTP calls.
+    Application.put_env(:zaimu_tomo, :cloudflare, enabled: false)
+    untouched = extracted_content_fixture_with_markdown()
+
+    assert :ok =
+             perform_job(Worker, %{
+               extracted_content_id: untouched.id,
+               currency_hint: "CHF",
+               traceparent: nil
+             })
+
+    reloaded = ExtractedContentContext.get_by_id(untouched.id)
+    refute Map.has_key?(reloaded.analysis["verification"], "typesafe_shadow")
+  end
+
+  test "a Clef body trickling past total_timeout persists a fail-open timeout shadow" do
+    # Every chunk lands well inside receive_timeout; the full body takes ~2.4 s.
+    base_url =
+      ZaimuTomo.TrickleBodyPlug.start!(
+        &start_supervised!/1,
+        %{"success" => true, "result" => %{"model" => "clef-2", "answers" => %{}}},
+        chunks: 8,
+        interval_ms: 300
+      )
+
+    workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(workflow, :decision, backend: "cloudflare")
+    )
+
+    Application.put_env(:zaimu_tomo, :typesafe, enabled: false)
+
+    Application.put_env(:zaimu_tomo, :cloudflare,
+      enabled: true,
+      base_url: base_url,
+      account_id: "acct-worker",
+      api_token: "cf-worker-token",
+      receive_timeout: 5_000,
+      total_timeout: 400,
+      max_retries: 1
+    )
+
+    extracted_content = extracted_content_fixture_with_markdown()
+    started_ms = System.monotonic_time(:millisecond)
+
+    log =
+      capture_log(fn ->
+        assert :ok =
+                 perform_job(Worker, %{
+                   extracted_content_id: extracted_content.id,
+                   currency_hint: "CHF",
+                   traceparent: nil
+                 })
+      end)
+
+    assert System.monotonic_time(:millisecond) - started_ms < 1_200
+    assert log =~ "Shadow verification failed class=timeout"
+
+    updated = ExtractedContentContext.get_by_id(extracted_content.id)
+
+    assert updated.analysis["verification"]["typesafe_shadow"] == %{
+             "status" => "verification_failed",
+             "error" => "timeout"
+           }
+  end
+
+  test "timeout/1 caps execution based on the active backend total_timeout" do
+    assert Worker.timeout(%Oban.Job{}) == 250 + :timer.seconds(15)
+
+    workflow = Application.fetch_env!(:zaimu_tomo, :ai_workflow)
+
+    Application.put_env(
+      :zaimu_tomo,
+      :ai_workflow,
+      Keyword.put(workflow, :decision, backend: "cloudflare")
+    )
+
+    Application.put_env(:zaimu_tomo, :cloudflare, total_timeout: 4_000)
+    assert Worker.timeout(%Oban.Job{}) == 4_000 + :timer.seconds(15)
   end
 
   defp extracted_content_fixture_with_markdown(markdown \\ "Invoice total: CHF 42.00") do

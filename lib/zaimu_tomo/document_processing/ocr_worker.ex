@@ -279,7 +279,7 @@ defmodule ZaimuTomo.DocumentProcessing.Worker do
   # error is contained here: a raised exception rolls back the whole terminal
   # write and surfaces to the durable OCRJob for retry.
   defp enqueue_typesafe_shadow(content, currency_hint) when is_binary(currency_hint) do
-    if ZaimuTomo.TypeSafeClient.enabled?() do
+    if ZaimuTomo.TypeSafeVerification.enabled?() do
       Repo.query!("SAVEPOINT typesafe_enqueue")
 
       case ZaimuTomo.TypeSafeVerification.enqueue(%{

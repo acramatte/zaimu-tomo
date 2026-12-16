@@ -220,7 +220,7 @@ defmodule ZaimuTomoWeb.DocumentLive.Show do
               <details class="quality-check-details" style="margin-top:10px">
                 <summary>View independent check</summary>
                 <div class="detail-row" style="margin-top:10px">
-                  <div class="name muted">Jev result</div>
+                  <div class="name muted">Result</div>
                   <div>{typesafe_status_label(@typesafe_shadow["status"])}</div>
                 </div>
                 <div :if={@typesafe_shadow["model"]} class="detail-row">

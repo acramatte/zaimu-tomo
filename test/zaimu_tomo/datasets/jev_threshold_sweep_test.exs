@@ -731,14 +731,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
   @tag :tmp_dir
   test "replays canonical records against Cloudflare Clef 2 when provider is cloudflare and validates config",
        %{tmp_dir: tmp_dir} do
-    original = Application.get_env(:zaimu_tomo, :clef)
+    original = Application.get_env(:zaimu_tomo, :cloudflare)
     stub = __MODULE__.ClefStub
 
     on_exit(fn ->
       if original do
-        Application.put_env(:zaimu_tomo, :clef, original)
+        Application.put_env(:zaimu_tomo, :cloudflare, original)
       else
-        Application.delete_env(:zaimu_tomo, :clef)
+        Application.delete_env(:zaimu_tomo, :cloudflare)
       end
     end)
 
@@ -764,7 +764,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     write_jsonl(canonical_path, records)
 
     # Missing credentials fail fast before issuing requests
-    Application.put_env(:zaimu_tomo, :clef, [])
+    Application.put_env(:zaimu_tomo, :cloudflare, [])
 
     assert {:error, {:cloudflare_not_configured, :missing_account_id}} =
              JevThresholdSweep.sweep(input: canonical_path, replay: true, provider: "cloudflare")
@@ -773,7 +773,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
              JevThresholdSweep.sweep(input: canonical_path, replay: true, provider: "bogus")
 
     # Configured Cloudflare Clef-2 replays cleanly and saves offline JSONL
-    Application.put_env(:zaimu_tomo, :clef,
+    Application.put_env(:zaimu_tomo, :cloudflare,
       base_url: "https://api.cloudflare.test/client/v4",
       account_id: "acct-sweep",
       api_token: "cf-sweep-token",
