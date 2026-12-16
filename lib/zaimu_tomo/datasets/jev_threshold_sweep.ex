@@ -18,9 +18,11 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   """
 
   alias ZaimuTomo.ClefClient
+  alias ZaimuTomo.Datasets.DocumentSource
   alias ZaimuTomo.Datasets.Exporters
+  alias ZaimuTomo.DecisionClient
+  alias ZaimuTomo.DecisionSpec
   alias ZaimuTomo.Storage
-  alias ZaimuTomo.TypeSafeClient
 
   @invoice_fields ~w(amount_to_pay_cents currency invoice_date invoice_number issuer reason_for_payment)
   @valid_splits ~w(train validation test)
@@ -76,11 +78,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         }
 
   @type replay_summary :: %{
-          attempted: non_neg_integer(),
-          succeeded: non_neg_integer(),
-          failed: non_neg_integer(),
-          error_counts: %{String.t() => non_neg_integer()},
-          saved_path: String.t() | nil
+          required(:attempted) => non_neg_integer(),
+          required(:succeeded) => non_neg_integer(),
+          required(:failed) => non_neg_integer(),
+          required(:error_counts) => %{String.t() => non_neg_integer()},
+          required(:saved_path) => String.t() | nil,
+          optional(:document_skips) => %{atom() => non_neg_integer()}
         }
 
   @type report :: %{
@@ -124,21 +127,32 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     * `:version` — dataset version tag (required when `:from_s3` is `true`).
     * `:splits` — optional list of split names (`"train"`, `"validation"`, `"test"`)
       to include; omit or pass `:all` to evaluate all splits.
-    * `:prompt_version` — optional Jev prompt version filter (e.g. `"v2"`,
-      `"unversioned"`, comma-separated lowercase tags, or list); omit or pass
-      `:all` / `"all"` to include all prompt versions.
+    * `:prompt_version` — optional prompt version filter (e.g. `"v2"`,
+      `"v2-doc"`, `"v2-doc-ocr"`, `"unversioned"`, comma-separated tags, or list);
+      omit or pass `:all` / `"all"` to include all prompt versions.
     * `:thresholds` — optional list of candidate thresholds in `0.0..1.0`.
     * `:focus_threshold` — optional threshold in `0.0..1.0` used for per-field
       metrics and FN/FP diagnostics (defaults to the best F2 threshold).
     * `:case_limit` — maximum FN and FP examples included in the report (default `15`).
     * `:replay` — when `true`, re-evaluates eligible records live via
-      `ZaimuTomo.TypeSafeClient.verify_extraction/4` before sweeping.
-    * `:model` — optional TypeSafe model override when `:replay` is `true`.
+      `ZaimuTomo.DecisionClient` before sweeping.
+    * `:provider` — decision provider when `:replay` is `true` (`:typesafe`,
+      `:cloudflare`, `:google`, `:openrouter`, `:openai`).
+    * `:model` — optional model override when `:replay` is `true`.
+    * `:input_mode` — `:ocr` (default), `:pdf`, `:pdf_ocr`, `:image`, or `:image_ocr`.
+    * `:documents_dir` — local directory containing PDF/image documents when
+      `:input_mode` is not `:ocr`.
+    * `:documents_from_s3` — read PDF/image documents from S3 when `:input_mode`
+      is not `:ocr`.
+    * `:image_resolution` — optional `:low | :medium | :high` passed for image modes.
+    * `:include_ocr_unfaithful` — include `ocr_faithful: false` rows (default `false`).
+    * `:base_url`, `:zdr`, `:review_threshold`, `:receive_timeout`, `:total_timeout`,
+      `:max_retries`, `:req_http_options` — optional client overrides during replay.
     * `:concurrency` — parallel replay workers (`1..16`, default `4`).
     * `:save_replay` — optional local path to save the replayed JSONL records so
       subsequent sweeps can run offline without additional API calls.
-    * `:replay_fun` — optional 3-arity evaluator function `(markdown, candidate, currency_hint)`
-      used in tests instead of calling the live TypeSafe API.
+    * `:replay_fun` — optional 3-arity evaluator function used in tests instead
+      of calling live decision providers.
     * `:output_json` — optional local file path to write the JSON report.
   """
   @spec sweep(keyword()) :: {:ok, report()} | {:error, term()}
@@ -155,9 +169,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   """
   @spec evaluate_records([map()], keyword()) :: {:ok, report()} | {:error, term()}
   def evaluate_records(records, opts \\ []) when is_list(records) and is_list(opts) do
+    include_ocr_unfaithful? = Keyword.get(opts, :include_ocr_unfaithful, false) == true
+
     with {:ok, splits_filter} <- normalize_splits(Keyword.get(opts, :splits)),
          {:ok, prompt_version_filter} <-
            normalize_prompt_versions(Keyword.get(opts, :prompt_version)),
+         {:ok, input_mode} <- DecisionSpec.normalize_input_mode(Keyword.get(opts, :input_mode)),
          {:ok, thresholds} <- normalize_thresholds(Keyword.get(opts, :thresholds)),
          {:ok, focus_override} <- normalize_focus_threshold(Keyword.get(opts, :focus_threshold)),
          {:ok, case_limit} <-
@@ -165,9 +182,17 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          {:ok, concurrency} <-
            normalize_concurrency(Keyword.get(opts, :concurrency, @default_replay_concurrency)),
          {:ok, records, replay_summary} <-
-           maybe_replay_records(records, splits_filter, prompt_version_filter, concurrency, opts),
+           maybe_replay_records(
+             records,
+             splits_filter,
+             prompt_version_filter,
+             input_mode,
+             include_ocr_unfaithful?,
+             concurrency,
+             opts
+           ),
          {samples, skipped, available_versions} =
-           extract_samples(records, splits_filter, prompt_version_filter),
+           extract_samples(records, splits_filter, prompt_version_filter, include_ocr_unfaithful?),
          :ok <-
            check_prompt_version_matches(
              samples,
@@ -246,22 +271,61 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   # --- Live replay ---
 
-  defp maybe_replay_records(records, splits_filter, prompt_version_filter, concurrency, opts) do
+  defp maybe_replay_records(
+         records,
+         splits_filter,
+         prompt_version_filter,
+         input_mode,
+         include_ocr_unfaithful?,
+         concurrency,
+         opts
+       ) do
     if Keyword.get(opts, :replay, false) do
-      run_replay(records, splits_filter, prompt_version_filter, concurrency, opts)
+      run_replay(
+        records,
+        splits_filter,
+        prompt_version_filter,
+        input_mode,
+        include_ocr_unfaithful?,
+        concurrency,
+        opts
+      )
     else
       {:ok, records, nil}
     end
   end
 
-  defp run_replay(records, splits_filter, prompt_version_filter, concurrency, opts) do
-    with {:ok, replay_fun} <- resolve_replay_fun(prompt_version_filter, opts) do
+  defp run_replay(
+         records,
+         splits_filter,
+         prompt_version_filter,
+         input_mode,
+         include_ocr_unfaithful?,
+         concurrency,
+         opts
+       ) do
+    with {:ok, replay_fun} <- resolve_replay_fun(prompt_version_filter, input_mode, opts) do
+      doc_opts = [
+        input_mode: input_mode,
+        documents_dir: Keyword.get(opts, :documents_dir),
+        documents_from_s3: Keyword.get(opts, :documents_from_s3, false)
+      ]
+
+      task_timeout = replay_task_timeout(opts)
+
       results =
         records
         |> Task.async_stream(
-          &replay_record(&1, splits_filter, replay_fun),
+          &replay_record(
+            &1,
+            splits_filter,
+            input_mode,
+            include_ocr_unfaithful?,
+            replay_fun,
+            doc_opts
+          ),
           max_concurrency: concurrency,
-          timeout: @replay_task_timeout_ms,
+          timeout: task_timeout,
           ordered: true,
           on_timeout: :kill_task
         )
@@ -277,15 +341,27 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp resolve_replay_fun(prompt_version_filter, opts) do
+  defp replay_task_timeout(opts) do
+    case Keyword.get(opts, :total_timeout) do
+      val when is_integer(val) and val > 0 -> max(@replay_task_timeout_ms, val + 15_000)
+      _other -> @replay_task_timeout_ms + 15_000
+    end
+  end
+
+  defp resolve_replay_fun(prompt_version_filter, input_mode, opts) do
     case Keyword.get(opts, :replay_fun) do
       fun when is_function(fun, 3) ->
-        {:ok, fun}
+        with :ok <- validate_document_source_opts(input_mode, opts) do
+          {:ok, fun}
+        end
 
       nil ->
-        with :ok <- check_live_replay_prompt_version(prompt_version_filter),
-             {:ok, provider} <- normalize_replay_provider(Keyword.get(opts, :provider)) do
-          build_live_replay_fun(provider, Keyword.get(opts, :model))
+        with :ok <- check_live_replay_prompt_version(prompt_version_filter, input_mode),
+             {:ok, provider} <- normalize_replay_provider(Keyword.get(opts, :provider)),
+             client_opts = build_client_opts(input_mode, opts),
+             :ok <- validate_replay_client_config(provider, client_opts),
+             :ok <- validate_document_source_opts(input_mode, opts) do
+          {:ok, build_live_replay_fun(provider, input_mode, client_opts)}
         end
 
       other ->
@@ -295,26 +371,13 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   @doc false
   @spec normalize_replay_provider(term()) ::
-          {:ok, :typesafe | :cloudflare} | {:error, {:invalid_provider, term()}}
-  def normalize_replay_provider(nil), do: {:ok, :typesafe}
-  def normalize_replay_provider(:typesafe), do: {:ok, :typesafe}
-  def normalize_replay_provider(:cloudflare), do: {:ok, :cloudflare}
+          {:ok, DecisionClient.provider()} | {:error, {:invalid_provider, term()}}
+  def normalize_replay_provider(provider), do: DecisionClient.normalize_provider(provider)
 
-  def normalize_replay_provider(provider) when is_binary(provider) do
-    case String.downcase(String.trim(provider)) do
-      "" -> {:ok, :typesafe}
-      "typesafe" -> {:ok, :typesafe}
-      "cloudflare" -> {:ok, :cloudflare}
-      other -> {:error, {:invalid_provider, other}}
-    end
-  end
+  defp check_live_replay_prompt_version(:all, _input_mode), do: :ok
 
-  def normalize_replay_provider(other), do: {:error, {:invalid_provider, other}}
-
-  defp check_live_replay_prompt_version(:all), do: :ok
-
-  defp check_live_replay_prompt_version(allowed) when is_list(allowed) do
-    current = TypeSafeClient.prompt_version()
+  defp check_live_replay_prompt_version(allowed, input_mode) when is_list(allowed) do
+    current = DecisionSpec.prompt_version(input_mode)
 
     if current in allowed do
       :ok
@@ -323,45 +386,109 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp build_live_replay_fun(:typesafe, model_override) do
-    if TypeSafeClient.enabled?() do
-      overrides =
-        if is_binary(model_override) and model_override != "",
-          do: [model: model_override],
-          else: []
+  defp build_client_opts(input_mode, opts) do
+    client_keys = [
+      :api_key,
+      :zdr,
+      :image_resolution,
+      :review_threshold,
+      :receive_timeout,
+      :total_timeout,
+      :max_retries,
+      :req_http_options
+    ]
 
-      {:ok,
-       fn markdown, candidate, currency_hint ->
-         TypeSafeClient.verify_extraction(markdown, candidate, currency_hint, overrides)
-       end}
-    else
-      {:error, :typesafe_not_configured}
+    [input_mode: input_mode]
+    |> maybe_put_non_blank(:model, Keyword.get(opts, :model))
+    |> maybe_put_non_blank(:base_url, Keyword.get(opts, :base_url))
+    |> merge_present_opts(opts, client_keys)
+  end
+
+  defp maybe_put_non_blank(acc, key, val) when is_binary(val) do
+    trimmed = String.trim(val)
+    if trimmed == "", do: acc, else: Keyword.put(acc, key, trimmed)
+  end
+
+  defp maybe_put_non_blank(acc, _key, _val), do: acc
+
+  defp merge_present_opts(acc, opts, keys) do
+    Enum.reduce(keys, acc, fn key, inner_acc ->
+      case Keyword.fetch(opts, key) do
+        {:ok, val} when not is_nil(val) -> Keyword.put(inner_acc, key, val)
+        _other -> inner_acc
+      end
+    end)
+  end
+
+  defp validate_replay_client_config(provider, client_opts) do
+    case DecisionClient.validate_config(provider, client_opts) do
+      :ok -> :ok
+      {:error, reason} -> {:error, map_replay_config_error(provider, reason)}
     end
   end
 
-  defp build_live_replay_fun(:cloudflare, model_override) do
-    overrides =
-      if is_binary(model_override) and model_override != "",
-        do: [model: model_override],
-        else: []
+  defp map_replay_config_error(:typesafe, reason) when reason in [:disabled, :missing_api_key],
+    do: :typesafe_not_configured
 
-    case ClefClient.validate_config(overrides) do
-      {:ok, _cfg} ->
-        {:ok,
-         fn markdown, candidate, currency_hint ->
-           ClefClient.verify_extraction(markdown, candidate, currency_hint, overrides)
-         end}
+  defp map_replay_config_error(:cloudflare, reason)
+       when reason in [:missing_account_id, :missing_api_token],
+       do: {:cloudflare_not_configured, reason}
 
-      {:error, reason} when reason in [:missing_account_id, :missing_api_token] ->
-        {:error, {:cloudflare_not_configured, reason}}
+  defp map_replay_config_error(_provider, reason), do: reason
 
-      {:error, reason} ->
-        {:error, reason}
+  defp validate_document_source_opts(:ocr, _opts), do: :ok
+
+  defp validate_document_source_opts(_doc_mode, opts) do
+    dir = Keyword.get(opts, :documents_dir)
+    from_s3 = Keyword.get(opts, :documents_from_s3, false) == true
+
+    cond do
+      is_binary(dir) and String.trim(dir) != "" ->
+        if File.dir?(dir), do: :ok, else: {:error, {:documents_dir_not_found, dir}}
+
+      from_s3 ->
+        :ok
+
+      true ->
+        {:error, :missing_document_source}
     end
   end
 
-  defp replay_record(record, splits_filter, replay_fun) do
-    case replay_inputs(record, splits_filter) do
+  defp build_live_replay_fun(provider, :ocr, client_opts) do
+    call_opts = Keyword.put(client_opts, :provider, provider)
+
+    fn markdown, candidate, currency_hint ->
+      DecisionClient.verify_extraction(markdown, candidate, currency_hint, call_opts)
+    end
+  end
+
+  defp build_live_replay_fun(provider, _doc_mode, client_opts) do
+    base_opts = Keyword.put(client_opts, :provider, provider)
+
+    fn doc_payload, candidate, currency_hint ->
+      call_opts = maybe_put_opt(base_opts, :ocr_markdown, Map.get(doc_payload, :ocr_markdown))
+
+      DecisionClient.verify_document_extraction(
+        doc_payload,
+        candidate,
+        currency_hint,
+        call_opts
+      )
+    end
+  end
+
+  defp maybe_put_opt(opts, _key, nil), do: opts
+  defp maybe_put_opt(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp replay_record(
+         record,
+         splits_filter,
+         :ocr,
+         include_ocr_unfaithful?,
+         replay_fun,
+         _doc_opts
+       ) do
+    case ocr_replay_inputs(record, splits_filter, include_ocr_unfaithful?) do
       {:ok, markdown, candidate, currency_hint} ->
         evaluate_replay_record(record, markdown, candidate, currency_hint, replay_fun)
 
@@ -370,8 +497,63 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp evaluate_replay_record(record, markdown, candidate, currency_hint, replay_fun) do
-    case replay_fun.(markdown, candidate, currency_hint) do
+  defp replay_record(
+         record,
+         splits_filter,
+         input_mode,
+         include_ocr_unfaithful?,
+         replay_fun,
+         doc_opts
+       ) do
+    case doc_replay_inputs(record, splits_filter, input_mode, include_ocr_unfaithful?) do
+      {:ok, markdown, candidate, currency_hint} ->
+        load_and_evaluate_doc_record(
+          record,
+          input_mode,
+          markdown,
+          candidate,
+          currency_hint,
+          replay_fun,
+          doc_opts
+        )
+
+      :skip ->
+        {record, :skipped}
+    end
+  end
+
+  defp load_and_evaluate_doc_record(
+         record,
+         input_mode,
+         markdown,
+         candidate,
+         currency_hint,
+         replay_fun,
+         doc_opts
+       ) do
+    case DocumentSource.load(record, doc_opts) do
+      {:ok, doc_payload} ->
+        arg1 = maybe_attach_doc_context(doc_payload, markdown, input_mode)
+        evaluate_replay_record(record, arg1, candidate, currency_hint, replay_fun)
+
+      {:skip, reason} ->
+        {put_record_shadow(record, nil), {:doc_skipped, reason}}
+
+      {:error, reason} ->
+        error = format_replay_error(reason)
+        failed = %{"status" => "verification_failed", "error" => error}
+        {put_record_shadow(record, failed), {:failed, error}}
+    end
+  end
+
+  defp maybe_attach_doc_context(doc_payload, markdown, mode)
+       when mode in [:pdf_ocr, :image_ocr, :document_ocr],
+       do: Map.put(doc_payload, :ocr_markdown, markdown)
+
+  defp maybe_attach_doc_context(doc_payload, _markdown, _mode), do: doc_payload
+
+  defp evaluate_replay_record(record, input_arg, candidate, currency_hint, replay_fun) do
+    case replay_fun.(input_arg, candidate, currency_hint) do
       {:ok, shadow} when is_map(shadow) ->
         {put_record_shadow(record, normalize_replayed_shadow(shadow)), :ok}
 
@@ -403,34 +585,56 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         _other, acc -> acc
       end)
 
+    doc_skips =
+      Enum.reduce(results, %{}, fn
+        {_record, {:doc_skipped, reason}}, acc -> Map.update(acc, reason, 1, &(&1 + 1))
+        _other, acc -> acc
+      end)
+
     failed = error_counts |> Map.values() |> Enum.sum()
 
-    %{
+    summary = %{
       attempted: succeeded + failed,
       succeeded: succeeded,
       failed: failed,
       error_counts: error_counts,
       saved_path: save_path
     }
-  end
 
-  defp replay_inputs(record, splits_filter) do
-    if eval_record?(record) do
-      eval_replay_inputs(record, splits_filter)
+    if map_size(doc_skips) > 0 do
+      Map.put(summary, :document_skips, doc_skips)
     else
-      canonical_replay_inputs(record, splits_filter)
+      summary
     end
   end
 
-  defp eval_replay_inputs(record, splits_filter) do
+  defp ocr_replay_inputs(record, splits_filter, include_ocr_unfaithful?) do
+    if eval_record?(record) do
+      eval_replay_inputs(record, splits_filter, true, include_ocr_unfaithful?)
+    else
+      canonical_replay_inputs(record, splits_filter, true, include_ocr_unfaithful?)
+    end
+  end
+
+  defp doc_replay_inputs(record, splits_filter, input_mode, include_ocr_unfaithful?) do
+    require_ocr? = input_mode in [:pdf_ocr, :image_ocr, :document_ocr]
+
+    if eval_record?(record) do
+      eval_replay_inputs(record, splits_filter, require_ocr?, include_ocr_unfaithful?)
+    else
+      canonical_replay_inputs(record, splits_filter, require_ocr?, include_ocr_unfaithful?)
+    end
+  end
+
+  defp eval_replay_inputs(record, splits_filter, require_ocr?, include_ocr_unfaithful?) do
     split = record["split"] || "unknown"
     markdown = record["ocr_markdown"]
     candidate = record["candidate_extraction"]
 
     with :ok <- check_split(split, splits_filter),
-         :ok <- check_ocr_faithful(record["ocr_faithful"]),
+         :ok <- check_ocr_faithful(record["ocr_faithful"], include_ocr_unfaithful?),
          {:ok, _issues} <- eval_expected_issues(record),
-         true <- is_binary(markdown) and String.trim(markdown) != "",
+         :ok <- check_optional_markdown(markdown, require_ocr?),
          true <- is_map(candidate) do
       {:ok, markdown, candidate, record["currency_hint"] || "CHF"}
     else
@@ -438,19 +642,29 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp canonical_replay_inputs(record, splits_filter) do
+  defp canonical_replay_inputs(record, splits_filter, require_ocr?, include_ocr_unfaithful?) do
     split = get_in(record, ["grouping", "split"]) || "unknown"
     markdown = get_in(record, ["inputs", "ocr", "markdown"])
 
     with :ok <- check_split(split, splits_filter),
          :ok <- check_canonical_ground_truth(record),
-         :ok <- check_ocr_faithful(get_in(record, ["label", "ocr_faithful"])),
+         :ok <-
+           check_ocr_faithful(
+             get_in(record, ["label", "ocr_faithful"]),
+             include_ocr_unfaithful?
+           ),
          {:ok, _latest_run, candidate} <- latest_candidate(record),
-         true <- is_binary(markdown) and String.trim(markdown) != "" do
+         :ok <- check_optional_markdown(markdown, require_ocr?) do
       {:ok, markdown, candidate, get_in(record, ["inputs", "currency_hint"]) || "CHF"}
     else
       _ -> :skip
     end
+  end
+
+  defp check_optional_markdown(_markdown, false), do: :ok
+
+  defp check_optional_markdown(markdown, true) do
+    if is_binary(markdown) and String.trim(markdown) != "", do: :ok, else: :skip
   end
 
   defp put_record_shadow(record, shadow) do
@@ -488,7 +702,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   end
 
   defp normalize_replayed_shadow(shadow) do
-    %{
+    base = %{
       "status" => shadow["status"],
       "model" => shadow["model"],
       "prompt_version" => shadow["prompt_version"],
@@ -499,6 +713,13 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "error" => shadow["error"],
       "usage" => normalize_usage(shadow["usage"])
     }
+
+    Enum.reduce(["provider", "input_mode", "latency_ms"], base, fn key, acc ->
+      case Map.get(shadow, key) do
+        nil -> acc
+        value -> Map.put(acc, key, value)
+      end
+    end)
   end
 
   defp normalize_field_issues(nil), do: []
@@ -825,7 +1046,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   # --- Record extraction (supports both canonical.jsonl and eval/*.jsonl) ---
 
-  defp extract_samples(records, splits_filter, prompt_version_filter) do
+  defp extract_samples(records, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
     initial_skipped = %{
       split_filtered: 0,
       prompt_version_filtered: 0,
@@ -839,7 +1060,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     {rev_samples, skipped, available_set} =
       Enum.reduce(records, {[], initial_skipped, MapSet.new()}, fn record,
                                                                    {acc, skip_acc, seen} ->
-        case extract_sample(record, splits_filter, prompt_version_filter) do
+        case extract_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
           {:ok, sample} ->
             {[sample | acc], skip_acc, MapSet.put(seen, sample.prompt_version)}
 
@@ -862,11 +1083,16 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp check_prompt_version_matches(_samples, _skipped, _filter, _available), do: :ok
 
-  defp extract_sample(record, splits_filter, prompt_version_filter) do
+  defp extract_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
     if eval_record?(record) do
-      extract_eval_sample(record, splits_filter, prompt_version_filter)
+      extract_eval_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?)
     else
-      extract_canonical_sample(record, splits_filter, prompt_version_filter)
+      extract_canonical_sample(
+        record,
+        splits_filter,
+        prompt_version_filter,
+        include_ocr_unfaithful?
+      )
     end
   end
 
@@ -874,11 +1100,11 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     Map.has_key?(record, "expected_verdict") or Map.has_key?(record, "baseline_jev")
   end
 
-  defp extract_eval_sample(record, splits_filter, prompt_version_filter) do
+  defp extract_eval_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
     split = record["split"] || "unknown"
 
     with :ok <- check_split(split, splits_filter),
-         :ok <- check_ocr_faithful(record["ocr_faithful"]),
+         :ok <- check_ocr_faithful(record["ocr_faithful"], include_ocr_unfaithful?),
          {:ok, expected_issues} <- eval_expected_issues(record),
          {:ok, shadow_info} <- parse_shadow(record["baseline_jev"]),
          :ok <- check_prompt_version(shadow_info.prompt_version, prompt_version_filter) do
@@ -895,12 +1121,21 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp extract_canonical_sample(record, splits_filter, prompt_version_filter) do
+  defp extract_canonical_sample(
+         record,
+         splits_filter,
+         prompt_version_filter,
+         include_ocr_unfaithful?
+       ) do
     split = get_in(record, ["grouping", "split"]) || "unknown"
 
     with :ok <- check_split(split, splits_filter),
          :ok <- check_canonical_ground_truth(record),
-         :ok <- check_ocr_faithful(get_in(record, ["label", "ocr_faithful"])),
+         :ok <-
+           check_ocr_faithful(
+             get_in(record, ["label", "ocr_faithful"]),
+             include_ocr_unfaithful?
+           ),
          {:ok, latest_run, candidate} <- latest_candidate(record),
          {:ok, shadow_info} <- parse_shadow(latest_run["typesafe_shadow"]),
          :ok <- check_prompt_version(shadow_info.prompt_version, prompt_version_filter) do
@@ -949,8 +1184,9 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp check_prompt_version(version, allowed),
     do: if(version in allowed, do: :ok, else: {:skip, {:prompt_version_filtered, version}})
 
-  defp check_ocr_faithful(false), do: {:skip, :ocr_unfaithful}
-  defp check_ocr_faithful(_other), do: :ok
+  defp check_ocr_faithful(_value, true), do: :ok
+  defp check_ocr_faithful(false, false), do: {:skip, :ocr_unfaithful}
+  defp check_ocr_faithful(_other, false), do: :ok
 
   defp eval_expected_issues(%{"expected_verdict" => nil}), do: {:skip, :no_ground_truth}
 
@@ -1026,6 +1262,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp numeric_or_nil(val) when is_number(val), do: val / 1
   defp numeric_or_nil(_other), do: nil
+
+  @doc """
+  Loads decoded JSONL records from `:input`, `:from_s3`, or `:s3_key`.
+  """
+  @spec load_source_records(keyword()) :: {:ok, String.t(), [map()]} | {:error, term()}
+  def load_source_records(opts) when is_list(opts), do: load_source(opts)
 
   # --- Option normalization & IO ---
 
@@ -1303,10 +1545,24 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           "#{replay.failed} failed: #{breakdown}"
       end
 
-    base =
-      "  replay: #{replay.attempted} records evaluated live (#{replay.succeeded} ok, #{failed_part})"
+    doc_skips_part =
+      case Map.get(replay, :document_skips) do
+        skips when is_map(skips) and map_size(skips) > 0 ->
+          summary =
+            skips
+            |> Enum.sort_by(fn {k, _count} -> to_string(k) end)
+            |> Enum.map_join(", ", fn {k, count} -> "#{k}=#{count}" end)
 
-    if replay.saved_path, do: base <> " | saved: #{replay.saved_path}", else: base
+          " | doc skips: #{summary}"
+
+        _other ->
+          ""
+      end
+
+    saved_part = if replay.saved_path, do: " | saved: #{replay.saved_path}", else: ""
+
+    "  replay: #{replay.attempted} records evaluated live (#{replay.succeeded} ok, #{failed_part})" <>
+      doc_skips_part <> saved_part
   end
 
   defp format_skip_line(skipped) do
@@ -1513,13 +1769,21 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp serialize_replay(nil), do: nil
 
   defp serialize_replay(replay) do
-    %{
+    base = %{
       "attempted" => replay.attempted,
       "succeeded" => replay.succeeded,
       "failed" => replay.failed,
       "error_counts" => replay.error_counts,
       "saved_path" => replay.saved_path
     }
+
+    case Map.get(replay, :document_skips) do
+      skips when is_map(skips) and map_size(skips) > 0 ->
+        Map.put(base, "document_skips", Map.new(skips, fn {k, v} -> {to_string(k), v} end))
+
+      _other ->
+        base
+    end
   end
 
   defp serialize_verifier_baseline(nil), do: nil

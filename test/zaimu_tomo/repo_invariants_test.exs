@@ -43,13 +43,17 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   @optional_non_deploy_env_vars MapSet.new([
                                   "CI",
-                                  "ECTO_IPV6",
                                   "DNS_CLUSTER_QUERY",
+                                  "ECTO_IPV6",
                                   "FLM_API_KEY",
                                   "FLM_URL",
                                   "FORCE_SSL",
+                                  "GEMINI_API_KEY",
+                                  "GOOGLE_API_KEY",
                                   "MIX_TEST_PARTITION",
                                   "OLLAMA_URL",
+                                  "OPENAI_API_KEY",
+                                  "OPENROUTER_API_KEY",
                                   "POSTGRES_PORT",
                                   "SOURCE_DIR"
                                 ])
