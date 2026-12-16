@@ -1,0 +1,53 @@
+name: global
+description: >
+  Repo-wide semantic architecture, authorization, privacy, and test-depth
+  invariants complementary to Ring-1 deterministic checks in ARCHITECTURE.md,
+  Credo, and RepoInvariantsTest.
+paths:
+  - "lib/**"
+  - "priv/repo/migrations/**"
+  - "config/**"
+  - "ARCHITECTURE.md"
+
+criteria:
+  - id: scope_first_authorization
+    weight: 0.25
+    inspect: [diff]
+    check: >
+      Every user-facing context function takes %Accounts.Scope{} as its first
+      argument and filters queries by scope.user.id; LiveViews use @current_scope
+      (never @current_user) and live in the appropriate live_session. Unscoped
+      functions exist only for documented maintenance/release tasks.
+
+  - id: privacy_and_payload_redaction
+    weight: 0.25
+    inspect: [diff]
+    check: >
+      Respects D11 and ARCHITECTURE.md privacy rules across non-Logger surfaces:
+      never copies content_sha256 into unredacted JSON maps, UI templates, or
+      third-party payloads; never places financial text, OCR markdown, or raw
+      provider bodies in oban_jobs args or user-visible error summaries.
+
+  - id: path_and_key_safety
+    weight: 0.20
+    inspect: [diff]
+    check: >
+      Validates user- or CLI-supplied version slugs, filenames, and S3 keys with
+      a leading alphanumeric regex (rejecting "." and ".."); never silently
+      guesses storage version prefixes from local parent directory names.
+
+  - id: semantic_correctness_and_test_depth
+    weight: 0.30
+    inspect: [diff, raw_logs]
+    check: >
+      Fixes root causes cleanly without silent catch-all fallbacks, unrequested
+      file churn, or dead stubs; adds focused tests covering new behavior and
+      edge cases without weakening or deleting existing assertions to force green.
+
+penalties:
+  - id: slop_digest_or_pii_leak
+    penalty: -0.25
+    check: Copies content_sha256, financial text, or secrets into unredacted JSON, templates, Oban args, or third-party payloads.
+  - id: slop_weakened_tests_or_churn
+    penalty: -0.20
+    check: Weakens/removes existing test assertions or adds silent fallbacks, unrequested file churn, or staged build artifacts.
