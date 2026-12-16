@@ -2,12 +2,19 @@ name: Nightly dependency audit
 
 on:
   schedule:
-    # 03:17 UTC daily. This is the detection mechanism for a CVE disclosed
-    # in an existing dependency on a day with no pushes at all — the
-    # per-push "security-audit" job in ci.yml can't catch that since it
-    # only runs when someone pushes.
+    # 03:17 UTC daily. Dependency audits run here rather than on PR CI so a
+    # newly disclosed CVE doesn't pollute every open PR with a failed check,
+    # and findings are still detected on days with no pushes.
     - cron: "17 3 * * *"
   workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: nightly-audit
+  cancel-in-progress: false
 
 env:
   MIX_ENV: test
@@ -31,4 +38,84 @@ jobs:
         run: mix deps.get
 
       - name: Audit dependencies (CVEs and retirements)
-        run: mix hex.audit
+        id: audit
+        run: |
+          set +e
+          mix hex.audit 2>&1 | tee audit.txt
+          status=${PIPESTATUS[0]}
+          set -e
+          echo "exit_code=${status}" >> "$GITHUB_OUTPUT"
+
+      - name: Sync security audit issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          AUDIT_EXIT_CODE: ${{ steps.audit.outputs.exit_code }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+
+          TITLE="Dependency security audit findings"
+          LABEL="security"
+
+          ISSUE_JSON=$(gh issue list \
+            --state open \
+            --label "$LABEL" \
+            --limit 100 \
+            --json number,title,body \
+            | jq --arg title "$TITLE" '[.[] | select(.title == $title)] | first // empty')
+
+          ISSUE_NUMBER=$(printf '%s' "$ISSUE_JSON" | jq -r '.number // empty')
+
+          if [ "$AUDIT_EXIT_CODE" -eq 0 ]; then
+            if [ -n "$ISSUE_NUMBER" ]; then
+              gh issue close "$ISSUE_NUMBER" \
+                --comment "Resolved: \`mix hex.audit\` passed on \`${COMMIT_SHA}\` ([workflow run](${RUN_URL}))."
+            fi
+            exit 0
+          fi
+
+          if ! gh label list --limit 200 --json name \
+            | jq -e --arg label "$LABEL" 'any(.[]; .name == $label)' >/dev/null; then
+            gh label create "$LABEL" \
+              --color "d73a4a" \
+              --description "Dependency security advisories and retirements"
+          fi
+
+          AUDIT_HASH=$(sha256sum audit.txt | awk '{print $1}')
+
+          {
+            printf '<!-- audit-sha256: %s -->\n' "$AUDIT_HASH"
+            printf 'The nightly `mix hex.audit` check reported dependency advisories or retired packages on `%s`.\n\n' "$COMMIT_SHA"
+            printf -- '- **Workflow run:** %s\n\n' "$RUN_URL"
+            printf '````text\n'
+            head -c 60000 audit.txt
+            printf '\n````\n\n'
+            printf '_This issue is managed automatically by `.github/workflows/nightly-audit.yml` and will close once `mix hex.audit` passes._\n'
+          } > issue_body.md
+
+          if [ -z "$ISSUE_NUMBER" ]; then
+            gh issue create \
+              --title "$TITLE" \
+              --label "$LABEL" \
+              --body-file issue_body.md
+          else
+            PREV_BODY=$(printf '%s' "$ISSUE_JSON" | jq -r '.body // ""')
+            gh issue edit "$ISSUE_NUMBER" --body-file issue_body.md
+
+            if ! printf '%s' "$PREV_BODY" | grep -Fq "<!-- audit-sha256: ${AUDIT_HASH} -->"; then
+              {
+                printf 'Audit findings changed on `%s` ([workflow run](%s)):\n\n' "$COMMIT_SHA" "$RUN_URL"
+                printf '````text\n'
+                head -c 60000 audit.txt
+                printf '\n````\n'
+              } > issue_comment.md
+              gh issue comment "$ISSUE_NUMBER" --body-file issue_comment.md
+            fi
+          fi
+
+      - name: Fail if audit reported findings
+        if: steps.audit.outputs.exit_code != '0'
+        env:
+          AUDIT_EXIT_CODE: ${{ steps.audit.outputs.exit_code }}
+        run: exit "$AUDIT_EXIT_CODE"
