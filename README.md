@@ -35,10 +35,11 @@ For architectural decisions, constraints, and non-scriptable ops caveats, see [`
 
 ## Run Locally
 
-You need Docker (for PostgreSQL and the local RustFS object store) and an
-Elixir/Phoenix toolchain:
+You need Docker (for PostgreSQL and the local RustFS object store) and the
+Elixir/OTP versions pinned in `mise.toml`, which match CI and the Docker image:
 
 ```bash
+mise install
 docker compose up -d db rustfs
 docker compose --profile bootstrap run --rm rustfs-init
 mix setup

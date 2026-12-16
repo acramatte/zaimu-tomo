@@ -361,10 +361,12 @@ defmodule ZaimuTomo.RepoInvariantsTest do
              "AI workflow prod defaults belong solely in config/runtime.exs; forward optional overrides via ERB in config/deploy.yml"
     end
 
-    test "Elixir and OTP versions match across Dockerfile, .agents/setup, and CI workflows, and workflows pin ubuntu-26.04" do
+    test "Elixir and OTP versions match across Dockerfile, .agents/setup, mise.toml, and CI workflows, and workflows pin ubuntu-26.04" do
       dockerfile = File.read!(Path.join(@repo_root, "Dockerfile"))
       [_, docker_elixir] = Regex.run(~r/ARG ELIXIR_VERSION=(\d+\.\d+)/, dockerfile)
       [_, docker_otp] = Regex.run(~r/ARG OTP_VERSION=(\d+)/, dockerfile)
+      [_, docker_elixir_full] = Regex.run(~r/ARG ELIXIR_VERSION=(\S+)/, dockerfile)
+      [_, docker_otp_full] = Regex.run(~r/ARG OTP_VERSION=(\S+)/, dockerfile)
 
       setup_sh = File.read!(Path.join(@repo_root, ".agents/setup"))
       [_, setup_elixir] = Regex.run(~r/ELIXIR_VERSION="(\d+\.\d+)/, setup_sh)
@@ -372,6 +374,18 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
       assert setup_elixir == docker_elixir
       assert setup_otp == docker_otp
+
+      # Local dev pins the exact patch release: version-specific compiler
+      # warnings otherwise surface only in CI under --warnings-as-errors.
+      mise_toml = File.read!(Path.join(@repo_root, "mise.toml"))
+      [_, mise_erlang] = Regex.run(~r/^erlang\s*=\s*"([^"]+)"/m, mise_toml)
+      [_, mise_elixir] = Regex.run(~r/^elixir\s*=\s*"([^"]+)"/m, mise_toml)
+
+      assert mise_erlang == docker_otp_full,
+             "mise.toml erlang #{mise_erlang} != Dockerfile OTP_VERSION #{docker_otp_full}"
+
+      assert mise_elixir == "#{docker_elixir_full}-otp-#{docker_otp}",
+             "mise.toml elixir #{mise_elixir} != Dockerfile #{docker_elixir_full}-otp-#{docker_otp}"
 
       for wf <- Path.wildcard(Path.join(@repo_root, ".github/workflows/*.yml")) do
         rel = Path.relative_to(wf, @repo_root)

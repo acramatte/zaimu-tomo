@@ -1,0 +1,5 @@
+# Local toolchain. Keep in sync with Dockerfile, .agents/setup, and every
+# .github/workflows/*.yml job (RepoInvariantsTest enforces this).
+[tools]
+erlang = "28.5.0.10"
+elixir = "1.20.5-otp-28"

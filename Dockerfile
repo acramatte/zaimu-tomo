@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-# Keep in sync with .agents/setup and every .github/workflows/*.yml job.
+# Keep in sync with .agents/setup, mise.toml, and every .github/workflows/*.yml job.
 # hexpm/elixir pins the exact OTP patch; the official elixir:*-otp-28 tag lags
 # behind OTP security releases.
 ARG ELIXIR_VERSION=1.20.5
