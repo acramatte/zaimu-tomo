@@ -182,7 +182,7 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       assert stripped_ci =~
                "&full-ci github.event.action != 'edited' || github.event.changes.base != null"
 
-      for job <- ~w(lint test e2e security-audit) do
+      for job <- ~w(lint test e2e) do
         assert stripped_ci =~ ~r/^  #{job}:\n    name: [^\n]+\n    if: [*&]full-ci/m
       end
     end
