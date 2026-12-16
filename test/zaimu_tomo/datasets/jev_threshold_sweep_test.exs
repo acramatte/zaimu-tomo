@@ -4,7 +4,9 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
   import ExUnit.CaptureIO
 
   alias Mix.Tasks.ZaimuTomo.Dataset.SweepJev
+  alias ZaimuTomo.Datasets.DecisionBenchmark
   alias ZaimuTomo.Datasets.JevThresholdSweep
+  alias ZaimuTomo.DecisionSpec
   alias ZaimuTomo.Storage
 
   @tag :tmp_dir
@@ -851,6 +853,52 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     assert row_50.tn == 1
   end
 
+  @tag :tmp_dir
+  test "all three OCR models share the canonical cohort and retain failed request counts", %{
+    tmp_dir: dir
+  } do
+    truth = invoice(900, "CHF", "2026-04-01", "INV-1", "Store", "Food")
+
+    rows =
+      for id <- 1..3 do
+        canonical_record(id, if(id == 1, do: "train", else: "test"),
+          ground_truth: truth,
+          run_output: %{truth | "currency" => "EUR"},
+          typesafe_shadow: nil
+        )
+      end
+
+    path = Path.join(dir, "canonical.jsonl")
+    write_jsonl(path, rows)
+
+    replay = fn
+      %{provider: :google}, "OCR markdown for 3", _, _ ->
+        {:error, :timeout}
+
+      spec, _, _, _ ->
+        {:ok,
+         shadow(spec.model, 0.8,
+           prompt_version: "v2",
+           provider: to_string(spec.provider),
+           input_mode: "ocr"
+         )}
+    end
+
+    specs = ~w(typesafe:jev-1.14.0 cloudflare:clef-2 google:gemini-decision-2)
+
+    assert {:ok, report} =
+             DecisionBenchmark.run_specs(specs, input: path, replay_fun: replay, save_dir: dir)
+
+    assert length(report.entries) == 3
+    assert Enum.all?(report.entries, &(&1.test.tp == 1 and &1.test.evaluated_count == 1))
+    assert Enum.find(report.entries, &(&1.providers == ["google"])).operational.failures == 1
+
+    assert {:ok, offline} =
+             DecisionBenchmark.compare(Enum.map(report.entries, &Map.take(&1, [:label, :path])))
+
+    assert report.entries == offline.entries
+  end
+
   describe "direct PDF replay and document skips" do
     @tag :tmp_dir
     test "clears pre-existing stale shadows on skipped non-PDF rows and keeps exact skipped/replay keys",
@@ -861,65 +909,23 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
       File.mkdir_p!(Path.join(docs_dir, "documents"))
       File.write!(Path.join(docs_dir, "documents/doc-1.pdf"), pdf_bytes)
 
-      stale_shadow = %{
-        "status" => "needs_review",
-        "model" => "jev-old",
-        "prompt_version" => "v2",
-        "review_threshold" => 0.7,
-        "max_error_probability" => 0.9,
-        "field_probabilities" => %{"amount_to_pay_cents" => 0.9},
-        "field_issues" => ["amount_to_pay_cents"],
-        "error" => nil,
-        "usage" => %{}
-      }
-
-      pdf_row = %{
-        "document_id" => "doc-1",
-        "split" => "test",
-        "s3_key" => "documents/doc-1.pdf",
-        "mime_type" => "application/pdf",
-        "ocr_faithful" => true,
-        "ocr_markdown" => "Total CHF 12.00",
-        "currency_hint" => "CHF",
-        "candidate_extraction" => invoice(1200, "CHF", "2026-04-01", "INV-1", "Migros", "Food"),
-        "expected_verdict" => "verified",
-        "expected_field_issues" => [],
-        "baseline_jev" => stale_shadow
-      }
+      stale = shadow("jev-old", 0.9, prompt_version: "v2")
+      pdf_row = Map.put(pdf_row("doc-1"), "baseline_jev", stale)
 
       png_row = %{
-        "document_id" => "doc-2",
-        "split" => "test",
-        "s3_key" => "documents/doc-2.png",
-        "mime_type" => "image/png",
-        "ocr_faithful" => true,
-        "ocr_markdown" => "Total CHF 15.00",
-        "currency_hint" => "CHF",
-        "candidate_extraction" => invoice(1500, "CHF", "2026-04-01", "INV-2", "Coop", "Snacks"),
-        "expected_verdict" => "needs_review",
-        "expected_field_issues" => ["amount_to_pay_cents"],
-        "baseline_jev" => stale_shadow
+        pdf_row
+        | "document_id" => "doc-2",
+          "s3_key" => "documents/doc-2.png",
+          "mime_type" => "image/png",
+          "expected_verdict" => "needs_review",
+          "expected_field_issues" => ["amount_to_pay_cents"]
       }
 
       replay_fun = fn doc_payload, _candidate, _currency_hint ->
         assert doc_payload.bytes == pdf_bytes
         assert doc_payload.mime_type == "application/pdf"
 
-        {:ok,
-         %{
-           "status" => "verified",
-           "model" => "gemini-decision-2",
-           "prompt_version" => "v2-doc",
-           "review_threshold" => 0.5,
-           "max_error_probability" => 0.05,
-           "field_probabilities" => %{"amount_to_pay_cents" => 0.05},
-           "field_issues" => [],
-           "error" => nil,
-           "usage" => %{"input_tokens" => 100},
-           "provider" => "google",
-           "input_mode" => "pdf",
-           "latency_ms" => 35
-         }}
+        {:ok, pdf_shadow()}
       end
 
       assert {:ok, report} =
@@ -969,32 +975,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
       File.write!(Path.join(docs_dir, "doc-u.pdf"), pdf_bytes)
 
       unfaithful_row = %{
-        "document_id" => "doc-u",
-        "split" => "test",
-        "s3_key" => "documents/doc-u.pdf",
-        "mime_type" => "application/pdf",
-        "ocr_faithful" => false,
-        "ocr_markdown" => "garbled OCR",
-        "currency_hint" => "CHF",
-        "candidate_extraction" => invoice(1200, "CHF", "2026-04-01", "INV-1", "Migros", "Food"),
-        "expected_verdict" => "verified",
-        "expected_field_issues" => []
+        pdf_row("doc-u")
+        | "ocr_faithful" => false,
+          "ocr_markdown" => "garbled OCR"
       }
 
-      replay_fun = fn _doc_payload, _candidate, _currency_hint ->
-        {:ok,
-         %{
-           "status" => "verified",
-           "model" => "gemini-decision-2",
-           "prompt_version" => "v2-doc",
-           "review_threshold" => 0.5,
-           "max_error_probability" => 0.04,
-           "field_probabilities" => %{"amount_to_pay_cents" => 0.04},
-           "field_issues" => [],
-           "error" => nil,
-           "usage" => %{}
-         }}
-      end
+      replay_fun = fn _, _, _ -> {:ok, pdf_shadow()} end
 
       assert {:ok, default_report} =
                JevThresholdSweep.evaluate_records([unfaithful_row],
@@ -1021,6 +1007,40 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
       assert included_report.evaluated_count == 1
       assert included_report.skipped.ocr_unfaithful == 0
     end
+  end
+
+  defp pdf_row(id) do
+    %{
+      "document_id" => id,
+      "split" => "test",
+      "s3_key" => "documents/#{id}.pdf",
+      "mime_type" => "application/pdf",
+      "ocr_faithful" => true,
+      "ocr_markdown" => "Total CHF 12.00",
+      "currency_hint" => "CHF",
+      "candidate_extraction" => invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food"),
+      "expected_verdict" => "verified",
+      "expected_field_issues" => []
+    }
+  end
+
+  defp pdf_shadow do
+    shadow("gemini-decision-2", 0.05,
+      prompt_version: "v2-doc",
+      provider: "google",
+      input_mode: "pdf",
+      latency_ms: 35
+    )
+  end
+
+  defp shadow(model, prob, opts) do
+    DecisionSpec.compose_shadow_result(
+      model,
+      %{"amount_to_pay_cents" => prob},
+      0.5,
+      %{input_tokens: 100},
+      opts
+    )
   end
 
   defp write_jsonl(path, rows) do

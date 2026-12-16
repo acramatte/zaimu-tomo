@@ -113,28 +113,6 @@ defmodule ZaimuTomo.DecisionSpec do
     }
   }
 
-  @document_questions Map.new(@ocr_questions, fn {id, spec} ->
-                        instructions =
-                          String.replace(
-                            spec.instructions,
-                            "in `ocr_markdown`",
-                            "in the attached invoice document"
-                          )
-
-                        {id, %{spec | instructions: instructions}}
-                      end)
-
-  @document_and_ocr_questions Map.new(@ocr_questions, fn {id, spec} ->
-                                instructions =
-                                  String.replace(
-                                    spec.instructions,
-                                    "in `ocr_markdown`",
-                                    "in the attached invoice document (with `ocr_markdown` included as auxiliary OCR text)"
-                                  )
-
-                                {id, %{spec | instructions: instructions}}
-                              end)
-
   @field_by_question %{
     "amount_supported" => "amount_to_pay_cents",
     "invoice_date_supported" => "invoice_date",
@@ -165,69 +143,47 @@ defmodule ZaimuTomo.DecisionSpec do
   @type extraction_payload :: ExtractedData.t() | map()
   @type shadow_result :: %{String.t() => term()}
 
-  @input_mode_atoms %{
-    ocr: :ocr,
-    pdf: :pdf,
-    pdf_ocr: :pdf_ocr,
-    pdf_and_ocr: :pdf_ocr,
-    image: :image,
-    image_ocr: :image_ocr,
-    document: :document,
-    document_ocr: :document_ocr,
-    document_and_ocr: :document_ocr
-  }
+  @modes [
+    ocr: {:text, true},
+    pdf: {:pdf, false},
+    pdf_ocr: {:pdf, true},
+    image: {:image, false},
+    image_ocr: {:image, true},
+    document: {:document, false},
+    document_ocr: {:document, true}
+  ]
+  @names Map.new(@modes, fn {name, _} -> {to_string(name), name} end)
+         |> Map.merge(%{
+           "" => :ocr,
+           "pdf_and_ocr" => :pdf_ocr,
+           "document_and_ocr" => :document_ocr
+         })
 
-  @input_mode_strings %{
-    "" => :ocr,
-    "ocr" => :ocr,
-    "pdf" => :pdf,
-    "pdf_ocr" => :pdf_ocr,
-    "pdf_and_ocr" => :pdf_ocr,
-    "image" => :image,
-    "image_ocr" => :image_ocr,
-    "document" => :document,
-    "document_ocr" => :document_ocr,
-    "document_and_ocr" => :document_ocr
-  }
-
-  @doc "Normalizes an input mode string or atom into a canonical input mode atom."
-  @spec normalize_input_mode(atom() | String.t() | nil) ::
-          {:ok, input_mode()} | {:error, {:invalid_input_mode, term()}}
+  def input_modes, do: Keyword.keys(@modes)
+  def requires_ocr?(mode), do: elem(Keyword.fetch!(@modes, mode), 1)
+  def evidence(mode), do: elem(Keyword.fetch!(@modes, mode), 0)
   def normalize_input_mode(nil), do: {:ok, :ocr}
 
-  def normalize_input_mode(mode) when is_atom(mode) do
-    case Map.fetch(@input_mode_atoms, mode) do
+  def normalize_input_mode(mode) when is_atom(mode) or is_binary(mode) do
+    case Map.fetch(@names, String.downcase(String.trim(to_string(mode)))) do
       {:ok, normalized} -> {:ok, normalized}
       :error -> {:error, {:invalid_input_mode, mode}}
     end
   end
 
-  def normalize_input_mode(mode) when is_binary(mode) do
-    trimmed = mode |> String.trim() |> String.downcase()
-
-    case Map.fetch(@input_mode_strings, trimmed) do
-      {:ok, normalized} -> {:ok, normalized}
-      :error -> {:error, {:invalid_input_mode, trimmed}}
-    end
-  end
-
   def normalize_input_mode(other), do: {:error, {:invalid_input_mode, other}}
 
-  @doc "Returns the prompt version string for the given input mode."
-  @spec prompt_version(input_mode()) :: String.t()
   def prompt_version(mode \\ :ocr)
   def prompt_version(:ocr), do: @ocr_prompt_version
-  def prompt_version(mode) when mode in [:pdf, :image, :document], do: @document_prompt_version
 
-  def prompt_version(mode) when mode in [:pdf_ocr, :image_ocr, :document_ocr],
-    do: @document_and_ocr_prompt_version
+  def prompt_version(mode),
+    do:
+      if(requires_ocr?(mode),
+        do: @document_and_ocr_prompt_version,
+        else: @document_prompt_version
+      )
 
-  @doc "Mapping from question IDs to invoice field names."
-  @spec field_by_question() :: %{String.t() => String.t()}
   def field_by_question, do: @field_by_question
-
-  @doc "Canonical invoice field order used when joining `field_issues`."
-  @spec field_order() :: [String.t()]
   def field_order, do: @field_order
 
   @doc "Builds the OCR-text state and `v2` verification questions."
@@ -256,73 +212,114 @@ defmodule ZaimuTomo.DecisionSpec do
   def verification_payload(_markdown, _extracted_data, _currency_hint),
     do: {:error, :invalid_input}
 
-  @doc """
-  Builds a multimodal `ReqLLM.Context` state and document verification questions
-  for direct PDF or image evaluation (`:pdf`, `:pdf_ocr`, `:image`, `:image_ocr`,
-  `:document`, `:document_ocr`).
-  """
-  @spec document_verification_payload(map(), extraction_payload(), String.t(), keyword()) ::
-          {:ok,
-           %{
-             state: Context.t(),
-             questions: map(),
-             field_by_question: %{String.t() => String.t()},
-             prompt_version: String.t()
-           }}
-          | {:error, term()}
-  def document_verification_payload(document_input, extracted_data, currency_hint, opts \\ [])
+  @doc "Build the same invoice questions with a document as primary evidence."
+  def document_verification_payload(doc, extracted, currency, opts \\ [])
 
-  def document_verification_payload(document_input, extracted_data, currency_hint, opts)
-      when is_map(document_input) and is_binary(currency_hint) and is_list(opts) do
-    bytes = Map.get(document_input, :bytes) || Map.get(document_input, "bytes")
-    mime_type = Map.get(document_input, :mime_type) || Map.get(document_input, "mime_type")
-    filename = Map.get(document_input, :filename) || Map.get(document_input, "filename")
-    markdown = extract_ocr_markdown(document_input, opts)
+  def document_verification_payload(doc, extracted, currency, opts) when is_map(doc) do
+    doc = Map.new(doc, fn {key, value} -> {to_string(key), value} end)
+    bytes = doc["bytes"]
+    mime = doc["mime_type"]
+    markdown = opts[:ocr_markdown] || doc["ocr_markdown"] || doc["markdown"]
 
-    with {:ok, mode} <- normalize_document_mode(Keyword.get(opts, :input_mode, :pdf)),
-         {:ok, image_resolution} <-
-           normalize_image_resolution(Keyword.get(opts, :image_resolution)),
-         :ok <- validate_document_bytes(bytes),
-         {:ok, normalized_mime} <-
-           validate_document_mime_and_size(mode, mime_type, byte_size(bytes)),
-         :ok <- validate_auxiliary_markdown(mode, markdown),
-         {:ok, extracted} <- normalize_extracted_data(extracted_data) do
-      media_part =
-        build_media_part(bytes, normalized_mime, filename, image_resolution)
-
-      context_map = build_document_context_map(extracted, currency_hint, mode, markdown)
-      text_part = ContentPart.text("\n" <> Jason.encode!(context_map))
-      context = Context.new([Context.user([media_part, text_part])])
-      base_questions = base_questions_for_mode(mode)
+    with {:ok, mode} <- normalize_input_mode(Keyword.get(opts, :input_mode, :pdf)),
+         {:ok, resolution} <- resolution(opts[:image_resolution]),
+         :ok <- validate_media(mode, mime, bytes),
+         :ok <- validate_ocr(mode, markdown),
+         {:ok, payload} <- verification_payload(markdown || "", extracted, currency) do
+      auxiliary = requires_ocr?(mode)
+      state = if auxiliary, do: payload.state, else: Map.delete(payload.state, "ocr_markdown")
+      media = build_media_part(bytes, mime, doc["filename"], resolution)
+      message = Context.user([media, ContentPart.text("\n" <> Jason.encode!(state))])
+      questions = document_questions(payload.questions, auxiliary)
 
       {:ok,
        %{
-         state: context,
-         questions: filter_questions(base_questions, extracted),
-         field_by_question: @field_by_question,
-         prompt_version: prompt_version(mode)
+         payload
+         | state: Context.new([message]),
+           questions: questions,
+           prompt_version: prompt_version(mode)
        }}
     end
   end
 
-  def document_verification_payload(_document_input, _extracted_data, _currency_hint, _opts),
-    do: {:error, :invalid_input}
+  def document_verification_payload(_, _, _, _), do: {:error, :invalid_input}
 
-  @doc "Translates neutral `:boolean` questions into protocol-specific criteria shapes."
-  @spec format_questions_for_protocol(map(), String.t()) :: map()
-  def format_questions_for_protocol(questions, "google_decisions") when is_map(questions) do
-    Map.new(questions, fn {id, spec} ->
-      {id, translate_google_criteria(spec)}
+  defp document_questions(questions, auxiliary) do
+    suffix = if auxiliary, do: " (with `ocr_markdown` included as auxiliary OCR text)", else: ""
+
+    Map.new(questions, fn {id, q} ->
+      text =
+        String.replace(
+          q.instructions,
+          "in `ocr_markdown`",
+          "in the attached invoice document" <> suffix
+        )
+
+      {id, %{q | instructions: text}}
     end)
   end
 
-  def format_questions_for_protocol(questions, "openai_decisions") when is_map(questions) do
-    Map.new(questions, fn {id, spec} ->
-      {id, translate_openai_criteria(spec)}
-    end)
+  def resolution(nil), do: {:ok, nil}
+
+  def resolution(value) when is_binary(value) or is_atom(value) do
+    case String.downcase(String.trim(to_string(value))) do
+      "" -> {:ok, nil}
+      hint when hint in @allowed_resolutions -> {:ok, hint}
+      _ -> {:error, {:invalid_image_resolution, value}}
+    end
   end
 
-  def format_questions_for_protocol(questions, _protocol) when is_map(questions), do: questions
+  def resolution(value), do: {:error, {:invalid_image_resolution, value}}
+
+  def supports_mime?(mode, "application/pdf"), do: evidence(mode) in [:pdf, :document]
+
+  def supports_mime?(mode, mime),
+    do: evidence(mode) in [:image, :document] and mime in @allowed_image_mimes
+
+  defp validate_media(mode, mime, bytes) do
+    limit = if mime == "application/pdf", do: @max_pdf_bytes, else: @max_image_bytes
+
+    cond do
+      mode == :ocr -> {:error, {:invalid_input_mode, mode}}
+      not is_binary(bytes) or bytes == "" -> {:error, :empty_document}
+      not supports_mime?(mode, mime) -> {:error, {:unsupported_document_mime, mime}}
+      byte_size(bytes) > limit -> {:error, :document_too_large}
+      true -> :ok
+    end
+  end
+
+  defp validate_ocr(mode, text) do
+    if requires_ocr?(mode) and (not is_binary(text) or String.trim(text) == ""),
+      do: {:error, :missing_ocr_markdown},
+      else: :ok
+  end
+
+  defp build_media_part(bytes, "application/pdf", name, _) do
+    filename =
+      if is_binary(name) and String.trim(name) != "", do: String.trim(name), else: "invoice.pdf"
+
+    ContentPart.file(bytes, filename, "application/pdf")
+  end
+
+  defp build_media_part(bytes, mime_type, _filename, nil),
+    do: ContentPart.image(bytes, mime_type, %{})
+
+  defp build_media_part(bytes, mime_type, _filename, resolution),
+    do: ContentPart.image(bytes, mime_type, %{resolution: resolution})
+
+  def format_questions_for_protocol(questions, protocol) do
+    Map.new(questions, fn {id, question} -> {id, translate(question, protocol)} end)
+  end
+
+  defp translate(%{criteria: c} = q, "google_decisions"),
+    do: %{q | criteria: %{"true_description" => c.true, "false_description" => c.false}}
+
+  defp translate(%{criteria: c} = q, "openai_decisions") do
+    text = q.instructions <> "\nTrue when: #{c.true}\nFalse when: #{c.false}"
+    %{q | instructions: text} |> Map.delete(:criteria)
+  end
+
+  defp translate(q, _protocol), do: q
 
   @doc "Converts a positive support probability in `0..1` into a bounded error probability."
   @spec error_probability(number()) :: float()
@@ -390,172 +387,6 @@ defmodule ZaimuTomo.DecisionSpec do
         reduce: base_questions,
         do: (questions -> Map.delete(questions, question))
   end
-
-  defp normalize_document_mode(mode) do
-    case normalize_input_mode(mode) do
-      {:ok, :ocr} -> {:error, {:invalid_input_mode, :ocr}}
-      {:ok, doc_mode} -> {:ok, doc_mode}
-      {:error, _reason} = err -> err
-    end
-  end
-
-  defp normalize_image_resolution(nil), do: {:ok, nil}
-  defp normalize_image_resolution(""), do: {:ok, nil}
-
-  defp normalize_image_resolution(res) when is_atom(res) do
-    normalize_image_resolution(Atom.to_string(res))
-  end
-
-  defp normalize_image_resolution(res) when is_binary(res) do
-    trimmed = String.downcase(String.trim(res))
-
-    cond do
-      trimmed == "" -> {:ok, nil}
-      trimmed in @allowed_resolutions -> {:ok, trimmed}
-      true -> {:error, {:invalid_image_resolution, res}}
-    end
-  end
-
-  defp normalize_image_resolution(other), do: {:error, {:invalid_image_resolution, other}}
-
-  defp validate_document_bytes(bytes) when is_binary(bytes) and byte_size(bytes) > 0, do: :ok
-  defp validate_document_bytes(_bytes), do: {:error, :empty_document}
-
-  defp validate_document_mime_and_size(mode, mime_type, size_bytes)
-       when is_binary(mime_type) do
-    normalized = mime_type |> String.trim() |> String.downcase()
-    check_mime_for_mode(mode, normalized, size_bytes, mime_type)
-  end
-
-  defp validate_document_mime_and_size(_mode, mime_type, _size_bytes),
-    do: {:error, {:unsupported_document_mime, mime_type}}
-
-  defp check_mime_for_mode(mode, "application/pdf", size_bytes, _raw_mime)
-       when mode in [:pdf, :pdf_ocr, :document, :document_ocr] do
-    check_document_size("application/pdf", size_bytes, @max_pdf_bytes)
-  end
-
-  defp check_mime_for_mode(mode, normalized, size_bytes, raw_mime)
-       when mode in [:image, :image_ocr, :document, :document_ocr] do
-    if normalized in @allowed_image_mimes do
-      check_document_size(normalized, size_bytes, @max_image_bytes)
-    else
-      {:error, {:unsupported_document_mime, raw_mime}}
-    end
-  end
-
-  defp check_mime_for_mode(_mode, _normalized, _size_bytes, raw_mime),
-    do: {:error, {:unsupported_document_mime, raw_mime}}
-
-  defp check_document_size(mime, size_bytes, max_bytes) do
-    if size_bytes > max_bytes, do: {:error, :document_too_large}, else: {:ok, mime}
-  end
-
-  defp extract_ocr_markdown(document_input, opts) do
-    Keyword.get(opts, :ocr_markdown) ||
-      Map.get(document_input, :ocr_markdown) ||
-      Map.get(document_input, "ocr_markdown") ||
-      Map.get(document_input, :markdown) ||
-      Map.get(document_input, "markdown")
-  end
-
-  defp validate_auxiliary_markdown(mode, markdown)
-       when mode in [:pdf_ocr, :image_ocr, :document_ocr] do
-    if is_binary(markdown) and String.trim(markdown) != "" do
-      :ok
-    else
-      {:error, :missing_ocr_markdown}
-    end
-  end
-
-  defp validate_auxiliary_markdown(_mode, _markdown), do: :ok
-
-  defp build_media_part(bytes, "application/pdf", filename, _image_resolution) do
-    safe_name =
-      case filename do
-        name when is_binary(name) ->
-          trimmed = String.trim(name)
-          if trimmed == "", do: "invoice.pdf", else: trimmed
-
-        _other ->
-          "invoice.pdf"
-      end
-
-    ContentPart.file(bytes, safe_name, "application/pdf")
-  end
-
-  defp build_media_part(bytes, mime_type, _filename, nil),
-    do: ContentPart.image(bytes, mime_type, %{})
-
-  defp build_media_part(bytes, mime_type, _filename, resolution),
-    do: ContentPart.image(bytes, mime_type, %{resolution: resolution})
-
-  defp build_document_context_map(extracted, currency_hint, mode, markdown) do
-    base = %{
-      "extracted" => put_decimal_amount(extracted),
-      "currency_hint" => currency_hint
-    }
-
-    if mode in [:pdf_ocr, :image_ocr, :document_ocr] do
-      Map.put(base, "ocr_markdown", markdown)
-    else
-      base
-    end
-  end
-
-  defp base_questions_for_mode(mode) when mode in [:pdf, :image, :document],
-    do: @document_questions
-
-  defp base_questions_for_mode(mode) when mode in [:pdf_ocr, :image_ocr, :document_ocr],
-    do: @document_and_ocr_questions
-
-  defp translate_google_criteria(%{criteria: criteria} = spec) when is_map(criteria) do
-    true_desc = Map.get(criteria, true) || Map.get(criteria, "true")
-    false_desc = Map.get(criteria, false) || Map.get(criteria, "false")
-
-    google_criteria =
-      %{}
-      |> maybe_put_string("true_description", true_desc)
-      |> maybe_put_string("false_description", false_desc)
-
-    if map_size(google_criteria) == 0 do
-      spec
-    else
-      Map.put(spec, :criteria, google_criteria)
-    end
-  end
-
-  defp translate_google_criteria(spec), do: spec
-
-  defp translate_openai_criteria(%{criteria: criteria, instructions: instructions} = spec)
-       when is_map(criteria) and is_binary(instructions) do
-    extra_parts =
-      [
-        format_criterion_line("True when: ", criteria, true, "true"),
-        format_criterion_line("False when: ", criteria, false, "false")
-      ]
-      |> Enum.reject(&is_nil/1)
-
-    updated_instructions =
-      case extra_parts do
-        [] -> instructions
-        parts -> instructions <> "\n" <> Enum.join(parts, "\n")
-      end
-
-    spec
-    |> Map.put(:instructions, updated_instructions)
-    |> Map.delete(:criteria)
-  end
-
-  defp translate_openai_criteria(spec), do: Map.delete(spec, :criteria)
-
-  defp format_criterion_line(prefix, criteria, bool_key, str_key) do
-    desc = Map.get(criteria, bool_key) || Map.get(criteria, str_key)
-    if is_binary(desc) and desc != "", do: prefix <> desc, else: nil
-  end
-
-  defp maybe_put_string(map, _key, nil), do: map
-  defp maybe_put_string(map, key, val) when is_binary(val), do: Map.put(map, key, val)
 
   defp maybe_put_field_issues(result, []), do: result
 

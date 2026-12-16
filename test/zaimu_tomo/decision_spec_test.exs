@@ -70,13 +70,9 @@ defmodule ZaimuTomo.DecisionSpecTest do
   describe "document_verification_payload/4" do
     test "builds PDF Context without resolution metadata and uses v2-doc" do
       doc = %{bytes: "%PDF-1.4\n%%EOF", mime_type: "application/pdf", filename: "receipt.pdf"}
-      extracted = sample_extracted()
 
       assert {:ok, payload} =
-               DecisionSpec.document_verification_payload(
-                 doc,
-                 extracted,
-                 "CHF",
+               document(doc,
                  input_mode: :pdf,
                  image_resolution: :high
                )
@@ -108,22 +104,15 @@ defmodule ZaimuTomo.DecisionSpecTest do
 
     test "builds pdf_ocr Context with auxiliary ocr_markdown and validates non-empty OCR" do
       doc = %{bytes: "%PDF-1.4\n", mime_type: "application/pdf", filename: "inv.pdf"}
-      extracted = sample_extracted()
 
       assert {:error, :missing_ocr_markdown} =
-               DecisionSpec.document_verification_payload(
-                 doc,
-                 extracted,
-                 "CHF",
+               document(doc,
                  input_mode: :pdf_ocr,
                  ocr_markdown: "   "
                )
 
       assert {:ok, payload} =
-               DecisionSpec.document_verification_payload(
-                 doc,
-                 extracted,
-                 "CHF",
+               document(doc,
                  input_mode: :pdf_ocr,
                  ocr_markdown: "Total CHF 12.50"
                )
@@ -154,23 +143,11 @@ defmodule ZaimuTomo.DecisionSpecTest do
     end
 
     test "rejects empty document bytes and unsupported MIME for pdf mode" do
-      extracted = sample_extracted()
-
       assert {:error, :empty_document} =
-               DecisionSpec.document_verification_payload(
-                 %{bytes: "", mime_type: "application/pdf"},
-                 extracted,
-                 "CHF",
-                 input_mode: :pdf
-               )
+               document(%{bytes: "", mime_type: "application/pdf"}, input_mode: :pdf)
 
       assert {:error, {:unsupported_document_mime, "image/png"}} =
-               DecisionSpec.document_verification_payload(
-                 %{bytes: "png", mime_type: "image/png"},
-                 extracted,
-                 "CHF",
-                 input_mode: :pdf
-               )
+               document(%{bytes: "png", mime_type: "image/png"}, input_mode: :pdf)
     end
   end
 
@@ -228,6 +205,9 @@ defmodule ZaimuTomo.DecisionSpecTest do
       assert enriched["latency_ms"] == 42
     end
   end
+
+  defp document(doc, opts),
+    do: DecisionSpec.document_verification_payload(doc, sample_extracted(), "CHF", opts)
 
   defp sample_extracted do
     %{

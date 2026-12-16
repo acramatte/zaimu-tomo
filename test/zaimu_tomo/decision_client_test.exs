@@ -27,6 +27,12 @@ defmodule ZaimuTomo.DecisionClientTest do
   test "validate_config respects :typesafe enabled: false when api_key opt is omitted" do
     assert {:error, :disabled} = DecisionClient.validate_config(:typesafe)
 
+    assert {:error, :invalid_model} =
+             DecisionClient.validate_config(:typesafe, model: "oops", api_key: "explicit-key")
+
+    assert {:error, :invalid_configuration} =
+             DecisionClient.validate_config(:google, total_timeout: -1)
+
     assert {:error, {:unsupported_input_mode, :typesafe, :pdf}} =
              DecisionClient.validate_config(:typesafe, input_mode: :pdf, api_key: "explicit-key")
 
@@ -46,30 +52,10 @@ defmodule ZaimuTomo.DecisionClientTest do
       refute Map.has_key?(body["questions"], "invoice_number_supported")
       assert is_binary(body["questions"]["amount_supported"]["criteria"]["true_description"])
 
-      answers =
-        Map.new(body["questions"], fn {id, _q} ->
-          prob = if id == "amount_supported", do: 0.25, else: 0.95
-          {id, %{"type" => "noul", "noul" => prob, "confidence" => 0.98}}
-        end)
-
-      json_response(conn, %{
-        "answers" => answers,
-        "usage" => %{
-          "total_input_tokens" => 50,
-          "total_output_tokens" => 0,
-          "total_tokens" => 50
-        }
-      })
+      google_response(conn, body, 0.25, 50)
     end)
 
-    extracted = %{
-      "amount_to_pay_cents" => 1500,
-      "currency" => "CHF",
-      "invoice_date" => "2026-04-01",
-      "invoice_number" => "",
-      "issuer" => "Migros",
-      "reason_for_payment" => "Lunch"
-    }
+    extracted = %{sample_extracted() | "invoice_number" => ""}
 
     assert {:ok, shadow} =
              DecisionClient.verify_extraction(
@@ -108,19 +94,7 @@ defmodule ZaimuTomo.DecisionClientTest do
 
       assert file_part["data"] == Base.encode64(pdf_bytes)
 
-      answers =
-        Map.new(body["questions"], fn {id, _q} ->
-          {id, %{"type" => "noul", "noul" => 0.96, "confidence" => 0.99}}
-        end)
-
-      json_response(conn, %{
-        "answers" => answers,
-        "usage" => %{
-          "total_input_tokens" => 100,
-          "total_output_tokens" => 0,
-          "total_tokens" => 100
-        }
-      })
+      google_response(conn, body, 0.96, 100)
     end)
 
     doc = %{bytes: pdf_bytes, mime_type: "application/pdf", filename: "inv.pdf"}
@@ -156,19 +130,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       assert image_part["data"] == Base.encode64(png_bytes)
       assert image_part["resolution"] == "high"
 
-      answers =
-        Map.new(body["questions"], fn {id, _q} ->
-          {id, %{"type" => "noul", "noul" => 0.99, "confidence" => 0.99}}
-        end)
-
-      json_response(conn, %{
-        "answers" => answers,
-        "usage" => %{
-          "total_input_tokens" => 80,
-          "total_output_tokens" => 0,
-          "total_tokens" => 80
-        }
-      })
+      google_response(conn, body, 0.99, 80)
     end)
 
     assert {:ok, img_shadow} =
@@ -212,16 +174,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       })
     end)
 
-    assert {:ok, shadow} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :openrouter,
-               api_key: "or-key",
-               base_url: "https://openrouter.test",
-               req_http_options: [plug: {Req.Test, stub_name}]
-             )
+    assert {:ok, shadow} = verify(:openrouter, stub_name, "or-key")
 
     assert shadow["provider"] == "openrouter"
     assert shadow["model"] == "google/gemini-decision-2"
@@ -255,16 +208,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       })
     end)
 
-    assert {:ok, shadow} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :openai,
-               api_key: "oa-key",
-               base_url: "https://openai.test",
-               req_http_options: [plug: {Req.Test, stub_name}]
-             )
+    assert {:ok, shadow} = verify(:openai, stub_name, "oa-key")
 
     assert shadow["provider"] == "openai"
     assert shadow["model"] == "gpt-6-luna"
@@ -328,16 +272,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       |> Plug.Conn.send_resp(429, ~s({"error":"SECRET_BODY_PII_TEXT"}))
     end)
 
-    assert {:error, {:http, 429}} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :google,
-               api_key: "goog-key",
-               base_url: "https://google.test",
-               req_http_options: [plug: {Req.Test, http_stub}]
-             )
+    assert {:error, {:http, 429}} = verify(:google, http_stub, "goog-key")
 
     invalid_stub = :decision_invalid_response
 
@@ -345,16 +280,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       json_response(conn, %{"answers" => %{}})
     end)
 
-    assert {:error, :invalid_response} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :google,
-               api_key: "goog-key",
-               base_url: "https://google.test",
-               req_http_options: [plug: {Req.Test, invalid_stub}]
-             )
+    assert {:error, :invalid_response} = verify(:google, invalid_stub, "goog-key")
 
     timeout_stub = :decision_timeout_error
 
@@ -363,17 +289,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       json_response(conn, %{"answers" => %{}})
     end)
 
-    assert {:error, :timeout} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :google,
-               api_key: "goog-key",
-               base_url: "https://google.test",
-               total_timeout: 15,
-               req_http_options: [plug: {Req.Test, timeout_stub}]
-             )
+    assert {:error, :timeout} = verify(:google, timeout_stub, "goog-key", total_timeout: 15)
   end
 
   test "verifies TypeSafe System One via /v1/systemone and records the model that answered" do
@@ -398,20 +314,38 @@ defmodule ZaimuTomo.DecisionClientTest do
       })
     end)
 
-    assert {:ok, shadow} =
-             DecisionClient.verify_extraction(
-               "Receipt",
-               sample_extracted(),
-               "CHF",
-               provider: :typesafe,
-               api_key: "ts-key",
-               base_url: "https://typesafe.test",
-               req_http_options: [plug: {Req.Test, ts_stub}]
-             )
+    assert {:ok, shadow} = verify(:typesafe, ts_stub, "ts-key")
 
     assert shadow["provider"] == "typesafe"
     assert shadow["model"] == "jev-1.14.0-20261201"
     assert shadow["field_probabilities"]["amount_to_pay_cents"] == 0.09
+  end
+
+  defp verify(provider, stub, key, opts \\ []) do
+    config = [
+      provider: provider,
+      api_key: key,
+      base_url: "https://#{provider}.test",
+      req_http_options: [plug: {Req.Test, stub}]
+    ]
+
+    DecisionClient.verify_extraction("Receipt", sample_extracted(), "CHF", opts ++ config)
+  end
+
+  defp google_response(conn, body, amount, tokens) do
+    answers =
+      Map.new(body["questions"], fn {id, _} ->
+        prob = if id == "amount_supported", do: amount, else: 0.95
+        {id, %{"type" => "noul", "noul" => prob, "confidence" => 0.98}}
+      end)
+
+    usage = %{
+      "total_input_tokens" => tokens,
+      "total_output_tokens" => 0,
+      "total_tokens" => tokens
+    }
+
+    json_response(conn, %{"answers" => answers, "usage" => usage})
   end
 
   defp json_response(conn, body) do

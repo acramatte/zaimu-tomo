@@ -7,7 +7,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl
       mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --splits train,validation
-      mix zaimu_tomo.dataset.sweep_jev --input tmp/eval/rep.jsonl --replay --provider google --model gemini-decision-2 --input-mode pdf --documents-dir tmp/docs --save-replay tmp/rep_gemini_pdf.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --input tmp/canonical.jsonl --replay --provider google --model gemini-decision-2 --input-mode pdf --documents-dir tmp/docs --save-replay tmp/rep_gemini_pdf.jsonl
       mix zaimu_tomo.dataset.sweep_jev --from-s3 --version v001 --thresholds 0.2,0.25,0.3,0.35,0.4,0.7
 
   Local `--input` runs without booting Postgres or the web endpoint; `--replay`
@@ -59,15 +59,22 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--save-replay` — optional path to save the replayed JSONL records so
       follow-up sweeps can run offline.
     * `--output-json` — optional path to write the full sweep report as JSON.
+    * `--compare LABEL[@THRESH]=PATH` — repeat to compare saved replays offline.
+    * `--specs PROVIDER:MODEL[@MODE],...` — replay and compare, optionally saving to `--save-dir`.
+    * `--tune-splits` / `--eval-splits` — disjoint calibration and evaluation splits
+      (default `train,validation` / `test`). `--focus-threshold` pins all unpinned entries.
   """
   @shortdoc "Sweeps decision review thresholds offline (or via live replay) against a dataset"
 
   use Mix.Task
 
+  alias ZaimuTomo.Datasets.DecisionBenchmark
   alias ZaimuTomo.Datasets.JevThresholdSweep
   alias ZaimuTomo.Release
 
   @usage """
+  usage: mix zaimu_tomo.dataset.sweep_decision --compare LABEL[@THRESH]=PATH ...
+  mix zaimu_tomo.dataset.sweep_decision --input PATH --specs SPEC,... [--save-dir DIR]
   usage: mix zaimu_tomo.dataset.sweep_jev \
   (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
   [--splits LIST] [--prompt-version LIST] [--thresholds LIST] \
@@ -82,6 +89,11 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   """
 
   @switches [
+    compare: :keep,
+    specs: :keep,
+    save_dir: :string,
+    tune_splits: :string,
+    eval_splits: :string,
     input: :string,
     from_s3: :boolean,
     s3_key: :string,
@@ -114,64 +126,68 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   def run(args) do
     case OptionParser.parse(args, strict: @switches) do
       {opts, [], []} ->
-        opts
-        |> normalize_cli_opts()
-        |> dispatch()
+        dispatch(opts)
 
       _ ->
         Mix.raise(@usage)
     end
   end
 
-  defp normalize_cli_opts(opts) do
-    case Keyword.fetch(opts, :image_resolution) do
-      {:ok, raw} -> Keyword.put(opts, :image_resolution, parse_image_resolution!(raw))
-      :error -> opts
-    end
-  end
-
-  defp parse_image_resolution!(raw) do
-    case String.downcase(String.trim(raw)) do
-      "low" ->
-        :low
-
-      "medium" ->
-        :medium
-
-      "high" ->
-        :high
-
-      other ->
-        Mix.raise("invalid --image-resolution #{inspect(other)}; expected low, medium, or high")
-    end
-  end
-
   defp dispatch(opts) do
+    compares = Keyword.get_values(opts, :compare)
+
+    specs =
+      for group <- Keyword.get_values(opts, :specs),
+          value <- String.split(group, ","),
+          do: String.trim(value)
+
+    case compares do
+      [] ->
+        dispatch_sweep(specs, opts)
+
+      _ when specs != [] ->
+        Mix.raise("--compare cannot be combined with --specs")
+
+      _ ->
+        if opts[:replay], do: Mix.raise("--compare cannot be combined with --replay")
+        print_result(DecisionBenchmark.compare(compares, opts), DecisionBenchmark)
+    end
+  end
+
+  defp dispatch_sweep(specs, opts) do
+    storage? = opts[:from_s3] || opts[:s3_key] || opts[:documents_from_s3]
+
     cond do
-      Keyword.get(opts, :from_s3, false) or is_binary(Keyword.get(opts, :s3_key)) or
-          Keyword.get(opts, :documents_from_s3, false) ->
+      specs != [] && storage? ->
+        Release.compare_decision_models!(specs, Keyword.put(opts, :mode, :specs))
+
+      storage? ->
         Release.sweep_jev_thresholds!(opts)
 
-      is_binary(Keyword.get(opts, :input)) ->
-        run_local(opts)
+      not is_binary(opts[:input]) ->
+        Mix.raise(@usage)
 
       true ->
-        Mix.raise(@usage)
+        run_local(specs, opts)
     end
   end
 
-  defp run_local(opts) do
-    if Keyword.get(opts, :replay, false) do
-      prepare_replay_runtime(Keyword.get(opts, :provider))
+  defp run_local(specs, opts) do
+    if opts[:replay] || specs != [] do
+      Mix.Task.run("app.config")
+      {:ok, _} = Application.ensure_all_started(:req_llm)
     end
 
-    case JevThresholdSweep.sweep(opts) do
-      {:ok, report} ->
-        IO.puts(JevThresholdSweep.format_report(report))
+    if specs == [],
+      do: print_result(JevThresholdSweep.sweep(opts), JevThresholdSweep),
+      else: print_result(DecisionBenchmark.run_specs(specs, opts), DecisionBenchmark)
+  end
 
-      {:error, reason} ->
-        Mix.raise(format_error_message(reason))
-    end
+  defp print_result({:ok, report}, module), do: IO.puts(module.format_report(report))
+  defp print_result({:error, reason}, _), do: Mix.raise(format_error_message(reason))
+
+  defp format_error_message({:pin_threshold_required, label}) do
+    "#{label}: no shared calibration positives; use canonical data or pin --focus-threshold or LABEL@THRESH=PATH"
   end
 
   defp format_error_message(:typesafe_not_configured) do
@@ -209,15 +225,5 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
   defp format_error_message(reason) do
     "decision threshold sweep failed: #{inspect(reason)}"
-  end
-
-  defp prepare_replay_runtime(provider) do
-    Mix.Task.run("app.config")
-
-    case JevThresholdSweep.normalize_replay_provider(provider) do
-      {:ok, :cloudflare} -> {:ok, _started} = Application.ensure_all_started(:req)
-      {:ok, _provider} -> {:ok, _started} = Application.ensure_all_started(:req_llm)
-      {:error, {:invalid_provider, other}} -> Mix.raise("invalid --provider #{inspect(other)}")
-    end
   end
 end

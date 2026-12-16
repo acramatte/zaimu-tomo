@@ -163,6 +163,9 @@ defmodule ZaimuTomo.Datasets.ExportersTest do
     assert Enum.map(eval_rep, & &1["document_id"]) == [3, 6, 8, 9]
     doc3_eval = Enum.find(eval_rep, &(&1["document_id"] == 3))
     assert doc3_eval["expected_verdict"] == "verified"
+    assert doc3_eval["file_matches_posted_snapshot"] == false
+    assert doc3_eval["mime_type"] == "application/pdf"
+    assert doc3_eval["content_sha256"] == Fingerprint.sha256("bytes-3")
     doc9_eval = Enum.find(eval_rep, &(&1["document_id"] == 9))
     assert doc9_eval["expected_verdict"] == "verified"
 

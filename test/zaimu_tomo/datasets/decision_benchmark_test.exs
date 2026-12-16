@@ -1,7 +1,9 @@
 defmodule ZaimuTomo.Datasets.DecisionBenchmarkTest do
   use ExUnit.Case, async: true
 
+  alias Mix.Tasks.ZaimuTomo.Dataset.SweepDecision
   alias ZaimuTomo.Datasets.DecisionBenchmark
+  alias ZaimuTomo.DecisionSpec
 
   describe "parse_spec/1" do
     test "parses provider:model and @input_mode combinations including Cloudflare @cf IDs" do
@@ -114,29 +116,95 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmarkTest do
     end
 
     @tag :tmp_dir
-    test "falls back to in-sample calibration when train+validation has zero positives", %{
-      tmp_dir: tmp_dir
-    } do
-      path = Path.join(tmp_dir, "test_only.jsonl")
+    test "never tunes against test when calibration has no positives", %{tmp_dir: dir} do
+      path = Path.join(dir, "test.jsonl")
+      train = eval_row("tr", "train", false, 0.10, "verified", 15, {50, 5, nil})
+      test = eval_row("te", "test", true, 0.45, "verified", 20, {50, 5, nil})
 
-      rows = [
-        eval_row("tr-1", "train", false, 0.10, "verified", 15, {50, 5, nil}),
-        eval_row("te-1", "test", true, 0.45, "verified", 20, {50, 5, nil}),
-        eval_row("te-2", "test", false, 0.15, "verified", 30, {50, 5, nil})
-      ]
+      for rows <- [[train, test], [test]] do
+        write_jsonl(path, rows)
 
-      write_jsonl(path, rows)
+        assert {:error, {:pin_threshold_required, "OnlyTest"}} =
+                 DecisionBenchmark.compare(["OnlyTest=#{path}"], thresholds: [0.30, 0.60])
+      end
 
-      assert {:ok, report} =
-               DecisionBenchmark.compare(["OnlyTest=#{path}"], thresholds: [0.30, 0.60])
+      output =
+        ExUnit.CaptureIO.capture_io(fn ->
+          SweepDecision.run(["--compare", "OnlyTest@0.60=#{path}"])
+        end)
 
-      entry = hd(report.entries)
-      assert entry.threshold_source == :in_sample_fallback
-      assert entry.locked_threshold == 0.30
+      assert output =~ "OnlyTest"
+      assert output =~ "0.60"
+    end
+
+    test "rejects duplicate documents, conflicting truth and mixed models" do
+      row = eval_row("a", "test", true, 0.7, "verified", 10, {50, 5, nil})
+      entry = %{label: "a", records: [row], threshold: 0.5}
+      other = %{row | "document_id" => "b"}
+      mixed = put_in(other, ["baseline_jev", "model"], "m2")
+
+      assert {:error, {:invalid_document_ids, "a"}} =
+               DecisionBenchmark.compare([%{entry | records: [row, row]}])
+
+      assert {:error, {:mixed_replay, "a"}} =
+               DecisionBenchmark.compare([%{entry | records: [row, mixed]}])
+
+      assert {:error, {:no_common_samples, counts}} =
+               DecisionBenchmark.compare([entry, %{entry | label: "b", records: [other]}])
+
+      assert counts["b"].evaluated_count == 1
+
+      assert {:error, :inconsistent_ground_truth} =
+               DecisionBenchmark.compare([
+                 entry,
+                 %{entry | label: "b", records: [%{row | "split" => "train"}]}
+               ])
     end
   end
 
   describe "run_specs/2" do
+    test "rejects overlapping calibration and evaluation before replay" do
+      assert {:error, :overlapping_splits} =
+               DecisionBenchmark.run_specs(["google"], tune_splits: "train,test")
+    end
+
+    @tag :tmp_dir
+    test "partial replays discard prior predictions even after saving", %{tmp_dir: dir} do
+      train = eval_row("tr", "train", true, 0.35, "verified", 10, {50, 5, nil})
+      test = %{train | "split" => "test", "document_id" => "te"}
+      shadow = %{test["baseline_jev"] | "model" => "jev-1.14.0", "provider" => "typesafe"}
+
+      opts = [
+        records: [train, test],
+        splits: "test",
+        focus_threshold: 0.5,
+        replay_fun: fn _, _, _ -> {:ok, shadow} end
+      ]
+
+      assert {:error, {:pin_threshold_required, _}} =
+               DecisionBenchmark.run_specs(["typesafe"], Keyword.delete(opts, :focus_threshold))
+
+      assert {:ok, %{entries: [%{path: nil}]}} = DecisionBenchmark.run_specs(["typesafe"], opts)
+
+      assert {:ok, %{entries: [entry]}} =
+               DecisionBenchmark.run_specs(["typesafe"], [save_dir: dir] ++ opts)
+
+      assert entry.models == ["jev-1.14.0"]
+      assert entry.tune.evaluated_count == 0
+      assert entry.test.evaluated_count == 1
+
+      assert is_nil(
+               entry.path
+               |> File.stream!()
+               |> Enum.at(0)
+               |> Jason.decode!()
+               |> Map.get("baseline_jev")
+             )
+
+      assert {:ok, %{entries: [^entry]}} =
+               DecisionBenchmark.compare(["#{entry.label}@0.5=#{entry.path}"])
+    end
+
     @tag :tmp_dir
     test "executes OCR and PDF specs cleanly and persists saved replays under save_dir", %{
       tmp_dir: tmp_dir
@@ -161,21 +229,21 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmarkTest do
       replay_fun = fn spec, _input, _candidate, _currency ->
         prob = if spec.provider == :google, do: 0.8, else: 0.6
 
+        opts = [
+          prompt_version: DecisionSpec.prompt_version(spec.input_mode),
+          provider: to_string(spec.provider),
+          input_mode: to_string(spec.input_mode),
+          latency_ms: 25
+        ]
+
         {:ok,
-         %{
-           "status" => "needs_review",
-           "model" => spec.model,
-           "prompt_version" => if(spec.input_mode == :pdf, do: "v2-doc", else: "v2"),
-           "review_threshold" => 0.5,
-           "max_error_probability" => prob,
-           "field_probabilities" => %{"amount_to_pay_cents" => prob},
-           "field_issues" => ["amount_to_pay_cents"],
-           "error" => nil,
-           "usage" => %{"input_tokens" => 60, "output_tokens" => 0},
-           "provider" => Atom.to_string(spec.provider),
-           "input_mode" => Atom.to_string(spec.input_mode),
-           "latency_ms" => 25
-         }}
+         DecisionSpec.compose_shadow_result(
+           spec.model,
+           %{"amount_to_pay_cents" => prob},
+           0.5,
+           %{input_tokens: 60, output_tokens: 0},
+           opts
+         )}
       end
 
       assert {:ok, report} =
@@ -195,6 +263,12 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmarkTest do
       assert pdf_entry.operational.document_skips == %{non_pdf_document: 1}
       assert File.exists?(pdf_entry.path)
       assert String.starts_with?(pdf_entry.path, save_dir)
+      assert is_nil(report.leaderboard_split)
+      assert Enum.all?(report.entries, &(&1.combined.evaluated_count == 1))
+      assert Enum.sort(Enum.map(report.entries, & &1.operational.evaluated_count)) == [1, 2]
+      saved = Enum.map(report.entries, &Map.take(&1, [:label, :path]))
+      assert {:ok, offline} = DecisionBenchmark.compare(saved, thresholds: [0.40, 0.70])
+      assert offline.entries == report.entries
     end
   end
 

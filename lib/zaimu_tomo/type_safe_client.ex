@@ -7,6 +7,7 @@ defmodule ZaimuTomo.TypeSafeClient do
   state projections, and shadow result schema live in `ZaimuTomo.DecisionSpec`.
   """
 
+  alias ZaimuTomo.DecisionEvaluation
   alias ZaimuTomo.DecisionSpec
 
   # Pinned rather than `jev-latest`: the alias moves to each new release, and
@@ -53,11 +54,8 @@ defmodule ZaimuTomo.TypeSafeClient do
     if Keyword.get(config, :enabled, false) do
       with {:ok, api_key} <- api_key(config),
            {:ok, threshold} <- review_threshold(config),
-           {:ok, %{state: state, questions: questions}} <-
-             verification_payload(markdown, extracted_data, currency_hint),
-           {:ok, response} <- request(state, questions, api_key, config),
-           {:ok, probabilities} <- parse_probabilities(response, questions) do
-        {:ok, compose_shadow_result(response.model, probabilities, threshold, response.usage)}
+           {:ok, payload} <- verification_payload(markdown, extracted_data, currency_hint) do
+        DecisionEvaluation.run(model_spec(config), payload, threshold, options(api_key, config))
       end
     else
       :disabled
@@ -67,8 +65,9 @@ defmodule ZaimuTomo.TypeSafeClient do
   def verify_extraction(_markdown, _extracted_data, _currency_hint, _config_overrides),
     do: {:error, :invalid_input}
 
-  defp request(state, questions, api_key, config) do
-    options = [
+  defp options(api_key, config) do
+    [
+      evaluator: Keyword.get(config, :evaluator, &ReqLLM.evaluate/4),
       api_key: api_key,
       base_url: Keyword.get(config, :base_url, "https://api.typesafe.ai"),
       receive_timeout: Keyword.get(config, :receive_timeout, 30_000),
@@ -76,70 +75,7 @@ defmodule ZaimuTomo.TypeSafeClient do
       max_retries: Keyword.get(config, :max_retries, 0),
       req_http_options: Keyword.get(config, :req_http_options, [])
     ]
-
-    evaluator = Keyword.get(config, :evaluator, &ReqLLM.evaluate/4)
-
-    case evaluator.(model_spec(config), state, questions, options) do
-      {:ok, response} ->
-        {:ok, response}
-
-      {:error, reason} ->
-        {:error, classify_request_error(reason)}
-
-      _invalid_response ->
-        {:error, :invalid_response}
-    end
   end
-
-  defp classify_request_error(%ReqLLM.Error.API.Timeout{}), do: :timeout
-
-  defp classify_request_error(%ReqLLM.Error.API.Request{status: status})
-       when is_integer(status) and status not in 200..299,
-       do: {:http, status}
-
-  defp classify_request_error(%ReqLLM.Error.API.Request{
-         cause: %ReqLLM.Error.API.Response{status: status}
-       })
-       when is_integer(status) and status not in 200..299,
-       do: {:http, status}
-
-  defp classify_request_error(%ReqLLM.Error.API.Request{
-         cause: %ReqLLM.Error.API.Response{status: status}
-       })
-       when status in 200..299,
-       do: :invalid_response
-
-  defp classify_request_error(%ReqLLM.Error.API.Request{cause: %{reason: :timeout}}),
-    do: :timeout
-
-  defp classify_request_error(%ReqLLM.Error.API.Request{
-         cause: %{__struct__: module, reason: _reason}
-       })
-       when module in [Req.TransportError, Finch.TransportError, Mint.TransportError],
-       do: :transport
-
-  defp classify_request_error(%ReqLLM.Error.API.Response{}), do: :invalid_response
-  defp classify_request_error(_reason), do: :request_failed
-
-  defp parse_probabilities(%ReqLLM.Response{object: answers}, questions) when is_map(answers) do
-    field_by_question = DecisionSpec.field_by_question()
-
-    questions
-    |> Map.keys()
-    |> Enum.reduce_while({:ok, %{}}, fn id, {:ok, probabilities} ->
-      case answers[id] do
-        %{"type" => "boolean", "probability" => probability}
-        when is_number(probability) and probability >= 0 and probability <= 1 ->
-          field = Map.fetch!(field_by_question, id)
-          {:cont, {:ok, Map.put(probabilities, field, error_probability(probability))}}
-
-        _other ->
-          {:halt, {:error, :invalid_response}}
-      end
-    end)
-  end
-
-  defp parse_probabilities(_response, _questions), do: {:error, :invalid_response}
 
   @doc false
   @spec error_probability(number()) :: float()
