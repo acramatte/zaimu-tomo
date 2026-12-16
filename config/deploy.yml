@@ -57,14 +57,22 @@ env:
     PHX_HOST: <%= ENV.fetch("PHX_HOST", "10.0.0.1") %>
     PORT: "4000"
     POOL_SIZE: "10"
-    AI_EXTRACTOR_BACKEND: "nousresearch"
-    AI_EXTRACTOR_MODEL: "qwen/qwen4-35b-a3b"
-    AI_EXTRACTOR_MAX_TOKENS: "8192"
-    AI_EXTRACTOR_RECEIVE_TIMEOUT: "120000"
-    AI_VERIFIER_BACKEND: "nousresearch"
-    AI_VERIFIER_MODEL: "meta/muse-ember-1.1"
-    AI_VERIFIER_MAX_TOKENS: <%= ENV.fetch("AI_VERIFIER_MAX_TOKENS", "4096") %>
-    AI_VERIFIER_RECEIVE_TIMEOUT: "120000"
+    # AI workflow prod defaults live in config/runtime.exs; forward optional
+    # deploy-time overrides here without duplicating model names or limits.
+    <% %w[
+      AI_EXTRACTOR_BACKEND
+      AI_EXTRACTOR_MODEL
+      AI_EXTRACTOR_MAX_TOKENS
+      AI_EXTRACTOR_RECEIVE_TIMEOUT
+      AI_VERIFIER_BACKEND
+      AI_VERIFIER_MODEL
+      AI_VERIFIER_MAX_TOKENS
+      AI_VERIFIER_RECEIVE_TIMEOUT
+    ].each do |var| %>
+    <% if ENV[var] && !ENV[var].empty? %>
+    <%= var %>: <%= ENV[var].inspect %>
+    <% end %>
+    <% end %>
     MISTRAL_URL: "https://api.mistral.ai/v1"
     NOUSRESEARCH_URL: <%= ENV.fetch("NOUSRESEARCH_URL", "https://inference-api.nousresearch.com/v1") %>
     S3_ENDPOINT: "http://zaimu-tomo-rustfs:9000"

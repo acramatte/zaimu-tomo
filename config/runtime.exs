@@ -103,6 +103,9 @@ if config_env() != :test do
     ]
 end
 
+# Single source of truth for AI workflow prod defaults (config/deploy.yml only
+# forwards optional deploy-time overrides). Swapping a prod model only requires
+# editing its string below.
 default_extractor =
   if config_env() == :prod,
     do: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b"],
@@ -113,16 +116,15 @@ default_verifier =
     do: [backend: :nousresearch, model: "meta/muse-ember-1.1"],
     else: [backend: :flm, model: "phi4-mini-it:4b"]
 
-# The verifier is often a reasoning model (e.g. meta/muse-ember-1.1) that
-# spends output tokens on chain-of-thought BEFORE emitting the structured
-# JSON. A small hard cap truncates it mid-reasoning (finish_reason: :length,
-# empty text) and fails verification. Default generously and let the role
-# override via env.
+# The verifier is often a reasoning model that spends output tokens on
+# chain-of-thought BEFORE emitting the structured JSON. A small hard cap
+# truncates it mid-reasoning (finish_reason: :length, empty text) and fails
+# verification. Default generously and let the role override via env.
 default_verifier_max_tokens = 4096
 
-# The extractor can be a reasoning model too (e.g. qwen/qwen4-35b-a3b). Without
-# an explicit cap ReqLLM falls back to 4096, and a long chain-of-thought then
-# ends with finish_reason: :length and no structured object.
+# The extractor can be a reasoning model too. Without an explicit cap ReqLLM
+# falls back to 4096, and a long chain-of-thought then ends with
+# finish_reason: :length and no structured object.
 default_extractor_max_tokens = 8192
 
 # Extraction responses are not streamed, so the whole generation must fit in one

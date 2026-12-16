@@ -8,6 +8,9 @@ defmodule ZaimuTomo.LLMClientTest do
   alias ZaimuTomo.DocumentProcessing.ErrorClassification
   alias ZaimuTomo.LLMClient
 
+  @nous_extractor_model "test-vendor/extractor-model"
+  @nous_verifier_model "test-vendor/verifier-model"
+
   defmodule StalledStub do
     def init(test_pid), do: test_pid
 
@@ -472,7 +475,7 @@ defmodule ZaimuTomo.LLMClientTest do
       original_backend_config = Application.fetch_env!(:zaimu_tomo, :nousresearch)
 
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: :nousresearch, model: "ibm-granite/granite-4.2-8b"],
+        extractor: [backend: :nousresearch, model: @nous_extractor_model],
         verifier: [backend: :flm, model: "phi4-mini-it:4b"]
       )
 
@@ -649,8 +652,8 @@ defmodule ZaimuTomo.LLMClientTest do
       )
 
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
+        extractor: [backend: :nousresearch, model: @nous_extractor_model],
+        verifier: [backend: :nousresearch, model: @nous_verifier_model]
       )
 
       garbled = %{
@@ -662,7 +665,7 @@ defmodule ZaimuTomo.LLMClientTest do
       Req.Test.stub(__MODULE__, fn conn ->
         Req.Test.json(conn, %{
           id: "test",
-          model: "meta/muse-ember-1.1",
+          model: @nous_verifier_model,
           choices: [
             %{
               index: 0,
@@ -918,12 +921,12 @@ defmodule ZaimuTomo.LLMClientTest do
 
     test "resolves independently configured nousresearch models" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: "nousresearch", model: "meta/muse-ember-1.1"]
+        extractor: [backend: "nousresearch", model: @nous_extractor_model],
+        verifier: [backend: "nousresearch", model: @nous_verifier_model]
       )
 
-      assert LLMClient.model_for(:extractor) == "qwen/qwen4-35b-a3b"
-      assert LLMClient.model_for(:verifier) == "meta/muse-ember-1.1"
+      assert LLMClient.model_for(:extractor) == @nous_extractor_model
+      assert LLMClient.model_for(:verifier) == @nous_verifier_model
     end
 
     test "requires every role to configure its model" do
@@ -939,7 +942,7 @@ defmodule ZaimuTomo.LLMClientTest do
   describe "extractor_max_tokens/0" do
     test "reads the per-role max_tokens when configured" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b", max_tokens: 6000],
+        extractor: [backend: :nousresearch, model: @nous_extractor_model, max_tokens: 6000],
         verifier: [backend: :flm, model: "phi4-mini-it:4b"]
       )
 
@@ -1072,7 +1075,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "reads the per-role max_tokens when configured" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1", max_tokens: 8192]
+        verifier: [backend: :nousresearch, model: @nous_verifier_model, max_tokens: 8192]
       )
 
       assert LLMClient.verifier_max_tokens() == 8192
@@ -1081,7 +1084,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "falls back to a reasoning-friendly default when max_tokens is unset" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
+        verifier: [backend: :nousresearch, model: @nous_verifier_model]
       )
 
       assert LLMClient.verifier_max_tokens() == 4096
@@ -1130,8 +1133,8 @@ defmodule ZaimuTomo.LLMClientTest do
 
     test "accepts nousresearch as extractor and verifier backend" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
-        extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
+        extractor: [backend: "nousresearch", model: @nous_extractor_model],
+        verifier: [backend: :nousresearch, model: @nous_verifier_model]
       )
 
       assert LLMClient.backend_for(:extractor) == :nousresearch
