@@ -164,6 +164,11 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
 
       refute stripped =~ ~r/zaimu_tomo\.rubric_review[\s\S]*?--pr-body-file/
 
+      # Comments carry mode-specific next steps, so every render and cached copy is per mode.
+      gate_runs = Regex.scan(~r/^\s*mix zaimu_tomo\.pr_gate /m, stripped)
+      assert length(gate_runs) == length(Regex.scan(~r/--gate-mode "\$GATE_MODE"/, stripped))
+      assert stripped =~ ~r/PREFIX="pr-gate-verdict-v\d+-[^"\n]*-\$\{GATE_MODE\}-"/
+
       stripped_ci =
         @repo_root
         |> Path.join(".github/workflows/ci.yml")
