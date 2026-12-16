@@ -851,6 +851,178 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     assert row_50.tn == 1
   end
 
+  describe "direct PDF replay and document skips" do
+    @tag :tmp_dir
+    test "clears pre-existing stale shadows on skipped non-PDF rows and keeps exact skipped/replay keys",
+         %{tmp_dir: tmp_dir} do
+      pdf_bytes = "%PDF-1.4\npdf-doc\n%%EOF"
+      docs_dir = Path.join(tmp_dir, "docs")
+      save_path = Path.join(tmp_dir, "replayed_pdf.jsonl")
+      File.mkdir_p!(Path.join(docs_dir, "documents"))
+      File.write!(Path.join(docs_dir, "documents/doc-1.pdf"), pdf_bytes)
+
+      stale_shadow = %{
+        "status" => "needs_review",
+        "model" => "jev-old",
+        "prompt_version" => "v2",
+        "review_threshold" => 0.7,
+        "max_error_probability" => 0.9,
+        "field_probabilities" => %{"amount_to_pay_cents" => 0.9},
+        "field_issues" => ["amount_to_pay_cents"],
+        "error" => nil,
+        "usage" => %{}
+      }
+
+      pdf_row = %{
+        "document_id" => "doc-1",
+        "split" => "test",
+        "s3_key" => "documents/doc-1.pdf",
+        "mime_type" => "application/pdf",
+        "ocr_faithful" => true,
+        "ocr_markdown" => "Total CHF 12.00",
+        "currency_hint" => "CHF",
+        "candidate_extraction" => invoice(1200, "CHF", "2026-04-01", "INV-1", "Migros", "Food"),
+        "expected_verdict" => "verified",
+        "expected_field_issues" => [],
+        "baseline_jev" => stale_shadow
+      }
+
+      png_row = %{
+        "document_id" => "doc-2",
+        "split" => "test",
+        "s3_key" => "documents/doc-2.png",
+        "mime_type" => "image/png",
+        "ocr_faithful" => true,
+        "ocr_markdown" => "Total CHF 15.00",
+        "currency_hint" => "CHF",
+        "candidate_extraction" => invoice(1500, "CHF", "2026-04-01", "INV-2", "Coop", "Snacks"),
+        "expected_verdict" => "needs_review",
+        "expected_field_issues" => ["amount_to_pay_cents"],
+        "baseline_jev" => stale_shadow
+      }
+
+      replay_fun = fn doc_payload, _candidate, _currency_hint ->
+        assert doc_payload.bytes == pdf_bytes
+        assert doc_payload.mime_type == "application/pdf"
+
+        {:ok,
+         %{
+           "status" => "verified",
+           "model" => "gemini-decision-2",
+           "prompt_version" => "v2-doc",
+           "review_threshold" => 0.5,
+           "max_error_probability" => 0.05,
+           "field_probabilities" => %{"amount_to_pay_cents" => 0.05},
+           "field_issues" => [],
+           "error" => nil,
+           "usage" => %{"input_tokens" => 100},
+           "provider" => "google",
+           "input_mode" => "pdf",
+           "latency_ms" => 35
+         }}
+      end
+
+      assert {:ok, report} =
+               JevThresholdSweep.evaluate_records([pdf_row, png_row],
+                 replay: true,
+                 input_mode: :pdf,
+                 documents_dir: docs_dir,
+                 save_replay: save_path,
+                 replay_fun: replay_fun
+               )
+
+      assert report.evaluated_count == 1
+      assert report.prompt_versions == ["v2-doc"]
+      assert report.skipped.no_jev_shadow == 1
+      assert Map.keys(report.skipped) |> length() == 7
+
+      assert report.replay.attempted == 1
+      assert report.replay.succeeded == 1
+      assert report.replay.failed == 0
+      assert report.replay.document_skips == %{non_pdf_document: 1}
+      assert JevThresholdSweep.format_report(report) =~ "doc skips: non_pdf_document=1"
+
+      json_map = JevThresholdSweep.to_json_map(report)
+      assert json_map["replay"]["document_skips"] == %{"non_pdf_document" => 1}
+
+      saved_rows =
+        save_path
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.map(&Jason.decode!/1)
+
+      saved_pdf = Enum.find(saved_rows, &(&1["document_id"] == "doc-1"))
+      saved_png = Enum.find(saved_rows, &(&1["document_id"] == "doc-2"))
+
+      assert saved_pdf["baseline_jev"]["provider"] == "google"
+      assert saved_pdf["baseline_jev"]["input_mode"] == "pdf"
+      assert saved_pdf["baseline_jev"]["latency_ms"] == 35
+      assert saved_png["baseline_jev"] == nil
+    end
+
+    @tag :tmp_dir
+    test "include_ocr_unfaithful evaluates unfaithful OCR rows in PDF replay while default skips them",
+         %{tmp_dir: tmp_dir} do
+      pdf_bytes = "%PDF-1.4\nunfaithful\n%%EOF"
+      docs_dir = Path.join(tmp_dir, "docs")
+      File.mkdir_p!(docs_dir)
+      File.write!(Path.join(docs_dir, "doc-u.pdf"), pdf_bytes)
+
+      unfaithful_row = %{
+        "document_id" => "doc-u",
+        "split" => "test",
+        "s3_key" => "documents/doc-u.pdf",
+        "mime_type" => "application/pdf",
+        "ocr_faithful" => false,
+        "ocr_markdown" => "garbled OCR",
+        "currency_hint" => "CHF",
+        "candidate_extraction" => invoice(1200, "CHF", "2026-04-01", "INV-1", "Migros", "Food"),
+        "expected_verdict" => "verified",
+        "expected_field_issues" => []
+      }
+
+      replay_fun = fn _doc_payload, _candidate, _currency_hint ->
+        {:ok,
+         %{
+           "status" => "verified",
+           "model" => "gemini-decision-2",
+           "prompt_version" => "v2-doc",
+           "review_threshold" => 0.5,
+           "max_error_probability" => 0.04,
+           "field_probabilities" => %{"amount_to_pay_cents" => 0.04},
+           "field_issues" => [],
+           "error" => nil,
+           "usage" => %{}
+         }}
+      end
+
+      assert {:ok, default_report} =
+               JevThresholdSweep.evaluate_records([unfaithful_row],
+                 replay: true,
+                 input_mode: :pdf,
+                 documents_dir: docs_dir,
+                 replay_fun: replay_fun
+               )
+
+      assert default_report.evaluated_count == 0
+      assert default_report.skipped.ocr_unfaithful == 1
+      refute Map.has_key?(default_report.replay, :document_skips)
+      assert Map.keys(default_report.replay) |> length() == 5
+
+      assert {:ok, included_report} =
+               JevThresholdSweep.evaluate_records([unfaithful_row],
+                 replay: true,
+                 input_mode: :pdf,
+                 documents_dir: docs_dir,
+                 include_ocr_unfaithful: true,
+                 replay_fun: replay_fun
+               )
+
+      assert included_report.evaluated_count == 1
+      assert included_report.skipped.ocr_unfaithful == 0
+    end
+  end
+
   defp write_jsonl(path, rows) do
     File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
   end

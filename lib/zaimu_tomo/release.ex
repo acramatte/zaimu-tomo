@@ -6,6 +6,7 @@ defmodule ZaimuTomo.Release do
   @app :zaimu_tomo
 
   alias ZaimuTomo.Datasets.Builder, as: DatasetBuilder
+  alias ZaimuTomo.Datasets.DecisionBenchmark
   alias ZaimuTomo.Datasets.Exporters, as: DatasetExporters
   alias ZaimuTomo.Datasets.JevThresholdSweep
   alias ZaimuTomo.Datasets.LangfusePublisher
@@ -98,6 +99,26 @@ defmodule ZaimuTomo.Release do
 
       {:error, reason} ->
         raise "jev threshold sweep failed: #{inspect(reason)}"
+    end
+  end
+
+  def compare_decision_models!(entries_or_specs, opts \\ []) do
+    start_app()
+
+    result =
+      if Keyword.get(opts, :mode) == :specs do
+        DecisionBenchmark.run_specs(entries_or_specs, opts)
+      else
+        DecisionBenchmark.compare(entries_or_specs, opts)
+      end
+
+    case result do
+      {:ok, report} ->
+        IO.puts(DecisionBenchmark.format_report(report))
+        report
+
+      {:error, reason} ->
+        raise "decision benchmark failed: #{inspect(reason)}"
     end
   end
 
