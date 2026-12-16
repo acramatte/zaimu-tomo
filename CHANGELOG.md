@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.8.0](https://github.com/acramatte/zaimu-tomo/compare/v0.7.0...v0.8.0) (2026-12-16)
+
+
+### Features
+
+* add an inbox that walks through documents needing action ([6354c84](https://github.com/acramatte/zaimu-tomo/commit/6354c848b04e3988f533fda2949dd992c2811cbf))
+* add Cloudflare Clef-2 replay provider to sweep_jev ([9161845](https://github.com/acramatte/zaimu-tomo/commit/9161845dcbe31291c30f2651e95518b1b3a8e38c))
+* add hybrid blast-radius PR gate, Jev client, and deterministic guardrails ([8727e48](https://github.com/acramatte/zaimu-tomo/commit/8727e48cde8314908fda21ae2e41de0b982995f6))
+* add Tier-2 path-matched semantic PR rubrics and critic task ([b59f386](https://github.com/acramatte/zaimu-tomo/commit/b59f386921ec9ebc98b3f035b2a6312fae177559))
+* add unified decision benchmark, Gemini Decision 2, and direct PDF replay ([86fa13f](https://github.com/acramatte/zaimu-tomo/commit/86fa13f0ccb5539459c4d1408398dedbee943be1))
+* make Cloudflare Clef-2 the default shadow verification backend ([005e7dc](https://github.com/acramatte/zaimu-tomo/commit/005e7dc6ff6e029c8120155c85c9f295d0119ca8))
+* pin Jev to jev-1.14.0 and record the model that answered ([6e7cd89](https://github.com/acramatte/zaimu-tomo/commit/6e7cd89f196b3a1253156e4170307027ed31665e))
+* read uploaded payslips into income months the user confirms ([33c13b7](https://github.com/acramatte/zaimu-tomo/commit/33c13b7b4fc224724d73fb480d25728cf74c0a01))
+* show disposable income from manual payslips and mandatory charges ([780dc84](https://github.com/acramatte/zaimu-tomo/commit/780dc849d86945e5ee1c3bbd11a5cfebfe2d0fc2))
+* upgrade prod verifier model from Muse Ember to Muse Ember 1.1 ([3caf113](https://github.com/acramatte/zaimu-tomo/commit/3caf1137eceaef10f53caa76651068d7423c1aa0))
+
+
+### Bug Fixes
+
+* bind PR gate decisions to verified CI and complete diff evidence ([b22d22b](https://github.com/acramatte/zaimu-tomo/commit/b22d22b5f8df46b6950ba24273e54ab1ae4c825a))
+* bump postgrex to 0.23.1 and phoenix_live_view to 1.2.18 ([7569174](https://github.com/acramatte/zaimu-tomo/commit/7569174fdbb4194a1c8741383d004a53893fb880))
+* confirm payslips only as reviewed and keep rereads whole ([ba5457b](https://github.com/acramatte/zaimu-tomo/commit/ba5457b13b78cf9e6c0d2332e76eeea7da2c51b9))
+* keep edited income and posted charges consistent with what was saved ([ba38817](https://github.com/acramatte/zaimu-tomo/commit/ba38817ee7704ef438ede883eee8141e461c6d09))
+* pull PostgreSQL from ECR Public in CI ([4092536](https://github.com/acramatte/zaimu-tomo/commit/4092536646d903cb7f2a68e808edd6a7086212d7))
+* skip full CI for pull request title and description edits ([f72596c](https://github.com/acramatte/zaimu-tomo/commit/f72596c7573724bda5e15444ec602c17bd5ee591))
+
+
+### Refactoring
+
+* make config/runtime.exs the single source of truth for prod AI models ([9603c7f](https://github.com/acramatte/zaimu-tomo/commit/9603c7fe5e3f79b08d8fec41e7990b6f18296dd2))
+* share decision replay and score only comparable predictions ([fa7698d](https://github.com/acramatte/zaimu-tomo/commit/fa7698d1c86af1d72019452e8889b0fbd3836c8e))
+
 ## [0.7.0](https://github.com/acramatte/zaimu-tomo/compare/v0.6.0...v0.7.0) (2026-12-15)
 
 
