@@ -57,6 +57,38 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     assert shadow["usage"].total_tokens == 126
   end
 
+  test "defaults to pinned jev-1.14.0 and sends it through ReqLLM although its catalog lacks it" do
+    refute "typesafe:jev-1.14.0" in ReqLLM.evaluation_models()
+
+    config = Application.fetch_env!(:zaimu_tomo, :typesafe)
+    Application.put_env(:zaimu_tomo, :typesafe, Keyword.delete(config, :model))
+
+    Req.Test.expect(@req_stub, fn conn ->
+      assert conn.request_path == "/v1/systemone"
+      assert (conn |> Req.Test.raw_body() |> Jason.decode!())["model"] == "jev-1.14.0"
+
+      json_response(conn, Map.put(answers_response(), "model", "jev-1.14.0"))
+    end)
+
+    assert {:ok, %{"status" => "verified", "model" => "jev-1.14.0"}} =
+             TypeSafeClient.verify_extraction("OCR markdown", extracted_data(), "CHF")
+  end
+
+  test "sends catalog IDs as string specs and other versioned IDs inline" do
+    assert TypeSafeClient.model_spec(model: "jev-latest") == "typesafe:jev-latest"
+    assert TypeSafeClient.model_spec(model: "typesafe:jev-1.13.0") == "typesafe:jev-1.13.0"
+
+    assert %{provider: :typesafe, id: "jev-1.15.2", execution: %{evaluate: evaluate}} =
+             TypeSafeClient.model_spec(model: "typesafe:jev-1.15.2")
+
+    assert evaluate.provider_model_id == "jev-1.15.2"
+
+    assert TypeSafeClient.callable_model?("jev-1.14.0")
+    assert TypeSafeClient.callable_model?("typesafe:jev-preview")
+    refute TypeSafeClient.callable_model?("jev-1.14")
+    refute TypeSafeClient.callable_model?("jev-nonexistent")
+  end
+
   test "formats zero and negative credit-note cents cleanly as decimal strings and honors config overrides" do
     test_pid = self()
 
@@ -82,9 +114,9 @@ defmodule ZaimuTomo.TypeSafeClientTest do
       data = %{extracted_data() | amount_to_pay_cents: cents}
 
       assert {:ok, %{"model" => "jev-1.14.0", "max_error_probability" => 0.05}} =
-               TypeSafeClient.verify_extraction("OCR markdown", data, "CHF", model: "jev-1.14.0")
+               TypeSafeClient.verify_extraction("OCR markdown", data, "CHF", model: "jev-1.13.0")
 
-      assert_received {:evaluated, "typesafe:jev-1.14.0", ^expected}
+      assert_received {:evaluated, "typesafe:jev-1.13.0", ^expected}
     end
   end
 

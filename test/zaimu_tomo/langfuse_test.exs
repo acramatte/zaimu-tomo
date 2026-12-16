@@ -227,6 +227,19 @@ defmodule ZaimuTomo.LangfuseTest do
     assert result == {:ok, %{"status" => "verified", "model" => "jev-latest"}}
   end
 
+  test "custom span output records the model that answered as gen_ai.response.model" do
+    attributes =
+      Langfuse.span_output_attributes(%{"status" => "verified", "model" => "jev-1.14.0"})
+
+    assert attributes["gen_ai.response.model"] == "jev-1.14.0"
+    assert Jason.decode!(attributes["langfuse.observation.output"])["model"] == "jev-1.14.0"
+
+    refute Map.has_key?(
+             Langfuse.span_output_attributes(%{"status" => "verification_failed"}),
+             "gen_ai.response.model"
+           )
+  end
+
   describe "current_trace_id/0" do
     test "returns nil when no span is active" do
       Application.put_env(:zaimu_tomo, :langfuse, enabled: true, environment: "test")

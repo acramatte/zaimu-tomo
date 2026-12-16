@@ -28,7 +28,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     FORCE_SSL
   )
 
-  # The typesafe backend checks AI_DECISION_MODEL against ReqLLM's catalog.
+  # The typesafe backend checks catalog AI_DECISION_MODEL IDs against ReqLLM.
   # Load it once here so its cold start is not charged to a single test.
   setup_all do
     ReqLLM.evaluation_models()
@@ -114,7 +114,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert decision[:backend] == "typesafe"
 
     assert ts[:enabled]
-    assert ts[:model] == "jev-latest"
+    assert ts[:model] == "jev-1.14.0"
     assert ts[:review_threshold] == 0.5
     assert ts[:total_timeout] == 10_000
     assert ts[:max_retries] == 0
@@ -140,23 +140,26 @@ defmodule ZaimuTomo.RuntimeConfigTest do
                  &read_runtime_config/0
   end
 
-  test "accepts only Jev models ReqLLM can call and never recommends an uncallable one" do
+  test "accepts versioned and catalog Jev models and recommends a callable one" do
     System.put_env("AI_DECISION_BACKEND", "typesafe")
 
-    for model <- ["jev-latest", "jev-1.13.0", "typesafe:jev-preview"] do
+    for model <- ["jev-1.14.0", "jev-latest", "jev-1.13.0", "typesafe:jev-preview"] do
       System.put_env("AI_DECISION_MODEL", model)
       assert get_in(read_runtime_config(), [:zaimu_tomo, :typesafe, :model]) == model
     end
 
-    # Matches the Jev name pattern, but ReqLLM's catalog has no such model, so
+    # Looks like Jev, but is neither versioned nor in ReqLLM's catalog, so
     # every shadow would fail locally before any request reached TypeSafe.
-    System.put_env("AI_DECISION_MODEL", "jev-1.14.0")
+    for model <- ["jev-1.14", "jev-nightly"] do
+      System.put_env("AI_DECISION_MODEL", model)
 
-    error = assert_raise ArgumentError, &read_runtime_config/0
-    assert error.message =~ ~s(AI_DECISION_MODEL "jev-1.14.0" is not valid for typesafe backend)
+      error = assert_raise ArgumentError, &read_runtime_config/0
+      assert error.message =~ ~s(AI_DECISION_MODEL "#{model}" is not valid for typesafe backend)
 
-    [_, suggested] = Regex.run(~r/such as "([^"]+)"/, error.message)
-    assert ("typesafe:" <> suggested) in ReqLLM.evaluation_models()
+      [_, suggested] = Regex.run(~r/such as "([^"]+)"/, error.message)
+      assert suggested == "jev-1.14.0"
+      assert ZaimuTomo.TypeSafeClient.callable_model?(suggested)
+    end
   end
 
   test "ambient AI_DECISION_* env vars leave the :test decision config untouched" do
@@ -229,7 +232,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert cloudflare[:total_timeout] == 10_000
     assert cloudflare[:max_retries] == 1
     # TypeSafe keeps its own defaults when Cloudflare is the active backend.
-    assert get_in(config, [:zaimu_tomo, :typesafe, :model]) == "jev-latest"
+    assert get_in(config, [:zaimu_tomo, :typesafe, :model]) == "jev-1.14.0"
     assert get_in(config, [:zaimu_tomo, :typesafe, :review_threshold]) == 0.5
 
     System.put_env(%{

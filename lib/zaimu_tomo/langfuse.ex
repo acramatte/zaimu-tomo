@@ -652,10 +652,22 @@ defmodule ZaimuTomo.Langfuse do
     ])
   end
 
-  defp record_span_result(span, {:ok, output}) when is_map(output) do
-    :otel_span.set_attributes(span, %{
-      "langfuse.observation.output" => encode_json(sanitize_span_output(output))
+  # `gen_ai.request.model` holds what was configured; the response model is the
+  # one that answered, which can differ when the request named an alias.
+  @doc false
+  @spec span_output_attributes(map()) :: map()
+  def span_output_attributes(output) when is_map(output) do
+    compact_attributes(%{
+      "langfuse.observation.output" => encode_json(sanitize_span_output(output)),
+      "gen_ai.response.model" => response_model(output)
     })
+  end
+
+  defp response_model(%{"model" => model}) when is_binary(model) and model != "", do: model
+  defp response_model(_output), do: nil
+
+  defp record_span_result(span, {:ok, output}) when is_map(output) do
+    :otel_span.set_attributes(span, span_output_attributes(output))
   end
 
   defp record_span_result(span, :disabled) do

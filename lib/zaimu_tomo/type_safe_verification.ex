@@ -51,7 +51,8 @@ defmodule ZaimuTomo.TypeSafeVerification do
         ClefClient.configured_model()
 
       :typesafe ->
-        Application.get_env(:zaimu_tomo, :typesafe, []) |> Keyword.get(:model, "jev-latest")
+        Application.get_env(:zaimu_tomo, :typesafe, [])
+        |> Keyword.get(:model, TypeSafeClient.default_model())
     end
   end
 

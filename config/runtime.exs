@@ -92,7 +92,7 @@ if config_env() != :test do
   decision_defaults =
     case decision_backend do
       "cloudflare" -> [model: "clef-2", review_threshold: 0.55, max_retries: 1]
-      "typesafe" -> [model: "jev-latest", review_threshold: 0.5, max_retries: 0]
+      "typesafe" -> [model: "jev-1.14.0", review_threshold: 0.5, max_retries: 0]
     end
 
   decision_model =
@@ -114,17 +114,16 @@ if config_env() != :test do
       end
 
     "typesafe" ->
-      # TypeSafeClient calls ReqLLM with "typesafe:<model>", and ReqLLM refuses
-      # specs outside its catalog before any request is sent. A name that only
-      # looks like Jev would boot and then fail every shadow, so accept exactly
-      # what the pinned catalog can call.
-      callable_models = for "typesafe:" <> id <- ReqLLM.evaluation_models(), do: id
+      # A name that only looks like Jev would boot and then fail every shadow,
+      # so accept exactly what TypeSafeClient can send: a TypeSafe ID in
+      # ReqLLM's catalog, or any versioned jev-X.Y.Z ID.
+      unless ZaimuTomo.TypeSafeClient.callable_model?(decision_model) do
+        catalog_models = for "typesafe:" <> id <- ReqLLM.evaluation_models(), do: id
 
-      unless String.replace_prefix(decision_model, "typesafe:", "") in callable_models do
         raise ArgumentError,
               "AI_DECISION_MODEL #{inspect(decision_model)} is not valid for typesafe backend " <>
-                "(expected a TypeSafe model ReqLLM can call, such as \"jev-latest\"; " <>
-                "available: #{Enum.join(callable_models, ", ")})"
+                "(expected a versioned Jev ID such as \"#{ZaimuTomo.TypeSafeClient.default_model()}\" " <>
+                "or a catalog ID: #{Enum.join(catalog_models, ", ")})"
       end
   end
 
@@ -170,7 +169,7 @@ if config_env() != :test do
     enabled: is_binary(typesafe_api_key) and typesafe_api_key != "",
     api_key: typesafe_api_key,
     base_url: System.get_env("TYPESAFE_URL", "https://api.typesafe.ai"),
-    model: if(decision_backend == "typesafe", do: decision_model, else: "jev-latest"),
+    model: if(decision_backend == "typesafe", do: decision_model, else: "jev-1.14.0"),
     review_threshold:
       if(decision_backend == "typesafe", do: decision_review_threshold, else: 0.5),
     receive_timeout: decision_receive_timeout,
