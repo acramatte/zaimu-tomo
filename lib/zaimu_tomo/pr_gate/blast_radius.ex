@@ -19,7 +19,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
 
   @zone_rules [
     {:safety_net,
-     ~w(.credo.exs lib/zaimu_tomo/pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.ex lib/zaimu_tomo/rubrics.ex lib/mix/tasks/zaimu_tomo.rubric_review.ex),
+     ~w(.credo.exs .gitignore .formatter.exs .dialyzer_ignore.exs lib/zaimu_tomo/pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.ex lib/zaimu_tomo/rubrics.ex lib/mix/tasks/zaimu_tomo.rubric_review.ex),
      ~w(.github/ credo/ .rubrics/ lib/zaimu_tomo/pr_gate/ lib/zaimu_tomo/rubrics/)},
     {:database_schema, ["priv/repo/seeds.exs"], ["priv/repo/migrations/"]},
     {:auth_and_security,
@@ -38,13 +38,12 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
      ["test/support/", "test/e2e/fixtures/"]},
     {:release_manifest, [".release-please-manifest.json", "CHANGELOG.md"], []},
     {:lockfile_only, ["mix.lock", "assets/package-lock.json"], []},
-    {:docs_and_meta,
-     ~w(.agents/environment.json .dialyzer_ignore.exs .gitignore .formatter.exs .git-blame-ignore-revs LICENSE),
+    {:docs_and_meta, ~w(.agents/environment.json .git-blame-ignore-revs LICENSE),
      ["docs/", ".agents/skills/", "priv/gettext/"]}
   ]
 
   @rp_files MapSet.new([".release-please-manifest.json", "CHANGELOG.md", "mix.exs"])
-  @rp_authors MapSet.new(["github-actions", "app/github-actions", "github-actions[bot]"])
+  @rp_authors MapSet.new(["app/github-actions", "github-actions[bot]"])
 
   @prod_line_limit 400
   @prod_file_limit 10
@@ -52,7 +51,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   @dep_limit 15
   @lockfile_max_lines 200
   @git_cmd_prefix ["--no-pager", "-c", "core.hooksPath=/dev/null", "-c", "diff.external="]
-  @git_diff_flags ["--no-ext-diff", "--no-textconv"]
+  @git_diff_flags ["--no-ext-diff", "--no-textconv", "--no-renames"]
 
   @type zone :: atom()
 
@@ -111,7 +110,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   @doc "Analyzes a PR input map into deterministic blast-radius and eligibility facts."
   @spec analyze(map(), keyword()) :: map()
   def analyze(pr_input, opts \\ []) when is_map(pr_input) do
-    graph = opts[:graph] || build_dependency_graph(opts[:repo_root] || ".")
+    graph = opts[:graph] || build_dependency_graph(opts[:repo_root] || ".", base: opts[:base])
     files = pr_input |> get_f(:files, []) |> normalize_files()
     title = pr_input |> get_f(:title, "") |> to_string()
     author = pr_input |> get_f(:author, "") |> to_string()
@@ -124,7 +123,11 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     hard_z = Enum.filter(zones, &(&1 in @hard_hitl_zones))
     diff = diff_completeness(pr_input, files, zmap, opts)
     hard_r = build_hard_reasons(Map.merge(m, %{hard_zones: hard_z, fork_pr?: fork?}))
-    {fast?, fast_r} = fast_path_eligibility(files, zmap, hard_r, m)
+
+    {fast?, fast_r} =
+      if diff.diff_complete?,
+        do: fast_path_eligibility(files, zmap, hard_r, m),
+        else: {false, nil}
 
     %{
       changed_files: paths,
@@ -166,8 +169,8 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   def collect_from_git(root, base, head, max_chars \\ DiffAssembler.default_max_diff_chars()) do
     range = "#{base}...#{head}"
 
-    with {:ok, num_raw} <- git_diff(["--numstat", range], root),
-         {:ok, st_raw} <- git_diff(["--name-status", range], root),
+    with {:ok, num_raw} <- git_diff(["--numstat", "-z", range], root),
+         {:ok, st_raw} <- git_diff(["--name-status", "-z", range], root),
          {:ok, diff_raw} <-
            git_diff(
              ["--unified=3", range, "--", ".", ":!mix.lock", ":!assets/package-lock.json"],
@@ -194,7 +197,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
           diff_sent_chars: get_f(pr_in, :diff_sent_chars, len)
         }
 
-      Enum.any?(files, &(is_binary(&1.patch) and &1.patch != "")) ->
+      Enum.any?(files, &(&1.binary? or (is_binary(&1.patch) and &1.patch != ""))) ->
         DiffAssembler.assemble_diff(files, zmap, max_c)
 
       true ->
@@ -241,25 +244,32 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     }
   end
 
-  defp release_please_only?([], _, _), do: false
+  defp release_please_only?(files, "chore(main): release " <> version, author) do
+    patches = Map.new(files, &{&1.path, &1.patch})
 
-  defp release_please_only?(files, title, author) do
-    Enum.all?(files, &MapSet.member?(@rp_files, &1.path)) and
-      case Enum.find(files, &(&1.path == "mix.exs")) do
-        nil -> true
-        mix_exs -> version_only_mix_exs?(mix_exs, title, author)
-      end
+    MapSet.member?(@rp_authors, author) and MapSet.new(Map.keys(patches)) == @rp_files and
+      match?({:ok, %Version{pre: [], build: nil}}, Version.parse(version)) and
+      version_change(patches["mix.exs"], ~r/\Aversion: "(\d+\.\d+\.\d+)",\z/, version) and
+      version_change(
+        patches[".release-please-manifest.json"],
+        ~r/\A"\.": "(\d+\.\d+\.\d+)"\z/,
+        version
+      )
   end
 
-  defp version_only_mix_exs?(%{patch: patch}, _, _) when is_binary(patch) do
-    lines = DependencyDiff.diff_changed_lines(patch)
-    lines != [] and Enum.all?(lines, &Regex.match?(~r/^[+-]\s*version:\s*"[^"]+",?\s*$/, &1))
-  end
+  defp release_please_only?(_, _, _), do: false
 
-  defp version_only_mix_exs?(m, title, author),
-    do:
-      m.additions <= 1 and m.deletions <= 1 and String.starts_with?(title, "chore(") and
-        MapSet.member?(@rp_authors, author)
+  defp version_change(patch, pattern, version) do
+    with true <- is_binary(patch),
+         ["-" <> old, "+" <> new] <- DependencyDiff.diff_changed_lines(patch),
+         [_, from] <- Regex.run(pattern, String.trim(old)),
+         [_, ^version] <- Regex.run(pattern, String.trim(new)),
+         {:ok, previous} <- Version.parse(from) do
+      Version.compare(previous, version) == :lt
+    else
+      _ -> false
+    end
+  end
 
   defp build_hard_reasons(m) do
     checks = [
@@ -288,7 +298,6 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
       m.rp_only? -> {true, :release_please_only}
       Enum.all?(zones, &(&1 == :docs_and_meta)) -> {true, :docs_only}
       lock_patch?(files, m) -> {true, :lockfile_patch_bump}
-      added_tests?(files, zmap, zones, m) -> {true, :additive_tests_only}
       true -> {false, nil}
     end
   end
@@ -299,12 +308,6 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
         DependencyDiff.patch_only_non_sensitive_lockfile?(p)
 
   defp lock_patch?(_, _), do: false
-
-  defp added_tests?(files, zmap, zones, m) do
-    Enum.all?(zones, &(&1 in [:tests_only, :docs_and_meta])) and :tests_only in zones and
-      m.test_del == 0 and
-      Enum.all?(files, &(zmap[&1.path] != :tests_only or &1.change_type == "ADDED"))
-  end
 
   defp prod_file?(path, z),
     do:
@@ -330,6 +333,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
         additions: f |> get_f(:additions, 0) |> to_int(),
         deletions: f |> get_f(:deletions, 0) |> to_int(),
         change_type: f |> get_f(:change_type, "MODIFIED") |> to_string(),
+        binary?: get_f(f, :binary?, false),
         patch: get_f(f, :patch, nil)
       }
     end)
@@ -350,19 +354,14 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   defp truthy?(v), do: v in [true, "true", 1]
 
   defp parse_name_status(raw) do
-    for line <- String.split(raw, "\n", trim: true), reduce: %{} do
-      acc ->
-        case String.split(line, "\t") do
-          [st, path] -> Map.put(acc, path, status_label(st))
-          [_st, _old, new_path] -> Map.put(acc, new_path, "RENAMED")
-          _ -> acc
-        end
-    end
+    raw
+    |> String.split("\0", trim: true)
+    |> Enum.chunk_every(2)
+    |> Map.new(fn [status, path] -> {path, status_label(status)} end)
   end
 
   defp status_label("A" <> _), do: "ADDED"
   defp status_label("D" <> _), do: "DELETED"
-  defp status_label("R" <> _), do: "RENAMED"
   defp status_label(_), do: "MODIFIED"
 
   defp split_diff(""), do: %{}
@@ -375,40 +374,29 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   end
 
   defp parse_numstat(raw, status_map, patch_map, root, range) do
-    raw
-    |> String.split("\n", trim: true)
-    |> Enum.flat_map(&numstat_row(&1, status_map, patch_map, root, range))
-  end
+    for line <- String.split(raw, "\0", trim: true) do
+      [add, del, path] = String.split(line, "\t", parts: 3)
+      binary? = add == "-" or del == "-"
 
-  defp numstat_row(line, status_map, patch_map, root, range) do
-    case String.split(line, "\t") do
-      [add_s, del_s, path] ->
-        add = if add_s == "-", do: 0, else: String.to_integer(add_s)
-        del = if del_s == "-", do: 0, else: String.to_integer(del_s)
-
-        [
-          %{
-            path: path,
-            additions: add,
-            deletions: del,
-            change_type: Map.get(status_map, path, "MODIFIED"),
-            patch: file_patch(path, add + del, patch_map, root, range)
-          }
-        ]
-
-      _ ->
-        []
+      %{
+        path: path,
+        additions: if(binary?, do: 0, else: String.to_integer(add)),
+        deletions: if(binary?, do: 0, else: String.to_integer(del)),
+        binary?: binary?,
+        change_type: Map.fetch!(status_map, path),
+        patch: unless(binary?, do: file_patch(path, patch_map, root, range))
+      }
     end
   end
 
-  defp file_patch("assets/package-lock.json", _, _, _, _), do: nil
-  defp file_patch(p, _, _, r, rng) when p in ["mix.exs", "mix.lock"], do: single_patch(p, r, rng)
+  defp file_patch("assets/package-lock.json", _, _, _), do: nil
+  defp file_patch(p, _, r, rng) when p in ["mix.exs", "mix.lock"], do: single_patch(p, r, rng)
 
-  defp file_patch(p, chg, pmap, r, rng),
-    do: Map.get(pmap, p) || if(chg > 0, do: single_patch(p, r, rng))
+  defp file_patch(p, pmap, r, rng),
+    do: Map.get(pmap, p) || single_patch(p, r, rng)
 
   defp single_patch(p, r, rng) do
-    case git_diff(["--unified=3", rng, "--", p], r) do
+    case git_diff(["--unified=3", rng, "--", ":(literal)" <> p], r) do
       {:ok, patch} -> patch
       _ -> nil
     end

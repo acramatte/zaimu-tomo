@@ -59,7 +59,7 @@ defmodule ZaimuTomo.Credo.Check.NoSensitiveLogData do
   defp sensitive_reference({{:., _, [Kernel, :to_string]}, _, [inner]}),
     do: sensitive_reference(inner)
 
-  defp sensitive_reference({key, _val}) when is_atom(key), do: key_if_sensitive(key)
+  defp sensitive_reference({key, value}), do: key_if_sensitive(key) || sensitive_reference(value)
 
   defp sensitive_reference({{:., _, [_, field]}, _, []}) when is_atom(field),
     do: key_if_sensitive(field)

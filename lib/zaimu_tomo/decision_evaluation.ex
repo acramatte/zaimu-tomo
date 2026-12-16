@@ -6,25 +6,23 @@ defmodule ZaimuTomo.DecisionEvaluation do
   alias ZaimuTomo.DecisionSpec
 
   def run(model, payload, threshold, options) do
+    with {:ok, response} <- request(model, payload.state, payload.questions, options),
+         {:ok, probs} <- parse_probabilities(response, payload.questions) do
+      {:ok,
+       DecisionSpec.compose_shadow_result(response.model, probs, threshold, response.usage,
+         prompt_version: payload.prompt_version
+       )}
+    end
+  end
+
+  def request(model, state, questions, options) do
     {evaluate, opts} = Keyword.pop(options, :evaluator, &ReqLLM.evaluate/4)
 
-    case evaluate.(model, payload.state, payload.questions, opts) do
-      {:ok, %Response{error: nil} = response} ->
-        with {:ok, probs} <- parse_probabilities(response, payload.questions) do
-          {:ok,
-           DecisionSpec.compose_shadow_result(response.model, probs, threshold, response.usage,
-             prompt_version: payload.prompt_version
-           )}
-        end
-
-      {:ok, %Response{error: error}} ->
-        {:error, classify(error)}
-
-      {:error, error} ->
-        {:error, classify(error)}
-
-      _ ->
-        {:error, :invalid_response}
+    case evaluate.(model, state, questions, opts) do
+      {:ok, %Response{error: nil} = response} -> {:ok, response}
+      {:ok, %Response{error: error}} -> {:error, classify(error)}
+      {:error, error} -> {:error, classify(error)}
+      _ -> {:error, :invalid_response}
     end
   end
 

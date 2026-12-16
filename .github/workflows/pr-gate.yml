@@ -19,7 +19,7 @@ on:
         type: boolean
 
 concurrency:
-  group: pr-gate-${{ github.event_name == 'workflow_dispatch' && format('pr-{0}', inputs.pr_number) || format('{0}-{1}', github.event.workflow_run.head_repository.full_name, github.event.workflow_run.head_branch || github.run_id) }}
+  group: pr-gate-${{ github.event_name == 'workflow_dispatch' && format('pr-{0}', inputs.pr_number) || format('ci-{0}-{1}', github.event.workflow_run.event, github.event.workflow_run.head_sha) }}
   cancel-in-progress: true
 
 permissions:
@@ -33,15 +33,17 @@ env:
 jobs:
   evaluate:
     name: Blast-radius & Jev PR gate
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && (github.event_name == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request')
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+      actions: read
       issues: write
       pull-requests: write
       statuses: write
     outputs:
       skip_pr: ${{ steps.pr.outputs.skip_pr }}
+      binding: ${{ steps.pr.outputs.binding }}
       pr_number: ${{ steps.pr.outputs.pr_number }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
       is_draft: ${{ steps.pr.outputs.is_draft }}
@@ -52,48 +54,76 @@ jobs:
       needs_rubric: ${{ steps.final.outputs.needs_rubric }}
 
     steps:
-      - name: Resolve pull request metadata
+      # Repeat this read immediately before publishing, including after an environment wait.
+      - &resolve-pr
+        name: Resolve pull request and current CI attempt
         id: pr
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_PR_NUMBER: ${{ inputs.pr_number }}
-          WORKFLOW_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
-          WORKFLOW_HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
-          WORKFLOW_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
           CONFIGURED_MODE: ${{ vars.PR_GATE_MODE }}
+        shell: python
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            PR_JSON=$(gh api "repos/${REPO}/pulls/${INPUT_PR_NUMBER}" || true)
-            CI_CONCL="success"
-          else
-            CI_CONCL="${WORKFLOW_CONCLUSION:-failure}"
-            if [ "$CI_CONCL" = "cancelled" ] || [ "$CI_CONCL" = "skipped" ]; then
-              echo "skip_pr=true" >> "$GITHUB_OUTPUT" && exit 0
-            fi
-            PR_JSON=$(gh api "repos/${REPO}/commits/${WORKFLOW_HEAD_SHA}/pulls" 2>/dev/null | jq -c --arg branch "$WORKFLOW_HEAD_BRANCH" '[.[] | select(.state == "open")] | (map(select(.head.ref == $branch)) | .[0]) // .[0] // empty')
-            [ -z "$PR_JSON" ] && PR_JSON=$(gh api "repos/${REPO}/pulls?state=open&per_page=100" 2>/dev/null | jq -c --arg sha "$WORKFLOW_HEAD_SHA" '[.[] | select(.head.sha == $sha)][0] // empty')
-          fi
+          import hashlib, json, os, pathlib, subprocess
 
-          if [ -z "$PR_JSON" ] || [ "$PR_JSON" = "null" ] || [ "$(printf '%s' "$PR_JSON" | jq -r '.state')" != "open" ]; then
-            echo "skip_pr=true" >> "$GITHUB_OUTPUT" && exit 0
-          fi
+          def api(path, *flags):
+              return json.loads(subprocess.check_output(['gh', 'api', f'repos/{os.environ["REPO"]}/{path}', *flags]))
 
-          PR_NUMBER=$(printf '%s' "$PR_JSON" | jq -r '.number')
-          BASE_SHA=$(printf '%s' "$PR_JSON" | jq -r '.base.sha')
-          HEAD_SHA=$(printf '%s' "$PR_JSON" | jq -r '.head.sha')
-          IS_FORK=$(printf '%s' "$PR_JSON" | jq -r 'if (.head.repo == null) or (.head.repo.fork == true) or (.head.repo.full_name != .base.repo.full_name) then "true" else "false" end')
-          IS_DRAFT=$(printf '%s' "$PR_JSON" | jq -r 'if .draft == true then "true" else "false" end')
-          PR_AUTHOR=$(printf '%s' "$PR_JSON" | jq -r '.user.login // ""')
-          printf '%s' "$PR_JSON" | jq -r '.title // ""' > /tmp/pr_title.txt
-          printf '%s' "$PR_JSON" | jq -r '.body // ""' > /tmp/pr_body.md
-          INPUT_META_SHA=$(sha256sum /tmp/pr_title.txt /tmp/pr_body.md | sha256sum | awk '{print $1}')
-          SHOULD_EVALUATE=$([ "$IS_FORK" != "true" ] && [ "$IS_DRAFT" != "true" ] && [ "$CI_CONCL" = "success" ] && echo "true" || echo "false")
-          GATE_MODE=$([ "${CONFIGURED_MODE:-shadow}" = "enforce" ] && echo "enforce" || echo "shadow")
+          def emit(**values):
+              with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+                  for key, value in values.items():
+                      print(f'{key}={json.dumps(value) if isinstance(value, bool) else value}', file=out)
 
-          printf '%s\n' "skip_pr=false" "pr_number=$PR_NUMBER" "base_sha=$BASE_SHA" "head_sha=$HEAD_SHA" \
-            "is_fork=$IS_FORK" "is_draft=$IS_DRAFT" "author=$PR_AUTHOR" "ci_conclusion=$CI_CONCL" \
-            "input_meta_sha=$INPUT_META_SHA" "should_evaluate=$SHOULD_EVALUATE" "gate_mode=$GATE_MODE" >> "$GITHUB_OUTPUT"
+          def skip():
+              emit(skip_pr=True)
+              raise SystemExit(0)
+
+          trigger = json.loads(pathlib.Path(os.environ['GITHUB_EVENT_PATH']).read_text()).get('workflow_run')
+          number = None if trigger else int(os.environ['INPUT_PR_NUMBER'])
+          sha = trigger['head_sha'] if trigger else api(f'pulls/{number}')['head']['sha']
+          pages = api('pulls?state=open&per_page=100', '--paginate', '--slurp')
+          matches = [pr for page in pages for pr in page if pr['head']['sha'] == sha]
+          if not matches or (number and not any(pr['number'] == number for pr in matches)):
+              skip()
+          # Commit statuses cannot distinguish multiple PRs sharing one SHA.
+          if len(matches) != 1:
+              emit(skip_pr=False, head_sha=sha)
+              raise SystemExit('Ambiguous PR Gate status: use a distinct head commit for each open PR.')
+
+          pr, = matches
+          base, head = pr['base'], pr['head']
+          fork = not head['repo'] or head['repo']['id'] != base['repo']['id'] or head['repo']['fork']
+          runs = api(f'actions/workflows/ci.yml/runs?event=pull_request&head_sha={sha}&per_page=1')['workflow_runs']
+          run = runs[0] if runs else {}
+          if trigger and (trigger['id'], trigger['run_attempt']) != (run.get('id'), run.get('run_attempt')):
+              skip()
+
+          def matches_pr(ci):
+              if ci.get('head_sha') != sha or ci.get('head_branch') != head['ref']:
+                  return False
+              if (ci.get('head_repository') or {}).get('id') != (head['repo'] or {}).get('id'):
+                  return False
+              # GitHub can omit the association on forks, which always require a human.
+              refs = ci.get('pull_requests', [])
+              return (fork and not refs) or any(
+                  p['number'] == pr['number'] and p['head']['sha'] == sha and
+                  p['base']['ref'] == base['ref'] and p['base']['sha'] == base['sha'] for p in refs)
+
+          conclusion = 'unverified'
+          if matches_pr(run) and (not trigger or matches_pr(trigger)):
+              conclusion = run.get('conclusion') or 'pending'
+          mode = 'enforce' if os.environ.get('CONFIGURED_MODE') == 'enforce' else 'shadow'
+          title, body = pr['title'], pr['body'] or ''
+          temp = pathlib.Path(os.environ['RUNNER_TEMP'])
+          (temp / 'pr_title.txt').write_text(title)
+          (temp / 'pr_body.md').write_text(body)
+          inputs = [pr['number'], base['ref'], base['sha'], sha, pr['user']['login'], title, body, pr['draft'], fork]
+          digest = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()
+          emit(skip_pr=False, pr_number=pr['number'], base_sha=base['sha'], head_sha=sha,
+               is_fork=fork, is_draft=pr['draft'], author=pr['user']['login'], ci_conclusion=conclusion,
+               input_meta_sha=digest, gate_mode=mode,
+               binding=f"{digest}-{run.get('id')}-{run.get('run_attempt')}-{conclusion}-{mode}",
+               should_evaluate=not fork and not pr['draft'] and conclusion == 'success')
 
       - name: Set pending PR Gate commit status
         if: steps.pr.outputs.skip_pr != 'true'
@@ -133,17 +163,19 @@ jobs:
         id: cache_key
         if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true'
         env:
-          BASE_SHA: ${{ steps.pr.outputs.base_sha }}
-          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+          TYPESAFE_URL: ${{ vars.TYPESAFE_URL }}
+          RUBRIC_LLM_BASE_URL: ${{ vars.RUBRIC_LLM_BASE_URL }}
           INPUT_META_SHA: ${{ steps.pr.outputs.input_meta_sha }}
           TYPESAFE_MODEL: ${{ vars.TYPESAFE_MODEL || 'jev-latest' }}
           RUBRIC_LLM_MODEL: ${{ vars.RUBRIC_LLM_MODEL || 'none' }}
           RUBRIC_LLM_MAX_DIFF_CHARS: ${{ vars.RUBRIC_LLM_MAX_DIFF_CHARS || '48000' }}
           RUBRIC_LLM_MAX_OUTPUT_TOKENS: ${{ vars.RUBRIC_LLM_MAX_OUTPUT_TOKENS || '2048' }}
         run: |
-          EVAL_HASH=$(git ls-tree -r HEAD -- lib/zaimu_tomo/pr_gate lib/zaimu_tomo/rubrics.ex lib/zaimu_tomo/rubrics lib/mix/tasks/zaimu_tomo.pr_gate.ex lib/mix/tasks/zaimu_tomo.rubric_review.ex .rubrics | sha256sum | awk '{print $1}')
-          MODEL_HASH=$(printf '%s|%s|%s|%s' "$TYPESAFE_MODEL" "$RUBRIC_LLM_MODEL" "$RUBRIC_LLM_MAX_DIFF_CHARS" "$RUBRIC_LLM_MAX_OUTPUT_TOKENS" | sha256sum | awk '{print $1}')
-          echo "key=pr-gate-verdict-v1-${BASE_SHA:0:12}-${HEAD_SHA:0:12}-${INPUT_META_SHA:0:12}-${EVAL_HASH:0:12}-${MODEL_HASH:0:12}" >> "$GITHUB_OUTPUT"
+          # A stacked base can stay fixed while the trusted evaluator or its dependencies change.
+          MODEL_HASH=$(printf '%s\0' "$TYPESAFE_URL" "$TYPESAFE_MODEL" "$RUBRIC_LLM_BASE_URL" "$RUBRIC_LLM_MODEL" "$RUBRIC_LLM_MAX_DIFF_CHARS" "$RUBRIC_LLM_MAX_OUTPUT_TOKENS" | sha256sum | cut -d' ' -f1)
+          PREFIX="pr-gate-verdict-v2-$(git rev-parse 'HEAD^{tree}')-${INPUT_META_SHA}-${MODEL_HASH}-"
+          # Caches are immutable. Restore the newest exact-input prefix, save each refresh separately.
+          printf 'prefix=%s\nkey=%s%s-%s\n' "$PREFIX" "$PREFIX" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
       - name: Restore cached PR Gate verdict
         id: verdict_cache
@@ -152,10 +184,11 @@ jobs:
         with:
           path: /tmp/pr-gate-cache
           key: ${{ steps.cache_key.outputs.key }}
+          restore-keys: ${{ steps.cache_key.outputs.prefix }}
 
       - name: Apply cached verdict when available
         id: cached_verdict
-        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.verdict_cache.outputs.cache-hit == 'true'
+        if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.verdict_cache.outputs.cache-matched-key != ''
         run: |
           if [ -s /tmp/pr-gate-cache/pr_gate.json ] && [ -s /tmp/pr-gate-cache/pr_gate.md ]; then
             cp /tmp/pr-gate-cache/pr_gate.json /tmp/pr-gate-cache/pr_gate.md /tmp/
@@ -193,9 +226,11 @@ jobs:
           key: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-${{ hashFiles('**/mix.lock') }}
           restore-keys: ${{ runner.os }}-mix-${{ steps.beam.outputs.otp-version }}-${{ steps.beam.outputs.elixir-version }}-
 
-      - name: Install dependencies
+      - name: Compile trusted evaluator before invoking project tasks
         if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true' && steps.cached_verdict.outputs.reused != 'true'
-        run: mix deps.get
+        run: |
+          mix deps.get --check-locked
+          mix compile --force --warnings-as-errors
 
       - name: Run trusted deterministic blast-radius & Jev gate
         id: gate
@@ -208,8 +243,8 @@ jobs:
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
         run: |
-          mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat /tmp/pr_title.txt)" \
-            --body-file /tmp/pr_body.md --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
+          mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat "$RUNNER_TEMP/pr_title.txt")" \
+            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
             --output-json /tmp/pr_gate.json --output-md /tmp/pr_gate.md --github-output "$GITHUB_OUTPUT"
 
       - name: Run Tier-2 rubric critic when escalated by Jev
@@ -249,8 +284,8 @@ jobs:
           else
             EXTRA_ARGS=(--rubric-error "$RUBRIC_ERR")
           fi
-          mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat /tmp/pr_title.txt)" \
-            --body-file /tmp/pr_body.md --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
+          mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat "$RUNNER_TEMP/pr_title.txt")" \
+            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
             --jev-json /tmp/pr_gate_jev.json "${EXTRA_ARGS[@]}" \
             --output-json /tmp/pr_gate.json --output-md /tmp/pr_gate.md
 
@@ -292,7 +327,7 @@ jobs:
             fi
             cat /tmp/pr_gate.md >> "$GITHUB_STEP_SUMMARY"
 
-            EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate --jq '.[] | select(.body | contains("<!-- zaimu-tomo-pr-gate -->")) | .id' | head -n 1 || true)
+            EXISTING_ID=$(gh api "repos/${REPO}/issues/${PR_NUMBER}/comments" --paginate --jq '.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("<!-- zaimu-tomo-pr-gate -->"))) | .id' | head -n 1 || true)
             if [ -n "$EXISTING_ID" ]; then
               gh api -X PATCH "repos/${REPO}/issues/comments/${EXISTING_ID}" -F body=@/tmp/pr_gate.md >/dev/null
             else
@@ -315,9 +350,15 @@ jobs:
     needs: evaluate
     if: needs.evaluate.outputs.skip_pr != 'true' && needs.evaluate.outputs.gate_mode == 'enforce' && needs.evaluate.outputs.ci_conclusion == 'success' && needs.evaluate.outputs.is_draft != 'true' && needs.evaluate.outputs.decision != 'auto_merge'
     environment: pr-hitl-approval
+    permissions:
+      actions: read
     steps:
-      - name: Record human review approval
+      - name: Require an actual environment approval, not just a successful deployment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          gh api "repos/${REPO}/actions/runs/${GITHUB_RUN_ID}/approvals" | jq -e '
+            any(.[]; .state == "approved" and any(.environments[]; .name == "pr-hitl-approval"))' >/dev/null
           printf '### HITL Gate Approved\n- **PR:** #%s\n- **Decision:** `%s`\n- **Tier:** `%s`\n' \
             "${{ needs.evaluate.outputs.pr_number }}" "${{ needs.evaluate.outputs.decision }}" "${{ needs.evaluate.outputs.tier }}" >> "$GITHUB_STEP_SUMMARY"
 
@@ -325,16 +366,21 @@ jobs:
     name: PR Gate
     runs-on: ubuntu-26.04
     needs: [evaluate, hitl-approval]
-    if: always() && needs.evaluate.outputs.skip_pr != 'true'
+    if: always() && needs.evaluate.result != 'skipped' && needs.evaluate.outputs.skip_pr == 'false' && needs.evaluate.outputs.head_sha != ''
     permissions:
       contents: read
       statuses: write
+      actions: read
+      pull-requests: read
     steps:
+      - *resolve-pr
       - name: Finalize PR Gate status check
+        if: always() && steps.pr.outputs.skip_pr != 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEAD_SHA: ${{ needs.evaluate.outputs.head_sha }}
           EVAL_RESULT: ${{ needs.evaluate.result }}
+          SAME_INPUTS: ${{ steps.pr.outcome == 'success' && steps.pr.outputs.binding != '' && steps.pr.outputs.binding == needs.evaluate.outputs.binding }}
           HITL_RESULT: ${{ needs.hitl-approval.result }}
           DECISION: ${{ needs.evaluate.outputs.decision }}
           TIER: ${{ needs.evaluate.outputs.tier }}
@@ -345,7 +391,7 @@ jobs:
           post_status() {
             gh api -X POST "repos/${REPO}/statuses/${HEAD_SHA}" -f state="$1" -f context="PR Gate" -f target_url="$RUN_URL" -f description="${2:0:140}" >/dev/null
           }
-          if [ "$EVAL_RESULT" != "success" ]; then
+          if [ "$EVAL_RESULT" != "success" ] || [ "$SAME_INPUTS" != "true" ]; then
             post_status "failure" "PR Gate evaluation failed." && exit 1
           elif [ "$GATE_MODE" != "enforce" ]; then
             post_status "success" "Shadow mode: recommended ${DECISION} (${TIER})" && exit 0

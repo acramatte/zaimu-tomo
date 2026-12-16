@@ -65,6 +65,13 @@ defmodule ZaimuTomo.TypeSafeClient do
   def verify_extraction(_markdown, _extracted_data, _currency_hint, _config_overrides),
     do: {:error, :invalid_input}
 
+  @doc false
+  def evaluate(state, questions, config) do
+    with {:ok, key} <- api_key(config) do
+      DecisionEvaluation.request(model_spec(config), state, questions, options(key, config))
+    end
+  end
+
   defp options(api_key, config) do
     [
       evaluator: Keyword.get(config, :evaluator, &ReqLLM.evaluate/4),

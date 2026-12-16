@@ -63,8 +63,8 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
       valid = "@@ -4,7 +4,7 @@\n-      version: \"0.5.0\",\n+      version: \"0.5.1\",\n"
 
       rp_files = [
-        f(".release-please-manifest.json", 1, 1),
-        f("CHANGELOG.md", 7, 0),
+        f(".release-please-manifest.json", 1, 1, patch: ~s(-  ".": "0.5.0"\n+  ".": "0.5.1")),
+        f("CHANGELOG.md", 1, 0, patch: "+release"),
         f("mix.exs", 1, 1, patch: valid)
       ]
 
@@ -78,6 +78,12 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
                ok.fast_path_reason == :release_please_only
 
       assert ok.hard_hitl_reasons == []
+
+      title = "chore(main): release 0.5.1"
+      refute analyze(g, title, rp_files, author: "contributor").fast_path_eligible?
+      refute analyze(g, title, [hd(rp_files)], author: "github-actions[bot]").fast_path_eligible?
+
+      refute analyze(g, "chore(main): release 0.5.2", rp_files, author: "github-actions[bot]").fast_path_eligible?
 
       sneaky_files = [
         f(".release-please-manifest.json", 1, 1),
@@ -133,16 +139,97 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
                "cross_context_count=3>=3" in cross.hard_hitl_reasons
     end
 
-    test "allows strictly 0-deletion newly added test PRs on fast path and rejects modified tests or deletions",
+    test "new test files are executable code, even without deletions",
          %{graph: g} do
       added = analyze(g, "test: lock", [f(@cur_t, 162, 0, change_type: "ADDED")])
-      assert added.fast_path_eligible? and added.fast_path_reason == :additive_tests_only
+      refute added.fast_path_eligible?
+
+      config =
+        f(@cur_t, 1, 0, change_type: "ADDED", patch: "+ExUnit.configure(exclude: [:integration])")
+
+      refute analyze(g, "test: configure", [config]).fast_path_eligible?
       refute added.significant_test_deletions?
 
       refute analyze(g, "test: skip", [f(@cur_t, 10, 0, change_type: "MODIFIED")]).fast_path_eligible?
 
       weak = analyze(g, "test: del", [f(@cur_t, 2, 5, change_type: "MODIFIED")])
       assert not weak.fast_path_eligible? and weak.significant_test_deletions?
+    end
+
+    test "requires literal, unique Hex entries and exposes unsummarized evidence", %{graph: g} do
+      patch = hex_patch([{"foo", "1.0.0", "1.0.1"}])
+
+      for changed <- [
+            String.replace(patch, ~s("d"), "checksum()"),
+            String.replace(patch, "[:mix]", "[builder()]"),
+            patch <> "\n" <> patch,
+            patch <> "\n+++ unexpected",
+            ~s(-  "foo": {:git, "old"},\n+  "foo": {:git, "new"},)
+          ] do
+        file = f("mix.lock", 1, 1, patch: changed)
+        refute analyze(g, "deps", [file]).fast_path_eligible?
+        evidence = DiffAssembler.assemble_diff([file], %{})
+        assert not evidence.diff_complete? or evidence.diff_body =~ changed
+      end
+    end
+
+    @tag :tmp_dir
+    test "Git preserves both risk zones on moves and never clears opaque docs", %{
+      tmp_dir: dir,
+      graph: g
+    } do
+      git!(dir, ["init"])
+      File.mkdir_p!(Path.join(dir, "test"))
+      protected = "test/old_invariants_test.exs"
+      File.write!(Path.join(dir, protected), "test\n")
+      snapshot(dir)
+      git!(dir, ["mv", protected, "test/new_test.exs"])
+      snapshot(dir)
+      assert {:ok, moved} = BlastRadius.collect_from_git(dir, "HEAD~1", "HEAD")
+      assert :safety_net in BlastRadius.analyze(moved, graph: g).hard_hitl_zones
+      assert moved.diff_complete?
+
+      File.write!(Path.join(dir, "README.md"), <<0, 1>>)
+      snapshot(dir)
+      assert {:ok, binary} = BlastRadius.collect_from_git(dir, "HEAD~1", "HEAD")
+      assert binary.diff_omitted_files == ["README.md"]
+      refute binary.diff_complete?
+      refute BlastRadius.analyze(binary, graph: g).fast_path_eligible?
+    end
+
+    @tag :tmp_dir
+    test "stacked PR uses the parent graph without loading its code", %{tmp_dir: dir} do
+      File.mkdir_p!(Path.join(dir, "lib"))
+      git!(dir, ["init"])
+      target = Path.join(dir, "lib/parent.ex")
+      File.write!(target, "defmodule ZaimuTomo.Parent do\n  raise :never_run\nend")
+      users = Path.join(dir, "lib/users.ex")
+
+      File.write!(
+        users,
+        Enum.map_join(
+          1..15,
+          "\n",
+          &"defmodule ZaimuTomo.User#{&1} do\n  alias ZaimuTomo.Parent\nend"
+        )
+      )
+
+      snapshot(dir)
+      File.write!(target, "\n# change", [:append])
+      snapshot(dir)
+      File.rm!(users)
+      snapshot(dir)
+
+      assert {:ok, verdict} =
+               ZaimuTomo.PrGate.run_git(
+                 repo_root: dir,
+                 base: "HEAD~2",
+                 head: "HEAD~1",
+                 dry_run: true
+               )
+
+      assert verdict.tier == :hard_hitl
+      assert verdict.facts.transitive_dependents_count == 15
     end
 
     test "summarizes Hex package version deltas from mix.lock patches" do
@@ -336,6 +423,20 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
   end
 
   defp mod_name(_), do: ""
+
+  defp snapshot(dir) do
+    git!(dir, ["add", "."])
+
+    git!(dir, [
+      "-c",
+      "user.name=Test",
+      "-c",
+      "user.email=test@example.com",
+      "commit",
+      "-m",
+      "snapshot"
+    ])
+  end
 
   defp commit_sample(dir, val, ver, h1, h2, msg) do
     File.write!(
