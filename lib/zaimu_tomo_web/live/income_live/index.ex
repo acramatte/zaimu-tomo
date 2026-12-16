@@ -7,6 +7,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
   @impl true
   def render(assigns) do
     ~H"""
+    <Layouts.flash_group flash={@flash} />
     <h1 class="view-title">Income</h1>
     <p class="view-sub">
       Monthly pay from your payslips. Disposable income on the dashboard starts from these.
@@ -171,10 +172,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     {:noreply,
      socket
      |> assign(:editing, record)
-     |> assign(
-       :form,
-       record |> IncomeRecord.with_amounts() |> Income.change_income_record() |> to_form()
-     )}
+     |> assign(:form, record |> Income.change_income_record() |> to_form())}
   end
 
   def handle_event("cancel_edit", _params, socket), do: {:noreply, reset_form(socket)}

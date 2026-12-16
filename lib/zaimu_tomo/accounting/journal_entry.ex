@@ -129,6 +129,10 @@ defmodule ZaimuTomo.Accounting.JournalEntry do
     |> put_change(:status, "posted")
     |> check_constraint(:need_or_want, name: :journal_entries_need_or_want_check)
     |> check_constraint(:mandatory_kind, name: :journal_entries_mandatory_kind_check)
+    |> check_constraint(:mandatory_kind,
+      name: :journal_entries_mandatory_kind_immutable_check,
+      message: "cannot change once posted"
+    )
   end
 
   @spec need_or_want_values() :: [String.t()]

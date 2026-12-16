@@ -69,6 +69,15 @@ defmodule ZaimuTomo.AccountingTest do
                  event_type: "journal_entry_posted",
                  invoice_id: to_string(entry.id)
                )
+
+      # The event recorded the charge, so the posted entry keeps it.
+      assert {:error, changeset} =
+               updated
+               |> JournalEntry.changeset_for_categorize(%{mandatory_kind: nil})
+               |> Repo.update()
+
+      assert %{mandatory_kind: ["cannot change once posted"]} = errors_on(changeset)
+      assert Repo.reload!(updated).mandatory_kind == "health_basic"
     end
 
     test "rejects an unknown mandatory charge" do

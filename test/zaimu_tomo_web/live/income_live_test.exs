@@ -25,6 +25,7 @@ defmodule ZaimuTomoWeb.IncomeLiveTest do
       "withholding_tax" => ""
     })
 
+    assert has_element?(view, "#flash-info", "Income saved.")
     [record] = Income.list_income_records(scope)
     assert record.month == ~D[2026-03-01]
     assert record.withholding_tax_cents == 0
@@ -42,11 +43,17 @@ defmodule ZaimuTomoWeb.IncomeLiveTest do
              ~s(#income-form input[name="income_record[gross]"][value="8000.00"])
            )
 
-    submit(view, %{"gross" => "8100"})
+    html = view |> form("#income-form", income_record: %{"source" => ""}) |> render_change()
+    assert html =~ "can&#39;t be blank"
 
-    assert [%{id: id, gross_cents: 810_000}] = Income.list_income_records(scope)
+    # Clearing a deduction removes it, even below the old deductions' total.
+    submit(view, %{"source" => "Acme AG", "gross" => "500", "social_contributions" => ""})
+
+    assert [%{id: id, gross_cents: 50_000, social_contributions_cents: 0}] =
+             Income.list_income_records(scope)
+
     assert id == record.id
-    assert has_element?(view, "#income-#{record.id}", "CHF 7,399.60")
+    assert has_element?(view, "#income-#{record.id}", "CHF 500.00")
 
     view |> element("#delete-income-#{record.id}") |> render_click()
     assert Income.list_income_records(scope) == []
@@ -66,12 +73,28 @@ defmodule ZaimuTomoWeb.IncomeLiveTest do
       })
 
     assert html =~ "must be at least the contributions and tax withheld"
+
+    html = submit(view, %{"gross" => "21474836.48", "social_contributions" => ""})
+    assert html =~ "is too large"
   end
 
   describe "dashboard card" do
-    test "asks for income until some is recorded this year", %{conn: conn} do
+    test "asks for income until some is recorded this year", %{conn: conn, scope: scope} do
       {:ok, view, _html} = live(conn, ~p"/")
       assert has_element?(view, "#disposable-income-empty")
+
+      # A month without pay is still recorded income.
+      {:ok, _} =
+        Income.create_income_record(scope, %{
+          "month" => Date.utc_today(),
+          "source" => "Acme AG",
+          "currency" => "CHF",
+          "gross" => "0"
+        })
+
+      {:ok, view, _html} = live(conn, ~p"/")
+      refute has_element?(view, "#disposable-income-empty")
+      assert has_element?(view, "#disposable-income-month", "CHF 0.00")
     end
 
     test "shows gross pay after contributions and LAMal", %{conn: conn, scope: scope} do

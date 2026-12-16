@@ -78,7 +78,8 @@ defmodule ZaimuTomo.Income do
       = savings
 
   `savings_rate` is savings as a share of disposable income, or `nil` when
-  there is no positive disposable income to divide by.
+  there is no positive disposable income to divide by. `income_records` counts
+  the months recorded, so a month without pay still counts as recorded.
   """
   @spec disposable_income(Scope.t(), Date.t(), Date.t()) :: map()
   def disposable_income(%Scope{user: user} = scope, %Date{} = first_month, %Date{} = last_month) do
@@ -89,6 +90,7 @@ defmodule ZaimuTomo.Income do
       from(r in IncomeRecord,
         where: r.user_id == ^user.id and r.month >= ^first and r.month < ^until,
         select: %{
+          count: count(r.id),
           gross: coalesce(sum(r.gross_cents), 0),
           social: coalesce(sum(r.social_contributions_cents), 0),
           tax: coalesce(sum(r.withholding_tax_cents), 0)
@@ -107,6 +109,7 @@ defmodule ZaimuTomo.Income do
 
     %{
       currency: user.base_currency,
+      income_records: payslips.count,
       gross_cents: payslips.gross,
       social_contributions_cents: social,
       taxes_cents: tax,
