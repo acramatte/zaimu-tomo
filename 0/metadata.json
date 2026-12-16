@@ -1,0 +1,70 @@
+{
+  "cli_version": "0.12.2",
+  "checkpoint_id": "01M9Y16JKPBX3JTY8WKZZPAKCX",
+  "session_id": "6dceba84-9058-430b-9bf6-072ca248eabe",
+  "strategy": "manual-commit",
+  "created_at": "2026-12-16T09:35:26.675477514Z",
+  "branch": "main",
+  "checkpoints_count": 2,
+  "files_touched": [],
+  "agent": "Claude Code",
+  "model": "claude-opus-5-5",
+  "turn_id": "85a869ae8816",
+  "compact_transcript_start": 0,
+  "token_usage": {
+    "input_tokens": 84,
+    "cache_creation_tokens": 147804,
+    "cache_read_tokens": 3543221,
+    "output_tokens": 38405,
+    "api_call_count": 36,
+    "subagent_tokens": {
+      "input_tokens": 638,
+      "cache_creation_tokens": 840611,
+      "cache_read_tokens": 36138478,
+      "output_tokens": 309938,
+      "api_call_count": 319
+    }
+  },
+  "redaction": {
+    "replacements": 46,
+    "layers": {
+      "betterleaks": 0,
+      "connection_string": 0,
+      "credential_key": 0,
+      "credential_value": 16,
+      "credentialed_uri": 25,
+      "entropy": 6,
+      "key_context": 3,
+      "provider_token": 0,
+      "shell_stdin": 0
+    }
+  },
+  "skill_events_version": 1,
+  "skill_events": [
+    {
+      "id": "prompt-skill-claude-code-pstack:interrogate-2026-12-15T21:16:26.396203614Z",
+      "event_type": "prompt_invocation",
+      "skill": {
+        "name": "pstack:interrogate"
+      },
+      "source": {
+        "agent": "claude-code",
+        "signal": "prompt_slash_command",
+        "confidence": "explicit"
+      },
+      "turn_id": "08b105826c84",
+      "timestamp": "2026-12-15T21:16:26.396203614Z",
+      "native": {
+        "command": "/pstack:interrogate"
+      },
+      "collapse": {
+        "target": "user_message",
+        "label": "/pstack:interrogate",
+        "default_collapsed": true
+      }
+    }
+  ],
+  "session_metrics": {
+    "turn_count": 2
+  }
+}

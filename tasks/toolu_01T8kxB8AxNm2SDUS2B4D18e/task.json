@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01T8kxB8AxNm2SDUS2B4D18e",
+  "agent_id": "a7eb3e86bb3766f6d",
+  "subagent_type": "general-purpose",
+  "task_description": "Adversary 2 round 2: PR 189",
+  "token_usage": {
+    "input_tokens": 98,
+    "cache_creation_tokens": 163214,
+    "cache_read_tokens": 4870969,
+    "output_tokens": 63287,
+    "api_call_count": 49
+  },
+  "started_at": "2026-12-15T22:57:25.240716928+01:00",
+  "completed_at": "2026-12-16T00:39:28.757814364+01:00"
+}
