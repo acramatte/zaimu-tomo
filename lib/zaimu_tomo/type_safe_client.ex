@@ -16,6 +16,15 @@ defmodule ZaimuTomo.TypeSafeClient do
   # `prompt_version: nil`.
   @prompt_version "v2"
 
+  # Pinned rather than `jev-latest`: the alias moves to each new release, and
+  # the review threshold is tuned against one version.
+  @default_model "jev-1.14.0"
+
+  # TypeSafe serves every versioned Jev ID, but ReqLLM's catalog lags its
+  # releases (jev-1.14.0 is not listed) and refuses string specs it does not
+  # know. Versioned IDs outside the catalog go as an inline spec instead.
+  @versioned_model ~r/\Ajev-\d+\.\d+\.\d+\z/
+
   @questions %{
     "amount_supported" => %{
       type: :boolean,
@@ -362,10 +371,48 @@ defmodule ZaimuTomo.TypeSafeClient do
 
   defp field_for_question(question_id), do: Map.fetch!(@field_by_question, question_id)
 
-  defp model_spec(config) do
-    model = Keyword.get(config, :model, "jev-latest")
+  @doc "Returns the default TypeSafe model ID."
+  @spec default_model() :: String.t()
+  def default_model, do: @default_model
 
-    if String.starts_with?(model, "typesafe:"), do: model, else: "typesafe:#{model}"
+  @doc """
+  Returns true when `model` (with or without the `typesafe:` prefix) can be
+  called: a TypeSafe ID in `ReqLLM.evaluation_models/0` or any versioned
+  `jev-X.Y.Z` ID.
+  """
+  @spec callable_model?(String.t()) :: boolean()
+  def callable_model?(model) when is_binary(model) do
+    id = String.replace_prefix(model, "typesafe:", "")
+    Regex.match?(@versioned_model, id) or ("typesafe:" <> id) in ReqLLM.evaluation_models()
+  end
+
+  @doc false
+  @spec model_spec(keyword()) :: String.t() | map()
+  def model_spec(config) do
+    id = config |> Keyword.get(:model, @default_model) |> String.replace_prefix("typesafe:", "")
+    spec = "typesafe:" <> id
+
+    if Regex.match?(@versioned_model, id) and spec not in ReqLLM.evaluation_models(),
+      do: inline_model_spec(id),
+      else: spec
+  end
+
+  # Same System One contract ReqLLM's catalog declares for its listed Jev IDs.
+  defp inline_model_spec(id) do
+    %{
+      provider: :typesafe,
+      id: id,
+      capabilities: %{evaluate: true},
+      execution: %{
+        evaluate: %{
+          supported: true,
+          family: "typesafe_systemone",
+          wire_protocol: "typesafe_systemone",
+          path: "/v1/systemone",
+          provider_model_id: id
+        }
+      }
+    }
   end
 
   defp api_key(config) do

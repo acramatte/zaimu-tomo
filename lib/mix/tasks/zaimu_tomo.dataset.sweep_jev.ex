@@ -38,10 +38,11 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--provider` — decision provider when `--replay` is set (`typesafe` or
       `cloudflare`; default `typesafe`).
     * `--model` — optional model override when `--replay` is set (for example
-      `jev-latest`, `clef-2`, `@cf/cloudflare/clef-2`, `clef-flash`). TypeSafe
-      models must be listed by `ReqLLM.evaluation_models/0`. Reports show the
-      model name from TypeSafe's response, which can be a pinned version
-      rather than the alias requested, and is not always requestable itself.
+      `jev-1.14.0`, `jev-latest`, `clef-2`, `@cf/cloudflare/clef-2`,
+      `clef-flash`). TypeSafe models are a versioned `jev-X.Y.Z` ID or an ID
+      listed by `ReqLLM.evaluation_models/0`. Reports show the model name from
+      TypeSafe's response, which can be a pinned version rather than the alias
+      requested.
     * `--concurrency` — parallel replay workers (`1..16`, default `4`).
     * `--save-replay` — optional path to save the replayed JSONL records so
       follow-up sweeps can run offline.
