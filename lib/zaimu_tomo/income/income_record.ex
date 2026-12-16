@@ -35,16 +35,23 @@ defmodule ZaimuTomo.Income.IncomeRecord do
     timestamps(type: :utc_datetime)
   end
 
+  # The cents columns are Postgres `integer`.
+  @max_cents 2_147_483_647
+
   @doc """
   Casts the form fields. `month` takes a date or a `YYYY-MM` string and is
   stored as the first day of the month; amounts are non-negative with at most
   two decimals, and the deductions cannot exceed the gross pay.
+
+  A stored record's amounts are compared against its stored cents, so
+  clearing a deduction on edit sets it to zero.
   """
   @spec changeset(t(), map()) :: Ecto.Changeset.t(t())
   def changeset(%__MODULE__{} = record, attrs) do
     record
+    |> stored_amounts()
     |> cast(month_attrs(attrs), [:month, :source, :currency | Keyword.keys(@amount_fields)])
-    |> update_change(:source, &String.trim/1)
+    |> update_change(:source, &(&1 && String.trim(&1)))
     |> Currency.normalize_and_validate(:currency)
     |> validate_required([:month, :source, :currency, :gross])
     |> validate_length(:source, max: 255)
@@ -58,14 +65,16 @@ defmodule ZaimuTomo.Income.IncomeRecord do
     |> check_constraint(:gross, name: :income_records_amounts_check)
   end
 
-  @doc "Fills the virtual amount fields from the stored cents, for an edit form."
-  @spec with_amounts(t()) :: t()
-  def with_amounts(%__MODULE__{} = record) do
+  # Fills the virtual amount fields of a stored record from its cents, so the
+  # edit form shows them and a cleared field casts as a change.
+  defp stored_amounts(%__MODULE__{__meta__: %{state: :loaded}} = record) do
     Enum.reduce(@amount_fields, record, fn {field, cents_field}, record ->
       amount = record |> Map.fetch!(cents_field) |> Decimal.div(100) |> Decimal.round(2)
       Map.put(record, field, amount)
     end)
   end
+
+  defp stored_amounts(record), do: record
 
   @doc "Gross pay minus social contributions and tax withheld at source."
   @spec net_cents(t()) :: integer()
@@ -95,10 +104,15 @@ defmodule ZaimuTomo.Income.IncomeRecord do
   defp put_cents(changeset, field, cents_field, amount) do
     cents = Decimal.mult(amount, 100)
 
-    if Decimal.equal?(cents, Decimal.round(cents, 0)) do
-      put_change(changeset, cents_field, Decimal.to_integer(cents))
-    else
-      add_error(changeset, field, "must have at most two decimal places")
+    cond do
+      not Decimal.equal?(cents, Decimal.round(cents, 0)) ->
+        add_error(changeset, field, "must have at most two decimal places")
+
+      Decimal.gt?(cents, @max_cents) ->
+        add_error(changeset, field, "is too large")
+
+      true ->
+        put_change(changeset, cents_field, Decimal.to_integer(cents))
     end
   end
 
