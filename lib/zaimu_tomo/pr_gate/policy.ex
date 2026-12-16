@@ -5,6 +5,8 @@ defmodule ZaimuTomo.PrGate.Policy do
   Tier-2 rubric scores into a monotonic merge/HITL gate verdict.
   """
 
+  alias ZaimuTomo.PrGate.ReviewGuidance
+
   @comment_marker "<!-- zaimu-tomo-pr-gate -->"
   @default_thresholds [
     max_blast_radius_score: 1.5,
@@ -53,9 +55,14 @@ defmodule ZaimuTomo.PrGate.Policy do
     end
   end
 
-  @doc "Renders a Markdown summary suitable for sticky PR comments and step summaries."
-  @spec render_markdown(verdict()) :: String.t()
-  def render_markdown(v) when is_map(v) do
+  @doc """
+  Renders a Markdown summary suitable for sticky PR comments and step summaries.
+
+  `mode` mirrors `PR_GATE_MODE`: `:shadow` recommends human review without an
+  approval step; `:enforce` explains the `pr-hitl-approval` environment review.
+  """
+  @spec render_markdown(verdict(), :shadow | :enforce) :: String.t()
+  def render_markdown(v, mode) when is_map(v) and mode in [:shadow, :enforce] do
     f = v.facts
     zones = if f.zones == [], do: "_none_", else: Enum.map_join(f.zones, ", ", &"`#{&1}`")
 
@@ -63,7 +70,8 @@ defmodule ZaimuTomo.PrGate.Policy do
       %{
         auto_merge: "AUTO-MERGE ELIGIBLE",
         ai_rubric_then_auto: "TIER-2 RUBRIC REQUIRED",
-        hitl_required: "HUMAN REVIEW REQUIRED"
+        hitl_required:
+          if(mode == :enforce, do: "HUMAN REVIEW REQUIRED", else: "HUMAN REVIEW RECOMMENDED")
       }[v.decision]
 
     rows = [
@@ -89,7 +97,7 @@ defmodule ZaimuTomo.PrGate.Policy do
        "|---|---|"
      ] ++
        Enum.map(rows, fn {k, val} -> "| #{k} | #{val} |" end) ++
-       jev_section(v.jev) ++ rubric_section(v.rubric) ++ hitl_section(v))
+       jev_section(v.jev) ++ rubric_section(v.rubric) ++ hitl_section(v, mode))
     |> Enum.join("\n")
     |> Kernel.<>("\n")
   end
@@ -231,8 +239,11 @@ defmodule ZaimuTomo.PrGate.Policy do
   defp unavail(k, {:error, r}), do: "#{k}_unavailable:#{inspect(r)}"
   defp unavail(k, r), do: "#{k}_unavailable:#{r}"
 
-  defp diff_evidence(%{diff_complete?: false, diff_omitted_files: [_ | _] = o}),
-    do: "Incomplete (omitted/clipped: `#{o |> Enum.take(4) |> Enum.join(", ")}`)"
+  # Omitted paths are untrusted and sit in a table cell, so escape pipes too.
+  defp diff_evidence(%{diff_complete?: false, diff_omitted_files: [_ | _] = o}) do
+    paths = o |> Enum.take(4) |> Enum.map_join(", ", &ReviewGuidance.code/1)
+    "Incomplete (omitted/clipped: #{String.replace(paths, "|", "\\|")})"
+  end
 
   defp diff_evidence(%{diff_complete?: false}), do: "Incomplete / truncated"
   defp diff_evidence(_), do: "Complete"
@@ -264,23 +275,8 @@ defmodule ZaimuTomo.PrGate.Policy do
       "- **Final score:** #{fmt(rf(r, :final_score, 0.0))} · **Penalties triggered:** #{length(rf(r, :penalties_triggered, []))}"
     ]
 
-  defp hitl_section(%{decision: :hitl_required} = v) do
-    imp = Enum.take(v.facts.impacted_modules, 10)
-
-    extra =
-      if imp != [],
-        do: ["- Sample impacted AST dependents: " <> Enum.map_join(imp, ", ", &"`#{&1}`")],
-        else: []
-
-    [
-      "",
-      "#### Human Reviewer Focus",
-      "- Verify triggered reasons: " <> Enum.map_join(v.reasons, ", ", &"`#{&1}`"),
-      "- Approve the `pr-hitl-approval` GitHub Actions environment deployment once satisfied."
-    ] ++ extra
-  end
-
-  defp hitl_section(_), do: []
+  defp hitl_section(%{decision: :hitl_required} = v, mode), do: ReviewGuidance.render(v, mode)
+  defp hitl_section(_, _), do: []
 
   defp fmt(num) when is_number(num), do: :erlang.float_to_binary(num * 1.0, decimals: 2)
   defp fmt(other), do: inspect(other)

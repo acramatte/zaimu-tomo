@@ -28,7 +28,12 @@ defmodule ZaimuTomo.PrGate do
       end
 
     verdict = Policy.decide(facts, jev_outcome, opts[:rubric_outcome], opts)
-    Map.put(verdict, :markdown, Policy.render_markdown(verdict))
+
+    Map.put(
+      verdict,
+      :markdown,
+      Policy.render_markdown(verdict, Keyword.get(opts, :gate_mode, :shadow))
+    )
   end
 
   @doc "Collects a git diff (`base...head`) and evaluates it through the PR gate."

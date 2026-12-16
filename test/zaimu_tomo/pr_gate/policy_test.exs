@@ -3,7 +3,7 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
   use ExUnitProperties
 
   alias ZaimuTomo.PrGate
-  alias ZaimuTomo.PrGate.{BlastRadius, Policy}
+  alias ZaimuTomo.PrGate.{BlastRadius, Policy, ReviewGuidance}
 
   @repo_root Path.expand("../../..", __DIR__)
   @ui "lib/zaimu_tomo_web/live/spending_live/index.ex"
@@ -255,7 +255,11 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
       ev = stub(0.95, 0.88, 0.05, 0.01, 0.02, "ai_rubric_review")
 
       v =
-        eval(g, "fix: exporter", files, evaluator: ev, rubric_outcome: {:error, "critic_failed"})
+        eval(g, "fix: exporter", files,
+          evaluator: ev,
+          rubric_outcome: {:error, "critic_failed"},
+          gate_mode: :enforce
+        )
 
       assert v.decision == :hitl_required and v.tier == :tier2_rubric_unavailable and
                not v.needs_rubric
@@ -288,6 +292,189 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
                Policy.decide(facts, {:ok, high_hum})
     end
   end
+
+  describe "reviewer guidance" do
+    # Changed paths of PR #201 (security audit moved from per-PR CI to nightly).
+    @pr201 [
+      {".github/workflows/ci.yml", 0, 37},
+      {".github/workflows/nightly-audit.yml", 92, 5},
+      {"test/zaimu_tomo/pr_gate/invariants_test.exs", 1, 1}
+    ]
+    @safety_checks [
+      "Do the protections that changed still run, and still fail when they should?",
+      "If a check moved or was replaced, does the replacement still surface failures",
+      "Do test edits reflect an intended policy change rather than a loosened assertion?"
+    ]
+
+    test "PR #201 in shadow mode explains the safety net, per file, with nothing to approve", %{
+      graph: g
+    } do
+      v = eval(g, "fix: nightly audit", pr201_files(), gate_mode: :shadow)
+
+      assert v.decision == :hitl_required and v.tier == :hard_hitl and not v.needs_rubric
+      assert v.reasons == ["hard_hitl_zones:safety_net"]
+      md = v.markdown
+
+      assert md =~ "### PR Gate — **HUMAN REVIEW RECOMMENDED** (`hard_hitl`)"
+      assert md =~ "**Safety net** — these files define the checks that guard every future PR"
+      assert md =~ "- `.github/workflows/ci.yml` — CI workflow"
+      assert md =~ "- `.github/workflows/nightly-audit.yml` — CI workflow"
+      assert md =~ "- `test/zaimu_tomo/pr_gate/invariants_test.exs` — repository invariant test"
+
+      # One checklist for the zone, not one per triggering file.
+      for check <- @safety_checks, do: assert(count(md, check) == 1)
+
+      assert md =~ "human review is recommended, not required. There is nothing to approve"
+      refute md =~ "Review deployments"
+      refute md =~ "Approve and deploy"
+      refute md =~ "Verify triggered reasons"
+      assert String.starts_with?(md, Policy.comment_marker())
+    end
+
+    test "PR #201 in enforce mode gives the real environment approval steps", %{graph: g} do
+      v = eval(g, "fix: nightly audit", pr201_files(), gate_mode: :enforce)
+
+      assert v.decision == :hitl_required and v.reasons == ["hard_hitl_zones:safety_net"]
+      md = v.markdown
+
+      assert md =~ "### PR Gate — **HUMAN REVIEW REQUIRED** (`hard_hitl`)"
+      for check <- @safety_checks, do: assert(count(md, check) == 1)
+      assert md =~ "2. Click **Review deployments**."
+      assert md =~ "3. Select **pr-hitl-approval**"
+      assert md =~ "**Approve and deploy**, or **Reject**"
+      assert md =~ "it does not deploy or ship any code."
+      refute md =~ "nothing to approve"
+    end
+
+    test "verdict and machine-readable fields do not depend on the gate mode", %{graph: g} do
+      [shadow, enforce] =
+        for mode <- [:shadow, :enforce],
+            do: eval(g, "fix: nightly audit", pr201_files(), gate_mode: mode)
+
+      assert Map.delete(shadow, :markdown) == Map.delete(enforce, :markdown)
+    end
+
+    test "every hard review zone has an explanation, file label, and checklist" do
+      assert Enum.sort(ReviewGuidance.zones()) == Enum.sort(BlastRadius.hard_hitl_zones())
+
+      for zone <- BlastRadius.hard_hitl_zones() do
+        facts =
+          gray_facts([zone], %{
+            zones_by_file: %{"some/path.ex" => zone},
+            hard_hitl_zones: [zone],
+            hard_hitl_reasons: ["hard_hitl_zones:#{zone}"]
+          })
+
+        md = facts |> Policy.decide(:not_run) |> Policy.render_markdown(:shadow)
+        assert md =~ ~r/\*\*[^*]+\*\* — [a-z]/
+        assert md =~ ~r/- `some\/path\.ex` — [A-Za-z]/
+        assert md =~ ~r/Check:\n- [A-Z][^\n]+\?/
+      end
+    end
+
+    test "multiple zones each get their own section with only their files", %{graph: g} do
+      files = [
+        f("priv/repo/migrations/20261216_add_flag.exs", 10, 0),
+        f("lib/zaimu_tomo_web/router.ex", 2, 1),
+        f(".credo.exs", 1, 1)
+      ]
+
+      md = eval(g, "feat: flag", files, gate_mode: :shadow).markdown
+
+      assert md =~ "**Safety net**" and md =~ "**Database schema**" and
+               md =~ "**Authentication and access**"
+
+      assert md =~ "- `priv/repo/migrations/20261216_add_flag.exs` — database migration"
+      assert md =~ "- `lib/zaimu_tomo_web/router.ex` — authentication or access control"
+      assert md =~ "- `.credo.exs` — Credo configuration"
+      assert count(md, "Triggered by:") == 3
+    end
+
+    test "untrusted file names render as single-line code spans", %{graph: g} do
+      hostile = ".github/x`y``z\n# injected <img src=x> @someone\u202E|.yml"
+      md = eval(g, "chore: ci", [f(hostile, 1, 0)], gate_mode: :shadow).markdown
+
+      [line] = md |> String.split("\n") |> Enum.filter(&String.contains?(&1, "injected"))
+
+      assert line =~
+               ~r/^- ```\.github\/x`y``z\x{FFFD}# injected <img src=x> @someone\x{FFFD}\|\.yml``` — /u
+
+      refute md =~ "\u202E"
+      refute md =~ ~r/^# injected/m
+    end
+
+    test "long file lists and paths stay bounded", %{graph: g} do
+      files =
+        for i <- 1..40,
+            do: f(".github/workflows/w#{String.pad_leading("#{i}", 2, "0")}.yml", 1, 0)
+
+      long = f(".github/" <> String.duplicate("a", 500), 1, 0)
+      md = eval(g, "chore: ci", [long | files], gate_mode: :shadow).markdown
+
+      assert count(md, "— CI workflow") + count(md, "— GitHub repository configuration") == 5
+      assert md =~ "- …and 36 more"
+      refute md =~ String.duplicate("a", 200)
+      assert md =~ String.duplicate("a", 150) <> "…"
+    end
+
+    test "omitted diff paths cannot break the blast-radius table" do
+      facts =
+        gray_facts([:web_and_ui], %{
+          diff_complete?: false,
+          diff_omitted_files: ["lib/a|b`c.ex"]
+        })
+
+      md = facts |> Policy.decide(:not_run) |> Policy.render_markdown(:shadow)
+      assert md =~ "| Diff evidence | Incomplete (omitted/clipped: ``lib/a\\|b`c.ex``) |"
+    end
+
+    test "non-zone escalations keep their reasons and mode-aware next step", %{graph: g} do
+      files = [f(@ui, 4, 4), f("test/zaimu_tomo_web/spending_test.exs", 6, 0)]
+      ev = stub(0.6, 0.41, 0.05, 0.02, 0.02, "auto_merge")
+
+      shadow = eval(g, "fix: spacing", files, evaluator: ev, gate_mode: :shadow)
+      assert shadow.tier == :jev_escalated
+      assert shadow.markdown =~ "- Verify triggered reasons: `jev_low_confidence=0.41<0.6`"
+      refute shadow.markdown =~ "Triggered by:"
+      assert shadow.markdown =~ "There is nothing to approve"
+
+      enforce = eval(g, "fix: spacing", files, evaluator: ev, gate_mode: :enforce)
+      assert enforce.markdown =~ "Review deployments"
+    end
+
+    test "hard zone plus size threshold lists both the zone and the other reason" do
+      facts =
+        gray_facts([:safety_net], %{
+          zones_by_file: %{".github/workflows/ci.yml" => :safety_net},
+          hard_hitl_zones: [:safety_net],
+          hard_hitl_reasons: ["hard_hitl_zones:safety_net", "prod_lines_changed=450>=400"],
+          impacted_modules: ["ZaimuTomo.Accounting"]
+        })
+
+      md = facts |> Policy.decide(:not_run) |> Policy.render_markdown(:enforce)
+      assert md =~ "Other signals:\n- Verify triggered reasons: `prod_lines_changed=450>=400`"
+      assert md =~ "- Sample impacted AST dependents: `ZaimuTomo.Accounting`"
+    end
+
+    test "auto-merge verdicts never ask for review or approval", %{graph: g} do
+      for mode <- [:shadow, :enforce] do
+        v = eval(g, "docs: readme", [f("docs/guide.md", 3, 1)], gate_mode: mode)
+        assert v.decision == :auto_merge
+        refute v.markdown =~ "Human Reviewer Focus"
+        refute v.markdown =~ "Next step"
+      end
+    end
+
+    test "the Mix task rejects an unknown gate mode instead of guessing" do
+      assert_raise Mix.Error, ~r/--gate-mode "enforced"/, fn ->
+        Mix.Tasks.ZaimuTomo.PrGate.run(["--dry-run", "--gate-mode", "enforced"])
+      end
+    end
+  end
+
+  defp pr201_files, do: for({path, add, del} <- @pr201, do: f(path, add, del))
+
+  defp count(haystack, needle), do: length(String.split(haystack, needle)) - 1
 
   defp f(path, add, del, extra \\ []),
     do: Map.merge(%{path: path, additions: add, deletions: del}, Map.new(extra))

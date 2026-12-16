@@ -146,6 +146,7 @@ jobs:
           IS_FORK: ${{ steps.pr.outputs.is_fork }}
           IS_DRAFT: ${{ steps.pr.outputs.is_draft }}
           CI_CONCL: ${{ steps.pr.outputs.ci_conclusion }}
+          GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
         run: |
           if [ "$IS_FORK" = "true" ]; then
             TIER="hard_hitl"; REASON="fork_pr"; MSG="Fork pull requests always require explicit maintainer review and never access repository secrets."
@@ -154,8 +155,22 @@ jobs:
           else
             TIER="ci_failed"; REASON="ci_${CI_CONCL}"; MSG="CI finished with \`${CI_CONCL}\`. Paid AI evaluation is skipped until CI succeeds."
           fi
+          # Keep in sync with ZaimuTomo.PrGate.ReviewGuidance: promise an approval only when hitl-approval will run.
+          BADGE="HUMAN REVIEW REQUIRED"
+          if [ "$GATE_MODE" != "enforce" ]; then
+            BADGE="HUMAN REVIEW RECOMMENDED"
+            NEXT="Shadow mode: human review is recommended, not required. There is nothing to approve, and the \`PR Gate\` status does not block merging."
+          elif [ "$IS_DRAFT" = "true" ] || [ "$CI_CONCL" != "success" ]; then
+            NEXT="No approval is requested yet: the \`PR Gate\` status stays blocked until the PR is ready for review and CI succeeds, then PR Gate runs again."
+          else
+            NEXT=$(printf '%s\n' "Merging is blocked until a required reviewer approves this PR Gate run:" \
+              "1. Open the **Details** link of the \`PR Gate\` check to reach the workflow run." \
+              "2. Click **Review deployments**." \
+              "3. Select **pr-hitl-approval**, optionally add a comment, then click **Approve and deploy**, or **Reject** to keep the PR blocked." \
+              "" "Approving records your review on the run and lets the \`PR Gate\` check pass; it does not deploy or ship any code.")
+          fi
           jq -n --arg tier "$TIER" --arg r "$REASON" '{decision:"hitl_required",tier:$tier,needs_rubric:false,reasons:[$r]}' > /tmp/pr_gate.json
-          printf '<!-- zaimu-tomo-pr-gate -->\n### PR Gate — **HUMAN REVIEW REQUIRED** (`%s`)\n\n**Reasons:** `%s`\n\n%s\n' "$TIER" "$REASON" "$MSG" > /tmp/pr_gate.md
+          printf '<!-- zaimu-tomo-pr-gate -->\n### PR Gate — **%s** (`%s`)\n\n**Reasons:** `%s`\n\n%s\n\n#### Next step\n%s\n' "$BADGE" "$TIER" "$REASON" "$MSG" "$NEXT" > /tmp/pr_gate.md
 
       - name: Check out trusted default branch evaluator
         if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true'
@@ -171,6 +186,7 @@ jobs:
           TYPESAFE_URL: ${{ vars.TYPESAFE_URL }}
           RUBRIC_LLM_BASE_URL: ${{ vars.RUBRIC_LLM_BASE_URL }}
           INPUT_META_SHA: ${{ steps.pr.outputs.input_meta_sha }}
+          GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
           TYPESAFE_MODEL: ${{ vars.TYPESAFE_MODEL || 'jev-latest' }}
           RUBRIC_LLM_MODEL: ${{ vars.RUBRIC_LLM_MODEL || 'none' }}
           RUBRIC_LLM_MAX_DIFF_CHARS: ${{ vars.RUBRIC_LLM_MAX_DIFF_CHARS || '48000' }}
@@ -178,7 +194,8 @@ jobs:
         run: |
           # A stacked base can stay fixed while the trusted evaluator or its dependencies change.
           MODEL_HASH=$(printf '%s\0' "$TYPESAFE_URL" "$TYPESAFE_MODEL" "$RUBRIC_LLM_BASE_URL" "$RUBRIC_LLM_MODEL" "$RUBRIC_LLM_MAX_DIFF_CHARS" "$RUBRIC_LLM_MAX_OUTPUT_TOKENS" | sha256sum | cut -d' ' -f1)
-          PREFIX="pr-gate-verdict-v2-$(git rev-parse 'HEAD^{tree}')-${INPUT_META_SHA}-${MODEL_HASH}-"
+          # The cached Markdown carries mode-specific next steps, so the mode is part of the key.
+          PREFIX="pr-gate-verdict-v3-$(git rev-parse 'HEAD^{tree}')-${INPUT_META_SHA}-${MODEL_HASH}-${GATE_MODE}-"
           # Caches are immutable. Restore the newest exact-input prefix, save each refresh separately.
           printf 'prefix=%s\nkey=%s%s-%s\n' "$PREFIX" "$PREFIX" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
@@ -247,9 +264,10 @@ jobs:
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
+          GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
         run: |
           mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat "$RUNNER_TEMP/pr_title.txt")" \
-            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
+            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" --gate-mode "$GATE_MODE" \
             --output-json /tmp/pr_gate.json --output-md /tmp/pr_gate.md --github-output "$GITHUB_OUTPUT"
 
       - name: Run Tier-2 rubric critic when escalated by Jev
@@ -267,6 +285,7 @@ jobs:
           BASE_SHA: ${{ steps.pr.outputs.base_sha }}
           HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
           PR_AUTHOR: ${{ steps.pr.outputs.author }}
+          GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
         run: |
           cp /tmp/pr_gate.json /tmp/pr_gate_jev.json
           RUBRIC_ERR=""
@@ -290,7 +309,7 @@ jobs:
             EXTRA_ARGS=(--rubric-error "$RUBRIC_ERR")
           fi
           mix zaimu_tomo.pr_gate --base "$BASE_SHA" --head "$HEAD_SHA" --title "$(cat "$RUNNER_TEMP/pr_title.txt")" \
-            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" \
+            --body-file "$RUNNER_TEMP/pr_body.md" --author "$PR_AUTHOR" --model "$TYPESAFE_MODEL" --gate-mode "$GATE_MODE" \
             --jev-json /tmp/pr_gate_jev.json "${EXTRA_ARGS[@]}" \
             --output-json /tmp/pr_gate.json --output-md /tmp/pr_gate.md
 

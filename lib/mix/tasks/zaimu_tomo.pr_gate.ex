@@ -28,7 +28,8 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     base_url: :string,
     output_json: :string,
     output_md: :string,
-    github_output: :string
+    github_output: :string,
+    gate_mode: :string
   ]
 
   @fact_keys ~w(
@@ -132,9 +133,18 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
       fork: opts[:fork] == true,
       dry_run: opts[:dry_run] == true,
       jev_outcome: read_optional_jev_json(opts[:jev_json]),
-      rubric_outcome: resolve_rubric_outcome(opts)
+      rubric_outcome: resolve_rubric_outcome(opts),
+      gate_mode: parse_gate_mode(opts[:gate_mode])
     ] ++ typesafe_opts(opts)
   end
+
+  # Absent means advisory, like the workflow default; a typo must not pick a mode.
+  defp parse_gate_mode(nil), do: :shadow
+  defp parse_gate_mode("shadow"), do: :shadow
+  defp parse_gate_mode("enforce"), do: :enforce
+
+  defp parse_gate_mode(other),
+    do: Mix.raise("Invalid --gate-mode #{inspect(other)}: expected shadow or enforce")
 
   defp typesafe_opts(opts) do
     [
