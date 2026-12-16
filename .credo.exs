@@ -74,6 +74,8 @@
           {ZaimuTomo.Credo.Check.NoHeroiconsModule, []},
           {ZaimuTomo.Credo.Check.SingleStatusWriter, []},
           {ZaimuTomo.Credo.Check.NoRedundantSqlCoalesce, []},
+          {ZaimuTomo.Credo.Check.NoDateTimeTermSort, []},
+          {ZaimuTomo.Credo.Check.NoSensitiveLogData, []},
           #
           ## Consistency Checks
           #
@@ -169,7 +171,8 @@
           {Credo.Check.Warning.UnusedRegexOperation, []},
           {Credo.Check.Warning.UnusedStringOperation, []},
           {Credo.Check.Warning.UnusedTupleOperation, []},
-          {Credo.Check.Warning.WrongTestFilename, []}
+          {Credo.Check.Warning.WrongTestFilename, []},
+          {Credo.Check.Warning.UnsafeToAtom, [files: %{excluded: [~r"/test/"]}]}
         ],
         disabled: [
           #
@@ -213,8 +216,7 @@
           {Credo.Check.Warning.LazyLogging, []},
           {Credo.Check.Warning.LeakyEnvironment, []},
           {Credo.Check.Warning.MapGetUnsafePass, []},
-          {Credo.Check.Warning.MixEnv, []},
-          {Credo.Check.Warning.UnsafeToAtom, []}
+          {Credo.Check.Warning.MixEnv, []}
           # {Credo.Check.Warning.UnusedOperation, [{MyMagicModule, [:fun1, :fun2]}]}
 
           # {Credo.Check.Refactor.MapInto, []},
