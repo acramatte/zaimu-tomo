@@ -55,6 +55,11 @@ defmodule ZaimuTomo.RepoInvariantsTest do
                                   "OPENAI_API_KEY",
                                   "OPENROUTER_API_KEY",
                                   "POSTGRES_PORT",
+                                  "RUBRIC_LLM_API_KEY",
+                                  "RUBRIC_LLM_BASE_URL",
+                                  "RUBRIC_LLM_MAX_DIFF_CHARS",
+                                  "RUBRIC_LLM_MAX_OUTPUT_TOKENS",
+                                  "RUBRIC_LLM_MODEL",
                                   "SOURCE_DIR"
                                 ])
 
