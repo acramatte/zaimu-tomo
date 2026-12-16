@@ -181,6 +181,27 @@ defmodule ZaimuTomo.PayslipsTest do
     assert {:ok, _} = Payslips.retry_extraction(scope, payslip)
   end
 
+  test "a reread replaces every figure, or fails and keeps the earlier read", %{scope: scope} do
+    {:ok, payslip} = upload(scope)
+    stub_read(Map.put(@read, "net_paid_cents", 735_000))
+    assert :ok = run(payslip)
+
+    # A figure the new read lacks must not carry over from the earlier one.
+    for object <- [
+          @read |> Map.delete("gross_cents") |> Map.put("employer", "Fresh AG"),
+          Map.put(@read, "gross_cents", 3_000_000_000)
+        ] do
+      assert {:ok, _} = Payslips.retry_extraction(scope, Repo.get!(Payslip, payslip.id))
+      stub_read(object)
+      capture_log(fn -> assert :ok = run(payslip) end)
+
+      payslip = Repo.get!(Payslip, payslip.id)
+
+      assert {status(payslip), payslip.failure_code, payslip.employer, payslip.gross_cents} ==
+               {:failed, "unusable_read", "Acme AG", 845_000}
+    end
+  end
+
   describe "confirming a payslip as income" do
     test "creates the month from the reviewed figures, linked once", %{scope: scope} do
       payslip = read_payslip(scope)
@@ -194,11 +215,32 @@ defmodule ZaimuTomo.PayslipsTest do
 
       assert id == payslip.id
 
-      assert {:error, changeset} =
-               Income.create_income_record(scope, %{attrs | "month" => "2026-12"}, payslip)
+      assert Income.create_income_record(scope, %{attrs | "month" => "2026-12"}, payslip) ==
+               {:error, :payslip_not_ready}
 
-      assert %{payslip_id: ["is already confirmed as income"]} = errors_on(changeset)
       assert Payslips.retry_extraction(scope, payslip) == {:error, :not_retryable}
+    end
+
+    test "refuses a payslip read again since the user reviewed it", %{scope: scope} do
+      {:ok, payslip} = upload(scope)
+      stub_read(Map.put(@read, "net_paid_cents", 735_000))
+      assert :ok = run(payslip)
+      reviewed = Repo.get!(Payslip, payslip.id)
+      attrs = Income.attrs_from_payslip(reviewed)
+
+      assert {:ok, _} = Payslips.retry_extraction(scope, reviewed)
+      assert Income.create_income_record(scope, attrs, reviewed) == {:error, :payslip_not_ready}
+
+      stub_read(Map.put(@read, "gross_cents", 500_000))
+      assert :ok = run(payslip)
+
+      assert Income.create_income_record(scope, attrs, reviewed) == {:error, :payslip_not_ready}
+      assert Income.list_income_records(scope) == []
+
+      fresh = Repo.get!(Payslip, payslip.id)
+
+      assert {:ok, %IncomeRecord{gross_cents: 500_000}} =
+               Income.create_income_record(scope, Income.attrs_from_payslip(fresh), fresh)
     end
 
     test "refuses a payslip that is not read or not the user's", %{scope: scope} do

@@ -62,24 +62,47 @@ defmodule ZaimuTomo.Payslips.Payslip do
 
   @doc """
   Records the figures the extractor read (string keys, amounts in cents,
-  `month` as `YYYY-MM` or a date) and clears an earlier failure. Only
-  `ExtractJob` calls this.
+  `month` as `YYYY-MM` or a date), replacing every figure of an earlier read,
+  and clears an earlier failure. Only `ExtractJob` calls this.
   """
   @spec read_changeset(t(), map()) :: Ecto.Changeset.t(t())
   def read_changeset(%__MODULE__{} = payslip, object) do
+    # Cast onto blank figures, so a field this read lacks fails validation
+    # instead of keeping the earlier read's value.
     payslip
+    |> struct(Map.new(@read_fields, &{&1, nil}))
     |> cast(month_attrs(object), @read_fields)
     |> update_change(:employer, &String.trim/1)
     |> Currency.normalize_and_validate(:currency)
     |> validate_required(@read_fields)
     |> validate_length(:employer, max: 255)
-    |> validate_number(:gross_cents, greater_than_or_equal_to: 0)
-    |> validate_number(:social_contributions_cents, greater_than_or_equal_to: 0)
-    |> validate_number(:withholding_tax_cents, greater_than_or_equal_to: 0)
+    |> validate_amounts()
     |> update_change(:month, &Date.beginning_of_month/1)
     |> put_change(:extracted_at, DateTime.utc_now(:second))
     |> put_change(:failure_code, nil)
   end
+
+  # The cents columns are Postgres `integer`. Net pay may be negative, as
+  # when an advance is paid back.
+  @max_cents 2_147_483_647
+
+  defp validate_amounts(changeset) do
+    [:gross_cents, :social_contributions_cents, :withholding_tax_cents]
+    |> Enum.reduce(changeset, fn field, changeset ->
+      validate_number(changeset, field,
+        greater_than_or_equal_to: 0,
+        less_than_or_equal_to: @max_cents
+      )
+    end)
+    |> validate_number(:net_paid_cents,
+      greater_than_or_equal_to: -@max_cents,
+      less_than_or_equal_to: @max_cents
+    )
+  end
+
+  @doc "What was read and when, to tell whether a payslip was read again since it was loaded."
+  @spec reading(t()) :: map()
+  def reading(%__MODULE__{} = payslip), do: Map.take(payslip, [:extracted_at | @read_fields])
 
   defp month_attrs(%{"month" => <<_::binary-size(4), ?-, _::binary-size(2)>> = month} = attrs),
     do: %{attrs | "month" => month <> "-01"}

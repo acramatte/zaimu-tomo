@@ -4,9 +4,11 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
   alias ZaimuTomo.Income
   alias ZaimuTomo.Income.IncomeRecord
   alias ZaimuTomo.Payslips
+  alias ZaimuTomo.Payslips.Payslip
   alias ZaimuTomoWeb.ProcessingRefresh
 
   @max_file_size_mb 20
+  @stale_review "This payslip changed, so its review was closed."
 
   @impl true
   def render(assigns) do
@@ -57,8 +59,20 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
               {upload_error_label(err)}
             </p>
           </div>
+          <p
+            :for={err <- upload_errors(@uploads.payslip)}
+            role="alert"
+            class="statement-upload-error"
+          >
+            {upload_error_label(err)}
+          </p>
           <div :if={@uploads.payslip.entries != []} style="margin-top:12px">
-            <.button type="submit" variant="primary" phx-disable-with="Uploading...">
+            <.button
+              type="submit"
+              variant="primary"
+              disabled={has_upload_errors?(@uploads.payslip)}
+              phx-disable-with="Uploading..."
+            >
               Upload and read
             </.button>
           </div>
@@ -310,7 +324,8 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
   end
 
   @impl true
-  def handle_info({:payslip_updated, _id}, socket), do: {:noreply, assign_records(socket)}
+  def handle_info({:payslip_updated, id}, socket),
+    do: {:noreply, socket |> assign_records() |> end_stale_review(id)}
 
   def handle_info(:refresh_processing, socket),
     do: {:noreply, ProcessingRefresh.on_tick(socket, &assign_records/1)}
@@ -341,7 +356,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
       {:error, :payslip_not_ready} ->
         {:noreply,
          socket
-         |> put_flash(:error, "This payslip is not ready to confirm.")
+         |> put_flash(:error, "This payslip changed while you reviewed it, so nothing was saved.")
          |> assign_records()
          |> reset_form()}
 
@@ -356,29 +371,9 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     do: {:noreply, cancel_upload(socket, :payslip, ref)}
 
   def handle_event("upload", _params, socket) do
-    scope = socket.assigns.current_scope
-
-    results =
-      consume_uploaded_entries(socket, :payslip, fn %{path: path}, entry ->
-        {:ok, Payslips.upload_payslip(scope, path, entry.client_name)}
-      end)
-
-    socket =
-      case results do
-        [{:ok, _payslip}] ->
-          put_flash(socket, :info, "Payslip uploaded. Reading it now.")
-
-        [{:error, {:already_uploaded, _}}] ->
-          put_flash(socket, :info, "This payslip is already uploaded.")
-
-        [{:error, _reason}] ->
-          put_flash(socket, :error, "Unable to store the payslip. Try again.")
-
-        [] ->
-          put_flash(socket, :error, "Choose a payslip file first.")
-      end
-
-    {:noreply, assign_records(socket)}
+    if has_upload_errors?(socket.assigns.uploads.payslip),
+      do: {:noreply, put_flash(socket, :error, "Fix the file error before uploading.")},
+      else: upload(socket)
   end
 
   def handle_event("review_payslip", %{"id" => id}, socket) do
@@ -403,7 +398,7 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     socket =
       with {:ok, payslip} <- Payslips.fetch_payslip(scope, id),
            {:ok, _payslip} <- Payslips.retry_extraction(scope, payslip) do
-        put_flash(socket, :info, "Reading the payslip again.")
+        socket |> close_review(id) |> put_flash(:info, "Reading the payslip again.")
       else
         _ -> put_flash(socket, :error, "This payslip cannot be read again.")
       end
@@ -418,12 +413,8 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
       Payslips.delete_payslip(scope, payslip)
     end
 
-    socket =
-      if socket.assigns.confirming && to_string(socket.assigns.confirming.id) == id,
-        do: reset_form(socket),
-        else: socket
-
-    {:noreply, socket |> put_flash(:info, "Payslip deleted.") |> assign_records()}
+    {:noreply,
+     socket |> close_review(id) |> put_flash(:info, "Payslip deleted.") |> assign_records()}
   end
 
   def handle_event("edit", %{"id" => id}, socket) do
@@ -452,6 +443,32 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     {:noreply, put_flash(socket, :info, "Income deleted.")}
   end
 
+  defp upload(socket) do
+    scope = socket.assigns.current_scope
+
+    results =
+      consume_uploaded_entries(socket, :payslip, fn %{path: path}, entry ->
+        {:ok, Payslips.upload_payslip(scope, path, entry.client_name)}
+      end)
+
+    socket =
+      case results do
+        [{:ok, _payslip}] ->
+          put_flash(socket, :info, "Payslip uploaded. Reading it now.")
+
+        [{:error, {:already_uploaded, _}}] ->
+          put_flash(socket, :info, "This payslip is already uploaded.")
+
+        [{:error, _reason}] ->
+          put_flash(socket, :error, "Unable to store the payslip. Try again.")
+
+        [] ->
+          put_flash(socket, :error, "Choose a payslip file first.")
+      end
+
+    {:noreply, assign_records(socket)}
+  end
+
   defp assign_records(socket) do
     scope = socket.assigns.current_scope
     payslips = Payslips.list_payslips(scope)
@@ -460,6 +477,32 @@ defmodule ZaimuTomoWeb.IncomeLive.Index do
     |> assign(:records, Income.list_income_records(scope))
     |> assign(:payslips, payslips)
     |> ProcessingRefresh.schedule(Enum.any?(payslips, &(&1.status == :processing)))
+  end
+
+  # Ends the review of a payslip that was read again, deleted, or is no longer
+  # ready, so its form never saves figures the payslip no longer holds.
+  defp end_stale_review(%{assigns: %{confirming: %Payslip{id: id} = reviewed}} = socket, id) do
+    case Enum.find(socket.assigns.payslips, &(&1.payslip.id == id)) do
+      %{payslip: payslip, status: :ready} ->
+        if Payslip.reading(payslip) == Payslip.reading(reviewed),
+          do: socket,
+          else: socket |> put_flash(:error, @stale_review) |> reset_form()
+
+      _ ->
+        socket |> put_flash(:error, @stale_review) |> reset_form()
+    end
+  end
+
+  defp end_stale_review(socket, _id), do: socket
+
+  defp close_review(socket, id) do
+    if socket.assigns.confirming && to_string(socket.assigns.confirming.id) == id,
+      do: reset_form(socket),
+      else: socket
+  end
+
+  defp has_upload_errors?(upload) do
+    upload_errors(upload) != [] or Enum.any?(upload.entries, &(upload_errors(upload, &1) != []))
   end
 
   defp reset_form(socket) do
