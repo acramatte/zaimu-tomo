@@ -438,6 +438,10 @@ defmodule ZaimuTomo.Datasets.Exporters do
       "currency_hint" => get_in(record, ["inputs", "currency_hint"]),
       "ocr_markdown" => get_in(record, ["inputs", "ocr", "markdown"]),
       "s3_key" => get_in(record, ["document", "s3_key"]),
+      "mime_type" => get_in(record, ["document", "mime_type"]),
+      "content_sha256" => get_in(record, ["document", "content_sha256"]),
+      "file_matches_posted_snapshot" =>
+        get_in(record, ["document", "file_matches_posted_snapshot"]),
       "ground_truth" => gt,
       "candidate_extraction" => candidate,
       "expected_verdict" => expected_verdict,

@@ -261,11 +261,13 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert cf[:total_timeout] == 7_500
     assert cf[:max_retries] == 2
 
-    System.put_env("AI_DECISION_BACKEND", "unknown-backend")
+    for backend <- ~w(unknown-backend google) do
+      System.put_env("AI_DECISION_BACKEND", backend)
 
-    assert_raise ArgumentError,
-                 ~s(AI_DECISION_BACKEND must be "cloudflare" or "typesafe"),
-                 &read_runtime_config/0
+      assert_raise ArgumentError,
+                   ~s(AI_DECISION_BACKEND must be "cloudflare" or "typesafe"),
+                   &read_runtime_config/0
+    end
   end
 
   test "Oban.Lifeline rescue_after exceeds every Oban worker's timeout" do

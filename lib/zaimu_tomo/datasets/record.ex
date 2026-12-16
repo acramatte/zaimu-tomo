@@ -297,9 +297,10 @@ defmodule ZaimuTomo.Datasets.Record do
     }
   end
 
-  defp build_run_shadow(nil), do: nil
+  @doc "Canonical shadow fields for both processing history and benchmark replays."
+  def build_run_shadow(nil), do: nil
 
-  defp build_run_shadow(shadow) when is_map(shadow) do
+  def build_run_shadow(shadow) when is_map(shadow) do
     %{
       "status" => shadow["status"],
       "model" => shadow["model"],
@@ -311,6 +312,7 @@ defmodule ZaimuTomo.Datasets.Record do
       "error" => shadow["error"],
       "usage" => shadow["usage"]
     }
+    |> Map.merge(Map.take(shadow, ~w(provider input_mode latency_ms)))
   end
 
   defp parse_field_issues(nil), do: []

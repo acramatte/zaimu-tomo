@@ -121,6 +121,10 @@ defmodule ZaimuTomo.Datasets.DocumentSourceTest do
              )
 
     assert loaded_img.mime_type == "image/png"
+    File.ln_s!("../outside.pdf", Path.join(tmp_dir, "link.pdf"))
+
+    assert {:error, :unsafe_document_path} =
+             DocumentSource.load(%{"s3_key" => "link.pdf"}, documents_dir: tmp_dir)
 
     assert {:error, :unsafe_document_path} =
              DocumentSource.load(
