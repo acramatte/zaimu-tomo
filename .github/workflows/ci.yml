@@ -1,4 +1,6 @@
 name: CI
+# Keep metadata edits separate so skipped jobs cannot replace required checks.
+run-name: ${{ github.event.action == 'edited' && !github.event.changes.base && 'PR metadata only' || format('CI for {0}', github.event.pull_request.title || github.ref_name) }}
 
 on:
   push:
@@ -12,7 +14,8 @@ on:
     types: [opened, synchronize, reopened, ready_for_review, edited]
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  # Editing text must not cancel a running build for the same PR.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && !github.event.changes.base && '-metadata' || '' }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -20,7 +23,8 @@ env:
 
 jobs:
   lint:
-    name: Format, Credo, unused deps
+    name: Format, Credo, unused deps${{ github.event.action == 'edited' && !github.event.changes.base && ' (metadata only)' || '' }}
+    if: &full-ci github.event.action != 'edited' || github.event.changes.base != null
     runs-on: ubuntu-26.04
 
     steps:
@@ -56,7 +60,8 @@ jobs:
         run: mix credo --strict
 
   test:
-    name: Build and test
+    name: Build and test${{ github.event.action == 'edited' && !github.event.changes.base && ' (metadata only)' || '' }}
+    if: *full-ci
     runs-on: ubuntu-26.04
 
     services:
@@ -111,7 +116,8 @@ jobs:
         run: mix test
 
   e2e:
-    name: Browser end-to-end tests
+    name: Browser end-to-end tests${{ github.event.action == 'edited' && !github.event.changes.base && ' (metadata only)' || '' }}
+    if: *full-ci
     runs-on: ubuntu-26.04
 
     services:
@@ -180,7 +186,8 @@ jobs:
           if-no-files-found: ignore
 
   security-audit:
-    name: Dependency security audit (advisory, non-blocking)
+    name: Dependency security audit (advisory, non-blocking)${{ github.event.action == 'edited' && !github.event.changes.base && ' (metadata only)' || '' }}
+    if: *full-ci
     runs-on: ubuntu-26.04
     # Visible on every push/PR as a quick signal, but never a required status
     # check: a new CVE disclosed in an unrelated dependency, with zero code
