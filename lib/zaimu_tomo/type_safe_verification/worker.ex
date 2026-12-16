@@ -16,10 +16,15 @@ defmodule ZaimuTomo.TypeSafeVerification.Worker do
 
   require Logger
 
+  alias ZaimuTomo.ClefClient
   alias ZaimuTomo.DocumentProcessing.DocumentOCR
   alias ZaimuTomo.DocumentProcessing.ExtractedContentContext
   alias ZaimuTomo.Langfuse
   alias ZaimuTomo.TypeSafeClient
+  alias ZaimuTomo.TypeSafeVerification
+
+  @impl Oban.Worker
+  def timeout(_job), do: TypeSafeVerification.total_timeout() + :timer.seconds(15)
 
   @impl Oban.Worker
   def perform(%Oban.Job{
@@ -51,7 +56,7 @@ defmodule ZaimuTomo.TypeSafeVerification.Worker do
   end
 
   defp safely_verify(markdown, extracted_data, currency_hint) do
-    TypeSafeClient.verify_extraction(markdown, extracted_data, currency_hint)
+    TypeSafeVerification.verify_extraction(markdown, extracted_data, currency_hint)
   rescue
     exception ->
       record_unexpected_failure({:exception, exception.__struct__}, __STACKTRACE__)
@@ -145,16 +150,21 @@ defmodule ZaimuTomo.TypeSafeVerification.Worker do
   end
 
   defp error_class({:http, status}) when is_integer(status), do: "http_#{status}"
+
+  defp error_class({:cloudflare_error, codes}) when is_list(codes),
+    do: ClefClient.error_class(codes)
+
   defp error_class(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp error_class({kind, reason}) when is_atom(kind) and is_atom(reason), do: "#{kind}:#{reason}"
   defp error_class(_reason), do: "unknown"
 
   defp span_attributes do
-    config = Application.get_env(:zaimu_tomo, :typesafe, [])
+    model = TypeSafeVerification.configured_model()
 
     %{
-      "langfuse.observation.model.name" => Keyword.get(config, :model, "jev-latest"),
-      "gen_ai.request.model" => Keyword.get(config, :model, "jev-latest"),
+      "langfuse.observation.model.name" => model,
+      "gen_ai.request.model" => model,
+      "langfuse.observation.metadata.backend" => Atom.to_string(TypeSafeVerification.backend()),
       "langfuse.observation.metadata.prompt_version" => TypeSafeClient.prompt_version()
     }
   end

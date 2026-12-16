@@ -8,14 +8,18 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   @runtime_path Path.expand("../../config/runtime.exs", __DIR__)
   @prod_path Path.expand("../../config/prod.exs", __DIR__)
   @typesafe_env ~w(
+    AI_DECISION_BACKEND
+    AI_DECISION_MODEL
+    AI_DECISION_REVIEW_THRESHOLD
+    AI_DECISION_RECEIVE_TIMEOUT
+    AI_DECISION_TOTAL_TIMEOUT
+    AI_DECISION_MAX_RETRIES
     TYPESAFE_API_KEY
     TYPESAFE_URL
-    TYPESAFE_MODEL
-    TYPESAFE_REVIEW_THRESHOLD
-    TYPESAFE_RECEIVE_TIMEOUT
-    TYPESAFE_TOTAL_TIMEOUT
-    TYPESAFE_MAX_RETRIES
     TYPESAFE_MAX_CONCURRENCY
+    CLOUDFLARE_ACCOUNT_ID
+    CLOUDFLARE_API_TOKEN
+    CLOUDFLARE_AI_URL
     OBAN_DOCUMENTS_CONCURRENCY
     OBAN_STATEMENTS_CONCURRENCY
     LANGFUSE_PUBLIC_KEY
@@ -23,6 +27,13 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     LANGFUSE_BASE_URL
     FORCE_SSL
   )
+
+  # The typesafe backend checks AI_DECISION_MODEL against ReqLLM's catalog.
+  # Load it once here so its cold start is not charged to a single test.
+  setup_all do
+    ReqLLM.evaluation_models()
+    :ok
+  end
 
   setup do
     original = Map.new(@typesafe_env, &{&1, System.get_env(&1)})
@@ -39,11 +50,12 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   end
 
   test "keeps TypeSafe disabled for a blank API key and accepts threshold boundaries" do
+    System.put_env("AI_DECISION_BACKEND", "typesafe")
     System.put_env("TYPESAFE_API_KEY", "")
     assert read_typesafe_config()[:review_threshold] == 0.5
 
     for threshold <- ["0", "1"] do
-      System.put_env("TYPESAFE_REVIEW_THRESHOLD", threshold)
+      System.put_env("AI_DECISION_REVIEW_THRESHOLD", threshold)
       config = read_typesafe_config()
 
       refute config[:enabled]
@@ -51,32 +63,119 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
-  test "loads TypeSafe endpoint, model, timeout, retry, and concurrency overrides" do
+  test "loads TypeSafe backend endpoint, model, timeout, retry, and concurrency overrides" do
     System.put_env(%{
+      "AI_DECISION_BACKEND" => "typesafe",
+      "AI_DECISION_MODEL" => "jev-1.13.0",
+      "AI_DECISION_REVIEW_THRESHOLD" => "0.85",
+      "AI_DECISION_RECEIVE_TIMEOUT" => "4000",
+      "AI_DECISION_TOTAL_TIMEOUT" => "5000",
+      "AI_DECISION_MAX_RETRIES" => "1",
       "TYPESAFE_API_KEY" => "typesafe-secret",
       "TYPESAFE_URL" => "https://typesafe.internal",
-      "TYPESAFE_MODEL" => "jev-pinned",
-      "TYPESAFE_REVIEW_THRESHOLD" => "0.85",
-      "TYPESAFE_RECEIVE_TIMEOUT" => "4000",
-      "TYPESAFE_TOTAL_TIMEOUT" => "5000",
-      "TYPESAFE_MAX_RETRIES" => "1",
       "TYPESAFE_MAX_CONCURRENCY" => "3"
     })
 
-    config = read_typesafe_config()
+    full = read_runtime_config()
+    decision = get_in(full, [:zaimu_tomo, :ai_workflow, :decision])
+    config = get_in(full, [:zaimu_tomo, :typesafe])
+
+    assert decision[:backend] == "typesafe"
 
     assert config[:enabled]
     assert config[:base_url] == "https://typesafe.internal"
-    assert config[:model] == "jev-pinned"
+    assert config[:model] == "jev-1.13.0"
     assert config[:review_threshold] == 0.85
     assert config[:receive_timeout] == 4_000
     assert config[:total_timeout] == 5_000
     assert config[:max_retries] == 1
 
-    # TYPESAFE_MAX_CONCURRENCY now feeds the Oban :typesafe queue limit.
+    # TYPESAFE_MAX_CONCURRENCY feeds the Oban :typesafe queue limit.
     oban_queues = read_oban_queues()
     assert oban_queues[:typesafe] == 3
     assert oban_queues[:documents] == 2
+  end
+
+  test "switching only AI_DECISION_BACKEND=typesafe with blank deploy defaults resolves clean Jev defaults" do
+    System.put_env(%{
+      "AI_DECISION_BACKEND" => "typesafe",
+      "AI_DECISION_MODEL" => "",
+      "AI_DECISION_REVIEW_THRESHOLD" => "",
+      "AI_DECISION_RECEIVE_TIMEOUT" => "30000",
+      "AI_DECISION_TOTAL_TIMEOUT" => "10000",
+      "AI_DECISION_MAX_RETRIES" => "",
+      "TYPESAFE_API_KEY" => "typesafe-secret"
+    })
+
+    full = read_runtime_config()
+    decision = get_in(full, [:zaimu_tomo, :ai_workflow, :decision])
+    ts = get_in(full, [:zaimu_tomo, :typesafe])
+
+    assert decision[:backend] == "typesafe"
+
+    assert ts[:enabled]
+    assert ts[:model] == "jev-latest"
+    assert ts[:review_threshold] == 0.5
+    assert ts[:total_timeout] == 10_000
+    assert ts[:max_retries] == 0
+  end
+
+  test "rejects cross-backend AI_DECISION_MODEL mismatches at boot" do
+    System.put_env(%{
+      "AI_DECISION_BACKEND" => "typesafe",
+      "AI_DECISION_MODEL" => "clef-2"
+    })
+
+    assert_raise ArgumentError,
+                 ~r/AI_DECISION_MODEL "clef-2" is not valid for typesafe backend/,
+                 &read_runtime_config/0
+
+    System.put_env(%{
+      "AI_DECISION_BACKEND" => "cloudflare",
+      "AI_DECISION_MODEL" => "jev-latest"
+    })
+
+    assert_raise ArgumentError,
+                 ~r/AI_DECISION_MODEL "jev-latest" is not valid for cloudflare backend/,
+                 &read_runtime_config/0
+  end
+
+  test "accepts only Jev models ReqLLM can call and never recommends an uncallable one" do
+    System.put_env("AI_DECISION_BACKEND", "typesafe")
+
+    for model <- ["jev-latest", "jev-1.13.0", "typesafe:jev-preview"] do
+      System.put_env("AI_DECISION_MODEL", model)
+      assert get_in(read_runtime_config(), [:zaimu_tomo, :typesafe, :model]) == model
+    end
+
+    # Matches the Jev name pattern, but ReqLLM's catalog has no such model, so
+    # every shadow would fail locally before any request reached TypeSafe.
+    System.put_env("AI_DECISION_MODEL", "jev-1.14.0")
+
+    error = assert_raise ArgumentError, &read_runtime_config/0
+    assert error.message =~ ~s(AI_DECISION_MODEL "jev-1.14.0" is not valid for typesafe backend)
+
+    [_, suggested] = Regex.run(~r/such as "([^"]+)"/, error.message)
+    assert ("typesafe:" <> suggested) in ReqLLM.evaluation_models()
+  end
+
+  test "ambient AI_DECISION_* env vars leave the :test decision config untouched" do
+    System.put_env(%{
+      "AI_DECISION_BACKEND" => "cloudflare",
+      "AI_DECISION_MODEL" => "clef-flash",
+      "AI_DECISION_REVIEW_THRESHOLD" => "0.9",
+      "AI_DECISION_TOTAL_TIMEOUT" => "1",
+      "AI_DECISION_MAX_RETRIES" => "5"
+    })
+
+    config = Config.Reader.read!(@runtime_path, env: :test)
+
+    refute Keyword.has_key?(get_in(config, [:zaimu_tomo, :ai_workflow]), :decision)
+    refute Keyword.has_key?(config[:zaimu_tomo], :typesafe)
+    refute Keyword.has_key?(config[:zaimu_tomo], :cloudflare)
+
+    System.put_env("AI_DECISION_BACKEND", "typesafe")
+    assert is_list(Config.Reader.read!(@runtime_path, env: :test))
   end
 
   test "sizes the statements queue from OBAN_STATEMENTS_CONCURRENCY, one by default" do
@@ -93,27 +192,77 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   end
 
   test "rejects malformed review thresholds" do
-    System.put_env("TYPESAFE_REVIEW_THRESHOLD", "not-a-probability")
+    System.put_env("AI_DECISION_REVIEW_THRESHOLD", "not-a-probability")
 
     assert_raise ArgumentError,
-                 "TYPESAFE_REVIEW_THRESHOLD must be a number between 0 and 1",
-                 &read_typesafe_config/0
+                 "AI_DECISION_REVIEW_THRESHOLD must be a number between 0 and 1",
+                 &read_runtime_config/0
   end
 
   test "rejects malformed timeout, retry, and concurrency values" do
     for {name, value, minimum} <- [
-          {"TYPESAFE_TOTAL_TIMEOUT", "0", 1},
-          {"TYPESAFE_MAX_RETRIES", "-1", 0},
+          {"AI_DECISION_RECEIVE_TIMEOUT", "0", 1},
+          {"AI_DECISION_TOTAL_TIMEOUT", "0", 1},
+          {"AI_DECISION_MAX_RETRIES", "-1", 0},
           {"TYPESAFE_MAX_CONCURRENCY", "many", 1}
         ] do
       System.put_env(name, value)
 
       assert_raise ArgumentError,
                    "#{name} must be an integer greater than or equal to #{minimum}",
-                   &read_typesafe_config/0
+                   &read_runtime_config/0
 
       System.delete_env(name)
     end
+  end
+
+  test "defaults decision role to Cloudflare Clef-2 at 0.55 and accepts overrides" do
+    config = read_runtime_config()
+    decision = get_in(config, [:zaimu_tomo, :ai_workflow, :decision])
+    cloudflare = get_in(config, [:zaimu_tomo, :cloudflare])
+
+    assert decision[:backend] == "cloudflare"
+
+    refute cloudflare[:enabled]
+    assert cloudflare[:model] == "clef-2"
+    assert cloudflare[:review_threshold] == 0.55
+    assert cloudflare[:total_timeout] == 10_000
+    assert cloudflare[:max_retries] == 1
+    # TypeSafe keeps its own defaults when Cloudflare is the active backend.
+    assert get_in(config, [:zaimu_tomo, :typesafe, :model]) == "jev-latest"
+    assert get_in(config, [:zaimu_tomo, :typesafe, :review_threshold]) == 0.5
+
+    System.put_env(%{
+      "AI_DECISION_BACKEND" => "cloudflare",
+      "AI_DECISION_MODEL" => "@cf/cloudflare/clef-2",
+      "AI_DECISION_REVIEW_THRESHOLD" => "0.6",
+      "AI_DECISION_RECEIVE_TIMEOUT" => "15000",
+      "AI_DECISION_TOTAL_TIMEOUT" => "7500",
+      "AI_DECISION_MAX_RETRIES" => "2",
+      "CLOUDFLARE_ACCOUNT_ID" => "acct-prod",
+      "CLOUDFLARE_API_TOKEN" => "cf-secret",
+      "CLOUDFLARE_AI_URL" => "https://cf.internal/client/v4"
+    })
+
+    cf_config = read_runtime_config()
+    assert get_in(cf_config, [:zaimu_tomo, :ai_workflow, :decision, :backend]) == "cloudflare"
+    cf = get_in(cf_config, [:zaimu_tomo, :cloudflare])
+
+    assert cf[:enabled]
+    assert cf[:account_id] == "acct-prod"
+    assert cf[:api_token] == "cf-secret"
+    assert cf[:base_url] == "https://cf.internal/client/v4"
+    assert cf[:model] == "@cf/cloudflare/clef-2"
+    assert cf[:review_threshold] == 0.6
+    assert cf[:receive_timeout] == 15_000
+    assert cf[:total_timeout] == 7_500
+    assert cf[:max_retries] == 2
+
+    System.put_env("AI_DECISION_BACKEND", "unknown-backend")
+
+    assert_raise ArgumentError,
+                 ~s(AI_DECISION_BACKEND must be "cloudflare" or "typesafe"),
+                 &read_runtime_config/0
   end
 
   test "Oban.Lifeline rescue_after exceeds every Oban worker's timeout" do
@@ -223,6 +372,9 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert verifier[:max_tokens] >= 4096
     assert extractor[:receive_timeout] >= 60_000
     assert verifier[:receive_timeout] >= 60_000
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :decision, :backend]) == "cloudflare"
+    assert get_in(config, [:zaimu_tomo, :cloudflare, :model]) == "clef-2"
+    assert get_in(config, [:zaimu_tomo, :cloudflare, :review_threshold]) == 0.55
     assert get_in(config, [:zaimu_tomo, :nousresearch, :structured_output_mode]) == :json_schema
 
     System.put_env(%{

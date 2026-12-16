@@ -68,6 +68,12 @@ env:
       AI_VERIFIER_MODEL
       AI_VERIFIER_MAX_TOKENS
       AI_VERIFIER_RECEIVE_TIMEOUT
+      AI_DECISION_BACKEND
+      AI_DECISION_MODEL
+      AI_DECISION_REVIEW_THRESHOLD
+      AI_DECISION_RECEIVE_TIMEOUT
+      AI_DECISION_TOTAL_TIMEOUT
+      AI_DECISION_MAX_RETRIES
     ].each do |var| %>
     <% if ENV[var] && !ENV[var].empty? %>
     <%= var %>: <%= ENV[var].inspect %>
@@ -75,18 +81,14 @@ env:
     <% end %>
     MISTRAL_URL: "https://api.mistral.ai/v1"
     NOUSRESEARCH_URL: <%= ENV.fetch("NOUSRESEARCH_URL", "https://inference-api.nousresearch.com/v1") %>
+    CLOUDFLARE_AI_URL: "<%= ENV.fetch("CLOUDFLARE_AI_URL", "https://api.cloudflare.com/client/v4") %>"
+    TYPESAFE_URL: "<%= ENV.fetch("TYPESAFE_URL", "https://api.typesafe.ai") %>"
     S3_ENDPOINT: "http://zaimu-tomo-rustfs:9000"
     S3_REGION: "eu-central-1"
     S3_BUCKET: "zaimu-tomo-prod"
     S3_PATH_STYLE: "true"
     S3_ACCESS_KEY_ID: "zaimu_tomo"
     LANGFUSE_BASE_URL: <%= ENV.fetch("LANGFUSE_BASE_URL", "https://cloud.langfuse.com") %>
-    TYPESAFE_URL: <%= ENV.fetch("TYPESAFE_URL", "https://api.typesafe.ai") %>
-    TYPESAFE_MODEL: <%= ENV.fetch("TYPESAFE_MODEL", "jev-latest") %>
-    TYPESAFE_REVIEW_THRESHOLD: <%= ENV.fetch("TYPESAFE_REVIEW_THRESHOLD", "0.5") %>
-    TYPESAFE_RECEIVE_TIMEOUT: <%= ENV.fetch("TYPESAFE_RECEIVE_TIMEOUT", "30000") %>
-    TYPESAFE_TOTAL_TIMEOUT: <%= ENV.fetch("TYPESAFE_TOTAL_TIMEOUT", "10000") %>
-    TYPESAFE_MAX_RETRIES: <%= ENV.fetch("TYPESAFE_MAX_RETRIES", "0") %>
     OBAN_DOCUMENTS_CONCURRENCY: <%= ENV.fetch("OBAN_DOCUMENTS_CONCURRENCY", "2") %>
     TYPESAFE_MAX_CONCURRENCY: <%= ENV.fetch("TYPESAFE_MAX_CONCURRENCY", "2") %>
     OBAN_STATEMENTS_CONCURRENCY: <%= ENV.fetch("OBAN_STATEMENTS_CONCURRENCY", "1") %>
@@ -98,6 +100,8 @@ env:
     - S3_SECRET_ACCESS_KEY
     - NOUSRESEARCH_API_KEY
     - TYPESAFE_API_KEY
+    - CLOUDFLARE_ACCOUNT_ID
+    - CLOUDFLARE_API_TOKEN
     - LANGFUSE_PUBLIC_KEY
     - LANGFUSE_SECRET_KEY
     - ADMIN_EMAILS

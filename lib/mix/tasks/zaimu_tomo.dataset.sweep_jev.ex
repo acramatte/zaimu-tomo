@@ -38,7 +38,10 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--provider` — decision provider when `--replay` is set (`typesafe` or
       `cloudflare`; default `typesafe`).
     * `--model` — optional model override when `--replay` is set (for example
-      `jev-1.14.0`, `clef-2`, `@cf/cloudflare/clef-2`, `clef-flash`).
+      `jev-latest`, `clef-2`, `@cf/cloudflare/clef-2`, `clef-flash`). TypeSafe
+      models must be listed by `ReqLLM.evaluation_models/0`. Reports show the
+      model name from TypeSafe's response, which can be a pinned version
+      rather than the alias requested, and is not always requestable itself.
     * `--concurrency` — parallel replay workers (`1..16`, default `4`).
     * `--save-replay` — optional path to save the replayed JSONL records so
       follow-up sweeps can run offline.
@@ -142,16 +145,10 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   defp prepare_replay_runtime(provider) do
     Mix.Task.run("app.config")
 
-    case provider do
-      p when is_binary(p) ->
-        if String.downcase(String.trim(p)) == "cloudflare" do
-          {:ok, _started} = Application.ensure_all_started(:req)
-        else
-          {:ok, _started} = Application.ensure_all_started(:req_llm)
-        end
-
-      _other ->
-        {:ok, _started} = Application.ensure_all_started(:req_llm)
+    case JevThresholdSweep.normalize_replay_provider(provider) do
+      {:ok, :cloudflare} -> {:ok, _started} = Application.ensure_all_started(:req)
+      {:ok, :typesafe} -> {:ok, _started} = Application.ensure_all_started(:req_llm)
+      {:error, {:invalid_provider, other}} -> Mix.raise("invalid --provider #{inspect(other)}")
     end
   end
 end

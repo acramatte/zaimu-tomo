@@ -4,7 +4,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   Reads either a canonical dataset (`canonical.jsonl`) or an exported eval
   slice (`eval/representative.jsonl`, `eval/challenge.jsonl`) — locally or from
-  S3 — and evaluates candidate `TYPESAFE_REVIEW_THRESHOLD` values against
+  S3 — and evaluates candidate `AI_DECISION_REVIEW_THRESHOLD` values against
   human-reviewed ground truth alongside the baseline LLM verifier.
 
   With `replay: true`, re-scores eligible records live through
@@ -293,11 +293,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp normalize_replay_provider(nil), do: {:ok, :typesafe}
-  defp normalize_replay_provider(:typesafe), do: {:ok, :typesafe}
-  defp normalize_replay_provider(:cloudflare), do: {:ok, :cloudflare}
+  @doc false
+  @spec normalize_replay_provider(term()) ::
+          {:ok, :typesafe | :cloudflare} | {:error, {:invalid_provider, term()}}
+  def normalize_replay_provider(nil), do: {:ok, :typesafe}
+  def normalize_replay_provider(:typesafe), do: {:ok, :typesafe}
+  def normalize_replay_provider(:cloudflare), do: {:ok, :cloudflare}
 
-  defp normalize_replay_provider(provider) when is_binary(provider) do
+  def normalize_replay_provider(provider) when is_binary(provider) do
     case String.downcase(String.trim(provider)) do
       "" -> {:ok, :typesafe}
       "typesafe" -> {:ok, :typesafe}
@@ -306,7 +309,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     end
   end
 
-  defp normalize_replay_provider(other), do: {:error, {:invalid_provider, other}}
+  def normalize_replay_provider(other), do: {:error, {:invalid_provider, other}}
 
   defp check_live_replay_prompt_version(:all), do: :ok
 
@@ -521,7 +524,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp format_replay_error({:http, status}) when is_integer(status), do: "http_#{status}"
 
   defp format_replay_error({:cloudflare_error, codes}) when is_list(codes),
-    do: "cloudflare_error:#{Enum.join(codes, ",")}"
+    do: ClefClient.error_class(codes)
 
   defp format_replay_error(reason) when is_atom(reason), do: Atom.to_string(reason)
   defp format_replay_error(reason), do: inspect(reason)
@@ -1490,7 +1493,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   end
 
   defp split_tip(%{splits_filter: :all}) do
-    "  Tip: tune on --splits train,validation and confirm on held-out --splits test before updating TYPESAFE_REVIEW_THRESHOLD."
+    "  Tip: tune on --splits train,validation and confirm on held-out --splits test before updating AI_DECISION_REVIEW_THRESHOLD."
   end
 
   defp split_tip(_report), do: nil

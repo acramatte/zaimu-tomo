@@ -4,7 +4,17 @@ import Config
 # below. Raises on a non-integer or sub-minimum value so a typo'd env var fails
 # loudly at boot instead of silently disabling a queue.
 parse_integer_env = fn name, default, minimum ->
-  case Integer.parse(System.get_env(name, Integer.to_string(default))) do
+  raw =
+    case System.get_env(name) do
+      nil ->
+        Integer.to_string(default)
+
+      value ->
+        trimmed = String.trim(value)
+        if trimmed == "", do: Integer.to_string(default), else: trimmed
+    end
+
+  case Integer.parse(raw) do
     {value, ""} when value >= minimum ->
       value
 
@@ -60,6 +70,92 @@ config :zaimu_tomo, :mistral,
   api_key: System.get_env("MISTRAL_API_KEY")
 
 if config_env() != :test do
+  # The decision role reads AI_DECISION_* only outside :test, so ambient shell
+  # vars cannot change the backend, model, or timeouts the test suite relies
+  # on. Tests use the config.exs defaults (TypeSafe, disabled).
+  default_decision_backend = "cloudflare"
+
+  decision_backend =
+    case System.get_env("AI_DECISION_BACKEND", default_decision_backend)
+         |> String.trim()
+         |> String.downcase() do
+      "" ->
+        default_decision_backend
+
+      backend when backend in ["cloudflare", "typesafe"] ->
+        backend
+
+      _invalid ->
+        raise ArgumentError, "AI_DECISION_BACKEND must be \"cloudflare\" or \"typesafe\""
+    end
+
+  decision_defaults =
+    case decision_backend do
+      "cloudflare" -> [model: "clef-2", review_threshold: 0.55, max_retries: 1]
+      "typesafe" -> [model: "jev-latest", review_threshold: 0.5, max_retries: 0]
+    end
+
+  decision_model =
+    case System.get_env("AI_DECISION_MODEL") do
+      nil ->
+        decision_defaults[:model]
+
+      raw ->
+        trimmed = String.trim(raw)
+        if trimmed == "", do: decision_defaults[:model], else: trimmed
+    end
+
+  case decision_backend do
+    "cloudflare" ->
+      unless decision_model =~ ~r/\A(?:@cf\/cloudflare\/)?clef(?:-[a-z0-9._-]+)?\z/ do
+        raise ArgumentError,
+              "AI_DECISION_MODEL #{inspect(decision_model)} is not valid for cloudflare backend " <>
+                "(expected a Clef model such as \"clef-2\" or \"@cf/cloudflare/clef-2\")"
+      end
+
+    "typesafe" ->
+      # TypeSafeClient calls ReqLLM with "typesafe:<model>", and ReqLLM refuses
+      # specs outside its catalog before any request is sent. A name that only
+      # looks like Jev would boot and then fail every shadow, so accept exactly
+      # what the pinned catalog can call.
+      callable_models = for "typesafe:" <> id <- ReqLLM.evaluation_models(), do: id
+
+      unless String.replace_prefix(decision_model, "typesafe:", "") in callable_models do
+        raise ArgumentError,
+              "AI_DECISION_MODEL #{inspect(decision_model)} is not valid for typesafe backend " <>
+                "(expected a TypeSafe model ReqLLM can call, such as \"jev-latest\"; " <>
+                "available: #{Enum.join(callable_models, ", ")})"
+      end
+  end
+
+  decision_review_threshold =
+    case System.get_env("AI_DECISION_REVIEW_THRESHOLD") do
+      nil ->
+        decision_defaults[:review_threshold]
+
+      raw ->
+        case String.trim(raw) do
+          "" ->
+            decision_defaults[:review_threshold]
+
+          trimmed ->
+            case Float.parse(trimmed) do
+              {threshold, ""} when threshold >= 0 and threshold <= 1 ->
+                threshold
+
+              _invalid ->
+                raise ArgumentError,
+                      "AI_DECISION_REVIEW_THRESHOLD must be a number between 0 and 1"
+            end
+        end
+    end
+
+  decision_receive_timeout = parse_integer_env.("AI_DECISION_RECEIVE_TIMEOUT", 30_000, 1)
+  decision_total_timeout = parse_integer_env.("AI_DECISION_TOTAL_TIMEOUT", 10_000, 1)
+
+  decision_max_retries =
+    parse_integer_env.("AI_DECISION_MAX_RETRIES", decision_defaults[:max_retries], 0)
+
   config :zaimu_tomo, :storage,
     endpoint: System.get_env("S3_ENDPOINT", "http://localhost:9000"),
     region: System.get_env("S3_REGION", "eu-central-1"),
@@ -70,38 +166,43 @@ if config_env() != :test do
 
   typesafe_api_key = System.get_env("TYPESAFE_API_KEY")
 
-  typesafe_review_threshold =
-    case Float.parse(System.get_env("TYPESAFE_REVIEW_THRESHOLD", "0.5")) do
-      {threshold, ""} when threshold >= 0 and threshold <= 1 ->
-        threshold
-
-      _invalid ->
-        raise ArgumentError,
-              "TYPESAFE_REVIEW_THRESHOLD must be a number between 0 and 1"
-    end
-
   config :zaimu_tomo, :typesafe,
     enabled: is_binary(typesafe_api_key) and typesafe_api_key != "",
     api_key: typesafe_api_key,
     base_url: System.get_env("TYPESAFE_URL", "https://api.typesafe.ai"),
-    model: System.get_env("TYPESAFE_MODEL", "jev-latest"),
-    review_threshold: typesafe_review_threshold,
-    receive_timeout: parse_integer_env.("TYPESAFE_RECEIVE_TIMEOUT", 30_000, 1),
-    total_timeout: parse_integer_env.("TYPESAFE_TOTAL_TIMEOUT", 10_000, 1),
-    max_retries: parse_integer_env.("TYPESAFE_MAX_RETRIES", 0, 0)
+    model: if(decision_backend == "typesafe", do: decision_model, else: "jev-latest"),
+    review_threshold:
+      if(decision_backend == "typesafe", do: decision_review_threshold, else: 0.5),
+    receive_timeout: decision_receive_timeout,
+    total_timeout: decision_total_timeout,
+    max_retries: if(decision_backend == "typesafe", do: decision_max_retries, else: 0)
 
-  # Cloudflare Clef is offline-sweep only: forward raw env values and let
-  # `ZaimuTomo.ClefClient` apply defaults and validate on demand rather than
-  # blocking production web-app boot.
-  config :zaimu_tomo, :clef,
-    account_id: System.get_env("CLOUDFLARE_ACCOUNT_ID"),
-    api_token: System.get_env("CLOUDFLARE_API_TOKEN"),
-    base_url: System.get_env("CLOUDFLARE_AI_URL"),
-    model: System.get_env("CLEF_MODEL")
+  cloudflare_account_id = System.get_env("CLOUDFLARE_ACCOUNT_ID")
+  cloudflare_api_token = System.get_env("CLOUDFLARE_API_TOKEN")
+
+  cloudflare_enabled? =
+    is_binary(cloudflare_account_id) and String.trim(cloudflare_account_id) != "" and
+      is_binary(cloudflare_api_token) and String.trim(cloudflare_api_token) != ""
+
+  config :zaimu_tomo, :cloudflare,
+    enabled: cloudflare_enabled?,
+    account_id: cloudflare_account_id,
+    api_token: cloudflare_api_token,
+    base_url: System.get_env("CLOUDFLARE_AI_URL", "https://api.cloudflare.com/client/v4"),
+    model: if(decision_backend == "cloudflare", do: decision_model, else: "clef-2"),
+    review_threshold:
+      if(decision_backend == "cloudflare", do: decision_review_threshold, else: 0.55),
+    receive_timeout: decision_receive_timeout,
+    total_timeout: decision_total_timeout,
+    max_retries: if(decision_backend == "cloudflare", do: decision_max_retries, else: 1)
+
+  # Only the backend switch lives in the decision role; the resolved model,
+  # threshold and limits go to the selected vendor config above.
+  config :zaimu_tomo, :ai_workflow, decision: [backend: decision_backend]
 
   # The documents queue is bounded so OCR + LLM runs don't fan out. Local dev
   # with a single-NPU FLM backend should set OBAN_DOCUMENTS_CONCURRENCY=1.
-  # The typesafe queue bounds concurrent TypeSafe shadow verification runs.
+  # The typesafe queue bounds concurrent decision-model shadow verification runs.
   # The statements queue runs one statement (one LLM call per page) at a time
   # by default.
   config :zaimu_tomo, Oban,

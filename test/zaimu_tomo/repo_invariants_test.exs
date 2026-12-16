@@ -43,10 +43,6 @@ defmodule ZaimuTomo.RepoInvariantsTest do
 
   @optional_non_deploy_env_vars MapSet.new([
                                   "CI",
-                                  "CLEF_MODEL",
-                                  "CLOUDFLARE_ACCOUNT_ID",
-                                  "CLOUDFLARE_AI_URL",
-                                  "CLOUDFLARE_API_TOKEN",
                                   "ECTO_IPV6",
                                   "DNS_CLUSTER_QUERY",
                                   "FLM_API_KEY",
@@ -302,7 +298,8 @@ defmodule ZaimuTomo.RepoInvariantsTest do
         ZaimuTomo.DocumentProcessing.OCRJob,
         ZaimuTomo.DocumentProcessing.VerificationJob,
         ZaimuTomo.Statements.ExtractJob,
-        ZaimuTomo.Payslips.ExtractJob
+        ZaimuTomo.Payslips.ExtractJob,
+        ZaimuTomo.TypeSafeVerification.Worker
       ]
 
       for worker <- workers do
@@ -329,19 +326,37 @@ defmodule ZaimuTomo.RepoInvariantsTest do
           |> File.read!()
           |> strip_elixir_comments()
           |> then(fn src ->
-            Regex.scan(~r/System\.(?:get_env|fetch_env!)\(\s*"([A-Z0-9_]+)"/, src)
+            Regex.scan(
+              ~r/(?:System\.(?:get_env|fetch_env!)|parse_[a-z0-9_]+_env\.)\(\s*"([A-Z0-9_]+)"/,
+              src
+            )
             |> Enum.map(fn [_, var] -> var end)
           end)
         end)
         |> Enum.uniq()
         |> Enum.sort()
 
+      # Canary: helper-parsed vars (via parse_integer_env.("...", ...)) must be discovered too.
+      for helper_var <- ~w(
+            AI_DECISION_RECEIVE_TIMEOUT
+            AI_DECISION_TOTAL_TIMEOUT
+            AI_DECISION_MAX_RETRIES
+            OBAN_DOCUMENTS_CONCURRENCY
+            TYPESAFE_MAX_CONCURRENCY
+            OBAN_STATEMENTS_CONCURRENCY
+          ) do
+        assert helper_var in env_vars,
+               "Expected env-var scanner to detect helper-parsed var #{helper_var}"
+      end
+
       deploy_yml = File.read!(Path.join(@repo_root, "config/deploy.yml"))
       secrets_example = File.read!(Path.join(@repo_root, ".kamal/secrets.example"))
 
+      deploy_env_keys = app_env_keys(deploy_yml)
+
       for var <- env_vars, not MapSet.member?(@optional_non_deploy_env_vars, var) do
-        assert String.contains?(deploy_yml, var),
-               "Runtime env var #{var} is missing from config/deploy.yml"
+        assert var in deploy_env_keys,
+               "Runtime env var #{var} is not an env.clear key or env.secret item in config/deploy.yml"
       end
 
       # Every secret declared under `secret:` or `password:` in deploy.yml must exist in .kamal/secrets.example
@@ -356,13 +371,83 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       end
     end
 
+    test "env parity reads the app's env keys, not ENV.fetch arguments or accessory env" do
+      deploy_yml = File.read!(Path.join(@repo_root, "config/deploy.yml"))
+      keys = app_env_keys(deploy_yml)
+
+      assert "AI_DECISION_TOTAL_TIMEOUT" in keys
+      assert "CLOUDFLARE_AI_URL" in keys
+      assert "TYPESAFE_API_KEY" in keys
+      refute "RUSTFS_SECRET_KEY" in keys
+      refute "POSTGRES_USER" in keys
+
+      # The key is renamed but ENV.fetch("CLOUDFLARE_AI_URL", ...) stays, so the
+      # container never receives CLOUDFLARE_AI_URL.
+      renamed = String.replace(deploy_yml, "    CLOUDFLARE_AI_URL:", "    CF_AI_URL:")
+
+      assert renamed =~ ~s(ENV.fetch("CLOUDFLARE_AI_URL")
+      refute "CLOUDFLARE_AI_URL" in app_env_keys(renamed)
+
+      # Dropping a name from the ERB passthrough list stops forwarding it.
+      dropped = String.replace(deploy_yml, "      AI_DECISION_TOTAL_TIMEOUT\n", "")
+
+      refute dropped == deploy_yml
+      refute "AI_DECISION_TOTAL_TIMEOUT" in app_env_keys(dropped)
+    end
+
+    test "config/deploy.yml forwards AI_DECISION_* overrides verbatim and leaves defaults to runtime.exs" do
+      deploy_path = Path.join(@repo_root, "config/deploy.yml")
+      ruby = System.find_executable("ruby")
+
+      # Skipping locally without ruby is fine; on CI it would silently drop the
+      # forwarding guarantee, so fail instead.
+      if is_nil(ruby) and System.get_env("CI") do
+        flunk("ruby is required on CI to render config/deploy.yml")
+      end
+
+      if ruby do
+        render_script = """
+        require "erb"
+        require "yaml"
+        require "json"
+        rendered = ERB.new(File.read(ARGV[0])).result
+        parsed = YAML.safe_load(rendered, aliases: true)
+        puts JSON.generate(parsed.fetch("env").fetch("clear"))
+        """
+
+        decision_vars = ~w(
+          AI_DECISION_BACKEND AI_DECISION_MODEL AI_DECISION_REVIEW_THRESHOLD
+          AI_DECISION_RECEIVE_TIMEOUT AI_DECISION_TOTAL_TIMEOUT AI_DECISION_MAX_RETRIES
+        )
+
+        render = fn overrides ->
+          env =
+            [{"KAMAL_SSH_HOST", "placeholder.invalid"}] ++
+              Enum.map(decision_vars, &{&1, Map.get(overrides, &1)})
+
+          {out, 0} =
+            System.cmd(ruby, ["-e", render_script, deploy_path], env: env, stderr_to_stdout: true)
+
+          out |> Jason.decode!() |> Map.filter(fn {k, _} -> k in decision_vars end)
+        end
+
+        assert render.(%{}) == %{}
+
+        assert render.(%{"AI_DECISION_MODEL" => "@cf/cloudflare/clef-2"}) ==
+                 %{"AI_DECISION_MODEL" => "@cf/cloudflare/clef-2"}
+
+        assert render.(%{"AI_DECISION_BACKEND" => "typesafe"}) ==
+                 %{"AI_DECISION_BACKEND" => "typesafe"}
+      end
+    end
+
     test "config/deploy.yml does not hardcode AI workflow prod defaults" do
       deploy_yml =
         Path.join(@repo_root, "config/deploy.yml")
         |> File.read!()
         |> strip_elixir_comments()
 
-      refute Regex.match?(~r/^\s*AI_(?:EXTRACTOR|VERIFIER)_[A-Z0-9_]+:/m, deploy_yml),
+      refute Regex.match?(~r/^\s*AI_(?:EXTRACTOR|VERIFIER|DECISION)_[A-Z0-9_]+:/m, deploy_yml),
              "AI workflow prod defaults belong solely in config/runtime.exs; forward optional overrides via ERB in config/deploy.yml"
     end
 
@@ -589,6 +674,40 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       ~r/(?:\b(?:erlang\/otp|otp|erlang)(?:[-_]version)?|\bversion)(?:[\s:=\-\/`"']+\d+(?:\.\d+){1,3}[\s`"']*(?:to|->|→))?[\s:=\-\/`"']+\z/iu,
       prefix
     )
+  end
+
+  # The env the app container receives: YAML keys of the top-level `env.clear`
+  # map and items of the `env.secret` list. Raw substring matching would also
+  # count `ENV.fetch("VAR", ...)` arguments and accessory env blocks.
+  defp app_env_keys(deploy_yml) do
+    deploy_yml
+    |> String.split("\n")
+    |> Enum.drop_while(&(&1 != "env:"))
+    |> Enum.drop(1)
+    |> Enum.take_while(&(&1 == "" or String.starts_with?(&1, [" ", "#"])))
+    |> Enum.reduce({nil, MapSet.new()}, &collect_env_key/2)
+    |> elem(1)
+  end
+
+  defp collect_env_key("  clear:" <> _rest, {_section, keys}), do: {:clear, keys}
+  defp collect_env_key("  secret:" <> _rest, {_section, keys}), do: {:secret, keys}
+
+  # A bare name inside env.clear is an entry of the ERB passthrough list
+  # (`<% %w[...].each do |var| %>`), which emits `<%= var %>:` when set.
+  defp collect_env_key(line, {:clear, keys}),
+    do:
+      {:clear, put_env_key(keys, ~r/^    ([A-Z][A-Z0-9_]*):|^      ([A-Z][A-Z0-9_]*)\s*$/, line)}
+
+  defp collect_env_key(line, {:secret, keys}),
+    do: {:secret, put_env_key(keys, ~r/^    -\s+([A-Z][A-Z0-9_]*)\s*$/, line)}
+
+  defp collect_env_key(_line, acc), do: acc
+
+  defp put_env_key(keys, regex, line) do
+    case Regex.run(regex, line) do
+      nil -> keys
+      captures -> MapSet.put(keys, captures |> tl() |> Enum.find(&(&1 != "")))
+    end
   end
 
   defp strip_elixir_comments(source) do
