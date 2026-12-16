@@ -112,8 +112,27 @@ defmodule ZaimuTomoWeb.IncomeLiveTest do
       |> render_upload("lohn-11.pdf")
 
       view |> form("#payslip-upload-form") |> render_submit()
+      assert has_element?(view, "#flash-info", "Payslip uploaded. Reading it now.")
 
       [%{payslip: payslip, status: :processing}] = Payslips.list_payslips(scope)
+
+      view
+      |> file_input("#payslip-upload-form", :payslip, [
+        %{name: "again.pdf", content: "%PDF payslip", type: "application/pdf"}
+      ])
+      |> render_upload("again.pdf")
+
+      view |> form("#payslip-upload-form") |> render_submit()
+      assert has_element?(view, "#flash-info", "This payslip is already uploaded.")
+
+      view
+      |> file_input("#payslip-upload-form", :payslip, [
+        %{name: "a.pdf", content: "%PDF a", type: "application/pdf"},
+        %{name: "b.pdf", content: "%PDF b", type: "application/pdf"}
+      ])
+      |> render_upload("a.pdf")
+
+      assert render(view) =~ "Upload one payslip at a time."
       assert has_element?(view, "#payslip-#{payslip.id}", "Reading the payslip")
 
       read_as_job_would(payslip, %{
@@ -148,6 +167,46 @@ defmodule ZaimuTomoWeb.IncomeLiveTest do
       assert has_element?(view, "#income-payslip-#{record.id}")
       assert has_element?(view, "#payslip-#{payslip.id}", "Confirmed")
       refute has_element?(view, "#review-payslip-#{payslip.id}")
+    end
+
+    test "closes a review whose payslip changes, and saves nothing stale", %{
+      conn: conn,
+      scope: scope
+    } do
+      path = Path.join(System.tmp_dir!(), "payslip-#{System.unique_integer([:positive])}.pdf")
+      File.write!(path, "%PDF stale")
+      {:ok, payslip} = Payslips.upload_payslip(scope, path, "stale.pdf")
+      File.rm(path)
+
+      read = %{
+        "employer" => "Acme AG",
+        "month" => "2026-11",
+        "currency" => "CHF",
+        "gross_cents" => 900_000,
+        "social_contributions_cents" => 0,
+        "withholding_tax_cents" => 0,
+        "net_paid_cents" => 800_000
+      }
+
+      read_as_job_would(payslip, read)
+      {:ok, view, _html} = live(conn, ~p"/income")
+      view |> element("#review-payslip-#{payslip.id}") |> render_click()
+      assert has_element?(view, "#income-confirming")
+
+      # Read again elsewhere with other figures: the open review must close.
+      read_as_job_would(Repo.reload!(payslip), %{read | "gross_cents" => 800_000})
+      assert has_element?(view, "#flash-error", "This payslip changed, so its review was closed.")
+      refute has_element?(view, "#income-confirming")
+
+      # Confirmed from another tab while this one still shows the review.
+      view |> element("#review-payslip-#{payslip.id}") |> render_click()
+      fresh = Repo.reload!(payslip)
+      {:ok, _} = Income.create_income_record(scope, Income.attrs_from_payslip(fresh), fresh)
+
+      submit(view, %{"gross" => "8000"})
+      assert has_element?(view, "#flash-error", "so nothing was saved")
+      refute has_element?(view, "#income-confirming")
+      assert [%{gross_cents: 800_000}] = Income.list_income_records(scope)
     end
 
     test "serves only the owner's payslip file", %{conn: conn, scope: scope} do

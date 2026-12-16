@@ -44,29 +44,42 @@ defmodule ZaimuTomo.Income do
 
   @doc """
   Records a month of income. With a payslip, the month is confirmed from that
-  upload: the payslip must be the user's and read (`:ready`), and each
-  payslip backs at most one month. `attrs` are the reviewed figures, which may
-  differ from what was read.
+  upload: the payslip must be the user's, read (`:ready`), and still hold the
+  reading the user reviewed (`Payslip.reading/1` of the given struct), and not
+  yet confirmed, so each payslip backs at most one month. `attrs` are the
+  reviewed figures, which may differ from what was read.
+
+  Confirmation holds the payslip's lock (`Payslips.lock_payslip/2`), so a
+  retry or delete either finishes first, and confirmation fails, or waits and
+  finds the payslip confirmed.
   """
   @spec create_income_record(Scope.t(), map(), Payslip.t() | nil) ::
           {:ok, IncomeRecord.t()}
           | {:error, Ecto.Changeset.t(IncomeRecord.t()) | :payslip_not_ready}
-  def create_income_record(%Scope{user: user} = scope, attrs, payslip \\ nil) do
-    with {:ok, payslip_id} <- confirmable_payslip_id(scope, payslip) do
-      %IncomeRecord{user_id: user.id, payslip_id: payslip_id}
-      |> IncomeRecord.changeset(attrs)
-      |> Repo.insert()
-    end
+  def create_income_record(scope, attrs, payslip \\ nil)
+
+  def create_income_record(%Scope{} = scope, attrs, nil), do: insert_record(scope, attrs, nil)
+
+  def create_income_record(%Scope{} = scope, attrs, %Payslip{} = reviewed) do
+    Repo.transact(fn ->
+      if confirmable?(Payslips.lock_payslip(scope, reviewed.id), reviewed),
+        do: insert_record(scope, attrs, reviewed.id),
+        else: {:error, :payslip_not_ready}
+    end)
   end
 
-  defp confirmable_payslip_id(_scope, nil), do: {:ok, nil}
+  defp insert_record(%Scope{user: user}, attrs, payslip_id) do
+    %IncomeRecord{user_id: user.id, payslip_id: payslip_id}
+    |> IncomeRecord.changeset(attrs)
+    |> Repo.insert()
+  end
 
-  defp confirmable_payslip_id(%Scope{user: user}, %Payslip{} = payslip) do
-    payslip = Repo.get_by(Payslip, id: payslip.id, user_id: user.id)
+  defp confirmable?(nil, _reviewed), do: false
 
-    if payslip && Payslips.status(payslip, Payslips.has_live_job?(payslip.id)) == :ready,
-      do: {:ok, payslip.id},
-      else: {:error, :payslip_not_ready}
+  defp confirmable?(%Payslip{} = payslip, reviewed) do
+    Payslip.reading(payslip) == Payslip.reading(reviewed) and
+      Payslips.status(payslip, Payslips.has_live_job?(payslip.id)) == :ready and
+      not Repo.exists?(from r in IncomeRecord, where: r.payslip_id == ^payslip.id)
   end
 
   @doc """

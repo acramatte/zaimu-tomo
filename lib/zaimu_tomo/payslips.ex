@@ -156,7 +156,7 @@ defmodule ZaimuTomo.Payslips do
           {:ok, Payslip.t()} | {:error, :not_found | :not_retryable}
   def retry_extraction(%Scope{} = scope, %Payslip{id: id}) do
     Repo.transact(fn ->
-      with %Payslip{} = payslip <- locked_payslip(scope, id),
+      with %Payslip{} = payslip <- lock_payslip(scope, id),
            true <- retryable?(payslip),
            {:ok, %Oban.Job{conflict?: false}} <- payslip |> ExtractJob.new_for() |> Oban.insert() do
         {:ok, payslip}
@@ -206,7 +206,7 @@ defmodule ZaimuTomo.Payslips do
   @spec delete_payslip(Scope.t(), Payslip.t()) :: {:ok, Payslip.t()} | {:error, :not_found}
   def delete_payslip(%Scope{} = scope, %Payslip{id: id}) do
     Repo.transact(fn ->
-      case locked_payslip(scope, id) do
+      case lock_payslip(scope, id) do
         nil -> {:error, :not_found}
         payslip -> Repo.delete(payslip)
       end
@@ -246,7 +246,13 @@ defmodule ZaimuTomo.Payslips do
 
   defp topic(user_id), do: "user:#{user_id}:payslips"
 
-  defp locked_payslip(scope, id) do
+  @doc """
+  The scope's payslip, locked until the current transaction ends. Confirming,
+  retrying, and deleting a payslip each take this lock first, so they never
+  interleave.
+  """
+  @spec lock_payslip(Scope.t(), integer()) :: Payslip.t() | nil
+  def lock_payslip(%Scope{} = scope, id) do
     Repo.one(
       from p in Payslip, where: p.id == ^id and p.user_id == ^scope.user.id, lock: "FOR UPDATE"
     )
