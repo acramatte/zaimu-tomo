@@ -62,7 +62,7 @@ env:
     AI_EXTRACTOR_MAX_TOKENS: "8192"
     AI_EXTRACTOR_RECEIVE_TIMEOUT: "120000"
     AI_VERIFIER_BACKEND: "nousresearch"
-    AI_VERIFIER_MODEL: "meta/muse-ember"
+    AI_VERIFIER_MODEL: "meta/muse-ember-1.1"
     AI_VERIFIER_MAX_TOKENS: <%= ENV.fetch("AI_VERIFIER_MAX_TOKENS", "4096") %>
     AI_VERIFIER_RECEIVE_TIMEOUT: "120000"
     MISTRAL_URL: "https://api.mistral.ai/v1"

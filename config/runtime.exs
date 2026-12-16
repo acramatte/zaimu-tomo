@@ -110,10 +110,10 @@ default_extractor =
 
 default_verifier =
   if config_env() == :prod,
-    do: [backend: :nousresearch, model: "meta/muse-ember"],
+    do: [backend: :nousresearch, model: "meta/muse-ember-1.1"],
     else: [backend: :flm, model: "phi4-mini-it:4b"]
 
-# The verifier is often a reasoning model (e.g. meta/muse-ember) that
+# The verifier is often a reasoning model (e.g. meta/muse-ember-1.1) that
 # spends output tokens on chain-of-thought BEFORE emitting the structured
 # JSON. A small hard cap truncates it mid-reasoning (finish_reason: :length,
 # empty text) and fails verification. Default generously and let the role

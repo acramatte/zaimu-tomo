@@ -187,7 +187,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
-  test "prod runtime defaults select Qwen4 extractor, Muse Ember verifier, and json_schema mode on nousresearch" do
+  test "prod runtime defaults select Qwen4 extractor, Muse Ember 1.1 verifier, and json_schema mode on nousresearch" do
     env_vars = ~w(
       DATABASE_URL
       SECRET_KEY_BASE
@@ -212,7 +212,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :backend]) == "nousresearch"
     assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :model]) == "qwen/qwen4-35b-a3b"
     assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :backend]) == "nousresearch"
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :model]) == "meta/muse-ember"
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :model]) == "meta/muse-ember-1.1"
     assert get_in(config, [:zaimu_tomo, :nousresearch, :structured_output_mode]) == :json_schema
   end
 

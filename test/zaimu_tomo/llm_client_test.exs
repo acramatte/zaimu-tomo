@@ -650,7 +650,7 @@ defmodule ZaimuTomo.LLMClientTest do
 
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :nousresearch, model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
       )
 
       garbled = %{
@@ -662,7 +662,7 @@ defmodule ZaimuTomo.LLMClientTest do
       Req.Test.stub(__MODULE__, fn conn ->
         Req.Test.json(conn, %{
           id: "test",
-          model: "meta/muse-ember",
+          model: "meta/muse-ember-1.1",
           choices: [
             %{
               index: 0,
@@ -919,11 +919,11 @@ defmodule ZaimuTomo.LLMClientTest do
     test "resolves independently configured nousresearch models" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: "nousresearch", model: "meta/muse-ember"]
+        verifier: [backend: "nousresearch", model: "meta/muse-ember-1.1"]
       )
 
       assert LLMClient.model_for(:extractor) == "qwen/qwen4-35b-a3b"
-      assert LLMClient.model_for(:verifier) == "meta/muse-ember"
+      assert LLMClient.model_for(:verifier) == "meta/muse-ember-1.1"
     end
 
     test "requires every role to configure its model" do
@@ -1072,7 +1072,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "reads the per-role max_tokens when configured" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember", max_tokens: 8192]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1", max_tokens: 8192]
       )
 
       assert LLMClient.verifier_max_tokens() == 8192
@@ -1081,7 +1081,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "falls back to a reasoning-friendly default when max_tokens is unset" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: :flm, model: "gemma4-it:e4b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
       )
 
       assert LLMClient.verifier_max_tokens() == 4096
@@ -1131,7 +1131,7 @@ defmodule ZaimuTomo.LLMClientTest do
     test "accepts nousresearch as extractor and verifier backend" do
       Application.put_env(:zaimu_tomo, :ai_workflow,
         extractor: [backend: "nousresearch", model: "qwen/qwen4-35b-a3b"],
-        verifier: [backend: :nousresearch, model: "meta/muse-ember"]
+        verifier: [backend: :nousresearch, model: "meta/muse-ember-1.1"]
       )
 
       assert LLMClient.backend_for(:extractor) == :nousresearch
