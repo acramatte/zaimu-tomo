@@ -351,6 +351,16 @@ defmodule ZaimuTomo.RepoInvariantsTest do
       end
     end
 
+    test "config/deploy.yml does not hardcode AI workflow prod defaults" do
+      deploy_yml =
+        Path.join(@repo_root, "config/deploy.yml")
+        |> File.read!()
+        |> strip_elixir_comments()
+
+      refute Regex.match?(~r/^\s*AI_(?:EXTRACTOR|VERIFIER)_[A-Z0-9_]+:/m, deploy_yml),
+             "AI workflow prod defaults belong solely in config/runtime.exs; forward optional overrides via ERB in config/deploy.yml"
+    end
+
     test "Elixir and OTP versions match across Dockerfile, .agents/setup, and CI workflows, and workflows pin ubuntu-26.04" do
       dockerfile = File.read!(Path.join(@repo_root, "Dockerfile"))
       [_, docker_elixir] = Regex.run(~r/ARG ELIXIR_VERSION=(\d+\.\d+)/, dockerfile)

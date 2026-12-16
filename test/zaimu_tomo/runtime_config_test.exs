@@ -187,14 +187,18 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
-  test "prod runtime defaults select Qwen4 extractor, Muse Ember 1.1 verifier, and json_schema mode on nousresearch" do
+  test "prod runtime defaults use nousresearch with valid vendor/model IDs, json_schema mode, and reasoning budgets, and honor env overrides" do
     env_vars = ~w(
       DATABASE_URL
       SECRET_KEY_BASE
       AI_EXTRACTOR_BACKEND
       AI_EXTRACTOR_MODEL
+      AI_EXTRACTOR_MAX_TOKENS
+      AI_EXTRACTOR_RECEIVE_TIMEOUT
       AI_VERIFIER_BACKEND
       AI_VERIFIER_MODEL
+      AI_VERIFIER_MAX_TOKENS
+      AI_VERIFIER_RECEIVE_TIMEOUT
     )
 
     original = Map.new(env_vars, &{&1, System.get_env(&1)})
@@ -208,12 +212,37 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     System.put_env("SECRET_KEY_BASE", String.duplicate("a", 64))
 
     config = Config.Reader.read!(@runtime_path, env: :prod)
+    extractor = get_in(config, [:zaimu_tomo, :ai_workflow, :extractor])
+    verifier = get_in(config, [:zaimu_tomo, :ai_workflow, :verifier])
 
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :backend]) == "nousresearch"
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :extractor, :model]) == "qwen/qwen4-35b-a3b"
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :backend]) == "nousresearch"
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :verifier, :model]) == "meta/muse-ember-1.1"
+    assert extractor[:backend] == "nousresearch"
+    assert verifier[:backend] == "nousresearch"
+    assert extractor[:model] =~ ~r/\A[a-z0-9._-]+\/[a-z0-9._:-]+\z/i
+    assert verifier[:model] =~ ~r/\A[a-z0-9._-]+\/[a-z0-9._:-]+\z/i
+    assert extractor[:max_tokens] >= 8192
+    assert verifier[:max_tokens] >= 4096
+    assert extractor[:receive_timeout] >= 60_000
+    assert verifier[:receive_timeout] >= 60_000
     assert get_in(config, [:zaimu_tomo, :nousresearch, :structured_output_mode]) == :json_schema
+
+    System.put_env(%{
+      "AI_EXTRACTOR_BACKEND" => "mistral",
+      "AI_EXTRACTOR_MODEL" => "custom/extractor-override",
+      "AI_VERIFIER_BACKEND" => "nousresearch",
+      "AI_VERIFIER_MODEL" => "custom/verifier-override"
+    })
+
+    overridden = Config.Reader.read!(@runtime_path, env: :prod)
+
+    assert get_in(overridden, [:zaimu_tomo, :ai_workflow, :extractor, :backend]) == "mistral"
+
+    assert get_in(overridden, [:zaimu_tomo, :ai_workflow, :extractor, :model]) ==
+             "custom/extractor-override"
+
+    assert get_in(overridden, [:zaimu_tomo, :ai_workflow, :verifier, :backend]) == "nousresearch"
+
+    assert get_in(overridden, [:zaimu_tomo, :ai_workflow, :verifier, :model]) ==
+             "custom/verifier-override"
   end
 
   defp assert_timeout_below_lifeline(worker, rescue_after_ms) do
