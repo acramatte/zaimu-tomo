@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.1](https://github.com/acramatte/zaimu-tomo/compare/v0.8.0...v0.8.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* correct specs and dead clauses so nightly Dialyzer passes ([bdd76a1](https://github.com/acramatte/zaimu-tomo/commit/bdd76a19ee674eddabe2258c80aca506d92368ed))
+* explain PR Gate review decisions with mode-aware, file-specific guidance ([dda5737](https://github.com/acramatte/zaimu-tomo/commit/dda5737cee6bff7e8c0b417837503363bdb4b07b))
+* move dependency security audit off PR CI into nightly issue ([a392f20](https://github.com/acramatte/zaimu-tomo/commit/a392f200105f50220889b891828972b68dc42f50))
+* upgrade oban_web to 2.13.4 to clear nightly audit advisories ([aed6e9b](https://github.com/acramatte/zaimu-tomo/commit/aed6e9bb32bfb1b2780a0e5105aaa794a551c1ff))
+
 ## [0.8.0](https://github.com/acramatte/zaimu-tomo/compare/v0.7.0...v0.8.0) (2026-12-16)
 
 
