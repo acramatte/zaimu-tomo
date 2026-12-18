@@ -40,6 +40,7 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
 
   alias ZaimuTomo.DocumentProcessing.DocumentOCR
   alias ZaimuTomo.DocumentProcessing.ErrorClassification
+  alias ZaimuTomo.DocumentProcessing.ExtractedContent.ExtractedContent
   alias ZaimuTomo.DocumentProcessing.ExtractedContentContext
   alias ZaimuTomo.Langfuse
   alias ZaimuTomo.LLMClient
@@ -51,7 +52,7 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
   @doc """
   Builds the job for a freshly saved extraction, joining the caller's trace.
   """
-  @spec new_for(%{id: pos_integer(), document_id: pos_integer()}) :: Ecto.Changeset.t()
+  @spec new_for(ExtractedContent.t()) :: Ecto.Changeset.t()
   def new_for(%{id: extraction_id, document_id: document_id}) do
     new(%{
       extracted_content_id: extraction_id,
@@ -88,7 +89,7 @@ defmodule ZaimuTomo.DocumentProcessing.VerificationJob do
   Records `verification_failed` for a job that gave up, with the failure
   `code`, the attempt it stopped on, and the unreadable answers it counted.
   """
-  @spec record_failure(pos_integer(), String.t(), pos_integer(), non_neg_integer()) ::
+  @spec record_failure(pos_integer(), String.t(), non_neg_integer(), non_neg_integer()) ::
           {:ok, term()} | {:error, :not_found | :already_recorded}
   def record_failure(extraction_id, code, attempts, invalid_outputs) do
     ExtractedContentContext.record_verification(extraction_id, %{

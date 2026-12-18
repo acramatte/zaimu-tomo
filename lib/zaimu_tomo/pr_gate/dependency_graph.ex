@@ -59,7 +59,7 @@ defmodule ZaimuTomo.PrGate.DependencyGraph do
   defp empty_graph, do: %{file_to_modules: %{}, dependencies: %{}}
 
   defp add_source(graph, path, source) do
-    ast = Code.string_to_quoted!(source, file: path, warn_on_unnecessary_quotes: false)
+    ast = Code.string_to_quoted!(source, file: path, emit_warnings: false)
     {mods, deps, _} = walk_ast(ast, {[], MapSet.new(), %{}})
     graph |> put_in([:file_to_modules, path], Enum.reverse(mods)) |> merge_module_deps(mods, deps)
   end
