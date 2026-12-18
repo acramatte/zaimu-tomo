@@ -17,6 +17,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
     * `export_manifest.json` — counts and SHA-256 digests of every exported file.
   """
 
+  alias ZaimuTomo.Datasets.AutomationEconomics
   alias ZaimuTomo.Datasets.Mutations
   alias ZaimuTomo.Fingerprint
   alias ZaimuTomo.Langfuse
@@ -437,6 +438,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
       "challenge_eval" => get_in(record, ["grouping", "challenge_eval"]) == true,
       "currency_hint" => get_in(record, ["inputs", "currency_hint"]),
       "ocr_markdown" => get_in(record, ["inputs", "ocr", "markdown"]),
+      "page_count" => get_in(record, ["document", "page_count"]),
       "s3_key" => get_in(record, ["document", "s3_key"]),
       "mime_type" => get_in(record, ["document", "mime_type"]),
       "content_sha256" => get_in(record, ["document", "content_sha256"]),
@@ -450,6 +452,7 @@ defmodule ZaimuTomo.Datasets.Exporters do
       "human_thumbs" => get_in(record, ["label", "human_thumbs"]),
       "ocr_faithful" => ocr_faithful,
       "error_tags" => get_in(record, ["label", "error_tags"]) || [],
+      "baseline_extraction" => AutomationEconomics.export_extraction_summary(record, latest_run),
       "baseline_verifier" => latest_run && latest_run["verification"],
       "baseline_jev" => latest_run && latest_run["typesafe_shadow"]
     }

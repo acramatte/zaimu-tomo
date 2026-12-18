@@ -148,4 +148,143 @@ defmodule ZaimuTomo.Datasets.LangfuseReaderTest do
     assert enrichment.observations_by_trace["trace-missing"]["observation_count"] == 0
     assert Enum.any?(enrichment.warnings, &String.contains?(&1, "trace-2"))
   end
+
+  test "aggregates multi-attempt verify-extraction observations preserving initial and retry cost and usage" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      case conn.request_path do
+        "/api/public/v3/scores" ->
+          Req.Test.json(conn, %{"data" => [], "meta" => %{}})
+
+        "/api/public/v2/observations" ->
+          Req.Test.json(conn, %{
+            "data" => [
+              %{
+                "name" => "verify-extraction",
+                "startTime" => "2026-12-01T10:00:05Z",
+                "providedModelName" => "meta/muse-ember-1.1",
+                "promptName" => "verify-extraction",
+                "promptVersion" => 3,
+                "latency" => 4.5,
+                "totalCost" => 0.015,
+                "usageDetails" => %{"input" => 1_000, "output" => 2_000, "total" => 3_000},
+                "metadata" => %{"finish_reason" => "stop"}
+              },
+              %{
+                "name" => "verify-extraction",
+                "startTime" => "2026-12-01T10:00:00Z",
+                "providedModelName" => "meta/muse-ember-1.1",
+                "promptName" => "verify-extraction",
+                "promptVersion" => 3,
+                "latency" => 3.0,
+                "totalCost" => 0.010,
+                "usageDetails" => %{"input" => 1_000, "output" => 1_000, "total" => 2_000},
+                "metadata" => %{"finish_reason" => "length"}
+              }
+            ],
+            "meta" => %{}
+          })
+      end
+    end)
+
+    enrichment =
+      LangfuseReader.fetch_enrichment(
+        ["trace-retry"],
+        base_url: "https://langfuse.test",
+        public_key: "pk",
+        secret_key: "sk",
+        req_options: [plug: {Req.Test, __MODULE__}, retry: false]
+      )
+
+    verif = enrichment.observations_by_trace["trace-retry"]["verification"]
+    assert verif["attempts"] == 2
+    assert_in_delta verif["cost"], 0.025, 1.0e-6
+    assert_in_delta verif["initial_cost"], 0.010, 1.0e-6
+    assert_in_delta verif["retry_cost"], 0.015, 1.0e-6
+    assert_in_delta verif["latency_s"], 7.5, 1.0e-6
+    assert verif["finish_reason"] == "stop"
+
+    assert verif["usage"] == %{
+             "input_tokens" => 2_000,
+             "output_tokens" => 3_000,
+             "total_tokens" => 5_000
+           }
+
+    assert verif["initial_usage"] == %{
+             "input_tokens" => 1_000,
+             "output_tokens" => 1_000,
+             "total_tokens" => 2_000
+           }
+
+    assert verif["retry_usage"] == %{
+             "input_tokens" => 1_000,
+             "output_tokens" => 2_000,
+             "total_tokens" => 3_000
+           }
+
+    assert verif["attempt_records"] == [
+             %{
+               "cost" => 0.010,
+               "usage" => %{
+                 "input_tokens" => 1_000,
+                 "output_tokens" => 1_000,
+                 "total_tokens" => 2_000
+               }
+             },
+             %{
+               "cost" => 0.015,
+               "usage" => %{
+                 "input_tokens" => 1_000,
+                 "output_tokens" => 2_000,
+                 "total_tokens" => 3_000
+               }
+             }
+           ]
+  end
+
+  test "preserves nil initial_cost separately from retry_cost in attempt_records" do
+    Req.Test.stub(__MODULE__, fn conn ->
+      case conn.request_path do
+        "/api/public/v3/scores" ->
+          Req.Test.json(conn, %{"data" => [], "meta" => %{}})
+
+        "/api/public/v2/observations" ->
+          Req.Test.json(conn, %{
+            "data" => [
+              %{
+                "name" => "verify-extraction",
+                "startTime" => "2026-12-01T10:00:00Z",
+                "providedModelName" => "meta/muse-ember-1.1",
+                "totalCost" => nil
+              },
+              %{
+                "name" => "verify-extraction",
+                "startTime" => "2026-12-01T10:00:05Z",
+                "providedModelName" => "meta/muse-ember-1.1",
+                "totalCost" => 0.04
+              }
+            ],
+            "meta" => %{}
+          })
+      end
+    end)
+
+    enrichment =
+      LangfuseReader.fetch_enrichment(
+        ["trace-partial-cost"],
+        base_url: "https://langfuse.test",
+        public_key: "pk",
+        secret_key: "sk",
+        req_options: [plug: {Req.Test, __MODULE__}, retry: false]
+      )
+
+    verif = enrichment.observations_by_trace["trace-partial-cost"]["verification"]
+    assert verif["attempts"] == 2
+    assert is_nil(verif["initial_cost"])
+    assert_in_delta verif["retry_cost"], 0.04, 1.0e-6
+
+    assert verif["attempt_records"] == [
+             %{"cost" => nil, "usage" => nil},
+             %{"cost" => 0.04, "usage" => nil}
+           ]
+  end
 end

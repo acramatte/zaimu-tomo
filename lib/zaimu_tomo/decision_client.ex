@@ -69,7 +69,7 @@ defmodule ZaimuTomo.DecisionClient do
   def verify_extraction(text, extracted, hint, opts \\ []) do
     with {:ok, :ocr} <- DecisionSpec.normalize_input_mode(opts[:input_mode]),
          {:ok, verify} <- prepare(opts) do
-      verify.(text, extracted, hint)
+      strip_error_meta(verify.(text, extracted, hint))
     else
       {:ok, mode} -> {:error, {:unsupported_input_mode, opts[:provider], mode}}
       error -> error
@@ -78,9 +78,12 @@ defmodule ZaimuTomo.DecisionClient do
 
   def verify_document_extraction(doc, extracted, hint, opts \\ []) do
     with {:ok, verify} <- prepare(Keyword.merge([provider: :google, input_mode: :pdf], opts)) do
-      verify.(doc, extracted, hint)
+      strip_error_meta(verify.(doc, extracted, hint))
     end
   end
+
+  defp strip_error_meta({:error, reason, _meta}), do: {:error, reason}
+  defp strip_error_meta(other), do: other
 
   def prepare(opts) do
     with {:ok, provider} <- normalize_provider(opts[:provider]),
@@ -134,7 +137,7 @@ defmodule ZaimuTomo.DecisionClient do
         else: opts
 
     with {:ok, _} <- ClefClient.validate_config(opts),
-         do: {:ok, &ClefClient.verify_extraction(&1, &2, &3, opts)}
+         do: {:ok, &ClefClient.verify_extraction_with_meta(&1, &2, &3, opts)}
   end
 
   defp evaluator(:typesafe, _, opts) do

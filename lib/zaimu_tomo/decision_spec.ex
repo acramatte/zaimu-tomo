@@ -357,6 +357,7 @@ defmodule ZaimuTomo.DecisionSpec do
     |> maybe_put_meta("provider", Keyword.get(opts, :provider))
     |> maybe_put_meta("input_mode", Keyword.get(opts, :input_mode))
     |> maybe_put_meta("latency_ms", Keyword.get(opts, :latency_ms))
+    |> maybe_put_meta("attempts", Keyword.get(opts, :attempts))
   end
 
   defp state(markdown, extracted, currency_hint) do
