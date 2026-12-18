@@ -868,5 +868,4 @@ defmodule ZaimuTomo.LLMClient do
   defp llm_outcome({:ok, _}), do: {:ok, :none}
   defp llm_outcome({:ok, _, _}), do: {:ok, :none}
   defp llm_outcome({:error, reason}), do: {:error, ErrorClassification.classify(reason)}
-  defp llm_outcome(_), do: {:error, :permanent}
 end

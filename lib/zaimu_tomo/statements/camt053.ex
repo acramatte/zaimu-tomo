@@ -275,8 +275,6 @@ defmodule ZaimuTomo.Statements.Camt053 do
   defp signed(nil, _node), do: nil
   defp signed(cents, node), do: if(text(node, ["CdtDbtInd"]) == "DBIT", do: -cents, else: cents)
 
-  defp cents(nil), do: nil
-
   # Below 10^15 cents, so sums of lines stay far inside a Postgres bigint.
   @max_cents 1_000_000_000_000_000
 
