@@ -234,6 +234,31 @@ defmodule ZaimuTomo.ClefClientTest do
              )
 
     assert shadow["status"] == "verified"
+    assert shadow["attempts"] == 2
+  end
+
+  test "verify_extraction_with_meta/4 reports exhausted HTTP attempt counts on failure while verify_extraction/4 keeps 2-tuple errors" do
+    Req.Test.expect(@req_stub, 2, fn conn ->
+      json_response(conn, 503, %{"success" => false})
+    end)
+
+    assert {:error, {:http, 503}, %{attempts: 2}} =
+             ClefClient.verify_extraction_with_meta("Total CHF 10.00", @extracted, "CHF",
+               max_retries: 1,
+               retry_delay_ms: 10,
+               total_timeout: 2_000
+             )
+
+    Req.Test.expect(@req_stub, 2, fn conn ->
+      json_response(conn, 503, %{"success" => false})
+    end)
+
+    assert {:error, {:http, 503}} =
+             ClefClient.verify_extraction("Total CHF 10.00", @extracted, "CHF",
+               max_retries: 1,
+               retry_delay_ms: 10,
+               total_timeout: 2_000
+             )
   end
 
   test "total_timeout bounds the whole call when a 200 body trickles in slowly" do

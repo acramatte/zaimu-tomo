@@ -253,11 +253,14 @@ defmodule ZaimuTomo.Datasets.Record do
     }
   end
 
-  defp build_run_extraction(%ExtractedContent{status: "failed"} = content, ext_meta, _obs) do
+  defp build_run_extraction(%ExtractedContent{status: "failed"} = content, ext_meta, obs) do
+    obs = obs || %{}
+
     %{
       "error_details" => content.error_details,
       "currency_hint" => ext_meta["currency_hint"]
     }
+    |> maybe_merge_retry_obs(obs)
   end
 
   defp build_run_extraction(content, ext_meta, obs) do
@@ -274,6 +277,7 @@ defmodule ZaimuTomo.Datasets.Record do
       "cost" => obs["cost"],
       "latency_s" => obs["latency_s"]
     }
+    |> maybe_merge_retry_obs(obs)
   end
 
   defp build_run_verification(nil, _verif, _obs), do: nil
@@ -289,12 +293,25 @@ defmodule ZaimuTomo.Datasets.Record do
       "reason" => verif["reason"],
       "field_issues" => parse_field_issues(verif["field_issues"]),
       "error" => verif["error"],
-      "attempts" => verif["attempts"],
+      "attempts" => verif["attempts"] || obs["attempts"],
       "invalid_outputs" => verif["invalid_outputs"],
       "usage" => obs["usage"],
       "cost" => obs["cost"],
       "latency_s" => obs["latency_s"]
     }
+    |> maybe_merge_retry_obs(Map.delete(obs, "attempts"))
+  end
+
+  defp maybe_merge_retry_obs(map, obs) do
+    extras =
+      obs
+      |> Map.take(
+        ~w(attempts attempt_records initial_cost retry_cost initial_usage retry_usage usage cost)
+      )
+      |> Enum.reject(fn {k, v} -> is_nil(v) or not is_nil(Map.get(map, k)) end)
+      |> Map.new()
+
+    Map.merge(map, extras)
   end
 
   @doc "Canonical shadow fields for both processing history and benchmark replays."
@@ -312,7 +329,7 @@ defmodule ZaimuTomo.Datasets.Record do
       "error" => shadow["error"],
       "usage" => shadow["usage"]
     }
-    |> Map.merge(Map.take(shadow, ~w(provider input_mode latency_ms)))
+    |> Map.merge(Map.take(shadow, ~w(provider input_mode latency_ms attempts attempt_records)))
   end
 
   defp parse_field_issues(nil), do: []

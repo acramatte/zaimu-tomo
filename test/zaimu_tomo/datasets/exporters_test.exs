@@ -166,8 +166,12 @@ defmodule ZaimuTomo.Datasets.ExportersTest do
     assert doc3_eval["file_matches_posted_snapshot"] == false
     assert doc3_eval["mime_type"] == "application/pdf"
     assert doc3_eval["content_sha256"] == Fingerprint.sha256("bytes-3")
+    assert doc3_eval["page_count"] == 1
+    assert doc3_eval["baseline_extraction"]["attempts"] == 1
     doc9_eval = Enum.find(eval_rep, &(&1["document_id"] == 9))
     assert doc9_eval["expected_verdict"] == "verified"
+    assert doc9_eval["baseline_extraction"]["attempts"] == 2
+    refute Map.has_key?(doc9_eval["baseline_extraction"], "output")
 
     eval_challenge = read_jsonl(Path.join(out, "eval/challenge.jsonl"))
     doc6_eval = Enum.find(eval_challenge, &(&1["document_id"] == 6))
