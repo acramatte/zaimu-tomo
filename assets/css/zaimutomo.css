@@ -2177,3 +2177,174 @@ body:has(.settings-page) .app-version { position: absolute; }
   .ledger-detail { padding-left: 14px; }
   .ledger-detail-grid { grid-template-columns: 1fr; }
 }
+
+/* ============================
+   Budgets & spending plan
+   ============================ */
+.budget-kpis {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 18px;
+}
+.budget-kpi {
+  border: 1px solid var(--hairline);
+  border-radius: var(--radius-sm);
+  background: var(--panel-2);
+  padding: 12px 14px;
+  min-width: 0;
+}
+.budget-kpi-value {
+  margin-top: 6px;
+  font-size: 20px;
+  font-weight: 500;
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.budget-kpi-value.over { color: var(--danger); }
+.budget-kpi-sub {
+  margin-top: 4px;
+  font-size: 11.5px;
+  color: var(--muted);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.budget-kpi-note { margin-top: 4px; font-size: 11.5px; }
+.budget-kpi-note a { color: var(--accent); text-decoration: none; }
+.budget-kpi-note a:hover { text-decoration: underline; }
+
+.budget-status-pill {
+  font-size: 10.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--hairline);
+  color: var(--muted);
+  background: var(--panel);
+}
+.budget-status-pill.on_track {
+  color: var(--positive);
+  border-color: color-mix(in oklab, var(--positive) 35%, var(--hairline));
+  background: var(--accent-tint);
+}
+.budget-status-pill.behind {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 35%, var(--hairline));
+}
+
+.budget-allocation-block { margin-bottom: 16px; }
+.allocation-wrap { display: grid; gap: 8px; }
+.allocation-bar {
+  display: flex;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--panel-2);
+  border: 1px solid var(--hairline);
+}
+.allocation-seg { height: 100%; transition: width 400ms cubic-bezier(.2,.7,.2,1); }
+.allocation-seg.seg-needs, .allocation-swatch.seg-needs { background: oklch(0.55 0.08 240); }
+.allocation-seg.seg-wants, .allocation-swatch.seg-wants { background: var(--warn); }
+.allocation-seg.seg-unclassified, .allocation-swatch.seg-unclassified { background: var(--faint); }
+.allocation-seg.seg-savings, .allocation-swatch.seg-savings { background: var(--positive); }
+.allocation-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.allocation-legend-item { display: inline-flex; align-items: center; gap: 6px; }
+.allocation-swatch {
+  width: 9px;
+  height: 9px;
+  border-radius: 3px;
+  flex-shrink: 0;
+  display: inline-block;
+}
+
+.budget-form-hint { margin: 12px 0 0; font-size: 12px; }
+.budget-form-hint.over { color: var(--danger); }
+
+.budget-ceiling-item {
+  padding: 12px 0;
+  border-bottom: 1px solid var(--hairline);
+}
+.budget-ceiling-item:last-child { border-bottom: 0; }
+.budget-ceiling-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 6px;
+}
+.budget-ceiling-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex-wrap: wrap;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+.budget-period-tag {
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--hairline);
+  border-radius: 999px;
+  padding: 1px 8px;
+  background: var(--panel-2);
+}
+.budget-ceiling-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+  color: var(--ink-2);
+  margin-bottom: 8px;
+}
+.budget-ceiling-meta .over,
+.budget-ceiling-head .over { color: var(--danger); }
+
+.budget-chip {
+  font-family: 'Geist Mono', monospace;
+  font-size: 11px;
+  color: var(--muted);
+  border: 1px solid var(--hairline);
+  background: var(--panel-2);
+  border-radius: 999px;
+  padding: 1px 7px;
+  white-space: nowrap;
+}
+.budget-chip.warn {
+  color: oklch(0.45 0.13 70);
+  border-color: color-mix(in oklab, var(--warn) 45%, var(--hairline));
+  background: var(--warn-tint);
+}
+.budget-chip.over {
+  color: var(--danger);
+  border-color: color-mix(in oklab, var(--danger) 40%, var(--hairline));
+}
+
+.dashboard-plan-status {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--hairline);
+}
+.dashboard-plan-status .num.over { color: var(--danger); }
+
+.dashboard-ceilings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 24px;
+}
+
+@media (max-width: 760px) {
+  .budget-kpis { grid-template-columns: 1fr; }
+  .dashboard-ceilings-grid { grid-template-columns: 1fr; }
+}

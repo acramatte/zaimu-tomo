@@ -145,6 +145,7 @@
           <div class="card-meta">
             Gross pay after contributions, taxes, and LAMal ·
             <.link navigate={~p"/income"} class="muted">record income →</.link>
+            · <.link navigate={~p"/budgets"} class="muted">plan &amp; budgets →</.link>
           </div>
         </div>
         <div
@@ -238,9 +239,105 @@
             <div class="num dim">{savings_rate(@disposable_month.savings_rate)}</div>
             <div class="num dim">{savings_rate(@disposable_ytd.savings_rate)}</div>
           </div>
+          <div
+            :if={
+              ZaimuTomo.Budgets.SpendingPlan.configured?(@budgets.plan) or
+                @budgets.month.other_spending_cents > 0 or
+                @budgets.ytd.other_spending_cents > 0
+            }
+            id="dashboard-plan-status"
+            class="dashboard-plan-status"
+          >
+            <div
+              :if={
+                @budgets.month.other_spending_cents > 0 or @budgets.ytd.other_spending_cents > 0
+              }
+              class="budget-row disposable-row"
+              id="dashboard-plan-needs-wants"
+            >
+              <div class="name muted">Needs / Wants</div>
+              <div class="num dim">{needs_wants_ratio(@budgets.month)}</div>
+              <div class="num dim">{needs_wants_ratio(@budgets.ytd)}</div>
+            </div>
+            <div
+              :if={@budgets.plan.savings_target_pct}
+              class="budget-row disposable-row"
+              id="dashboard-plan-savings-target"
+            >
+              <div class="name muted">Savings target ({@budgets.plan.savings_target_pct}%)</div>
+              <div class={["num", @budgets.month.savings_status == :behind && "over"]}>
+                {savings_target_summary(@budgets.month)}
+              </div>
+              <div class={["num", @budgets.ytd.savings_status == :behind && "over"]}>
+                {savings_target_summary(@budgets.ytd)}
+              </div>
+            </div>
+            <div
+              :if={@budgets.plan.wants_limit_pct}
+              class="budget-row disposable-row"
+              id="dashboard-plan-wants-limit"
+            >
+              <div class="name muted">Wants guardrail ({@budgets.plan.wants_limit_pct}%)</div>
+              <div class={["num", @budgets.month.wants_status == :over && "over"]}>
+                {wants_guardrail_summary(@budgets.month)}
+              </div>
+              <div class={["num", @budgets.ytd.wants_status == :over && "over"]}>
+                {wants_guardrail_summary(@budgets.ytd)}
+              </div>
+            </div>
+          </div>
           <p class="muted" style="margin:10px 0 0;font-size:12px">
             Taxes paid once a year land in the month they are dated; the year-to-date column evens them out.
           </p>
+        </div>
+      </div>
+
+      <%!-- ── Category ceilings ── --%>
+      <div :if={@budgets.category_budgets != []} class="card span-12" id="dashboard-budgets">
+        <div class="card-head">
+          <div class="card-title">Category ceilings</div>
+          <div class="card-meta">
+            {@spending_month} &amp; {@ytd_year} YTD ·
+            <.link navigate={~p"/budgets"} class="muted">manage budgets →</.link>
+          </div>
+        </div>
+        <div class="dashboard-ceilings-grid">
+          <div
+            :for={item <- @budgets.category_budgets}
+            class="budget-ceiling-item"
+            id={"dashboard-budget-#{item.budget.id}"}
+          >
+            <div class="budget-ceiling-head">
+              <div class="budget-ceiling-name">
+                <span
+                  class="cat-dot"
+                  style={"background:#{ZaimuTomoWeb.Spending.category_color(item.budget.category)}"}
+                ></span>
+                <span>{item.budget.category}</span>
+                <span class="budget-period-tag">
+                  {if item.budget.period == "monthly",
+                    do: "Monthly",
+                    else: "Annual · #{@ytd_year} YTD"}
+                </span>
+              </div>
+              <span class={[
+                "mono tnum",
+                item.remaining_cents < 0 && "over",
+                item.remaining_cents >= 0 && "dim"
+              ]}>
+                {ceiling_remaining_label(item.remaining_cents, item.currency)}
+              </span>
+            </div>
+            <div class="budget-ceiling-meta mono tnum">
+              <span>
+                {fmt_cents(item.spent_cents, item.currency)}
+                <span class="dim">/ {fmt_cents(item.limit_cents, item.currency)}</span>
+              </span>
+            </div>
+            <div class={["budget-bar", item.bar_class]}>
+              <div class="fill" style={"width:#{Float.round(item.bar_pct, 1)}%"}></div>
+            </div>
+          </div>
         </div>
       </div>
 
