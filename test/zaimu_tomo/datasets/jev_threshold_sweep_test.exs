@@ -1047,6 +1047,225 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
   end
 
+  @tag :tmp_dir
+  test "computes automation economics per threshold (including verification_failed fallbacks) and supports cost calibration",
+       %{tmp_dir: tmp_dir} do
+    path = Path.join(tmp_dir, "econ_canonical.jsonl")
+
+    records = [
+      # Doc 1: extraction error (caught at <= 0.70), 2 extraction runs (1 retry)
+      canonical_record(1, "train",
+        review_status: "amended",
+        human_thumbs: false,
+        ground_truth: invoice(1000, "USD", "2026-12-01", "INV-1", "Vendor A", "Fee"),
+        run_output: invoice(1000, "CHF", "2026-12-01", "INV-1", "Vendor A", "Fee"),
+        verifier_status: "rejected",
+        field_probabilities: %{"currency" => 0.75}
+      )
+      |> Map.put("document", %{"page_count" => 2})
+      |> update_in(["processing_runs"], fn [success] ->
+        [
+          %{"status" => "failed", "extraction" => %{"cost" => 0.004}},
+          put_in(success, ["extraction", "cost"], 0.004)
+          |> put_in(["verification", "cost"], 0.04)
+          |> put_in(["verification", "attempts"], 2)
+          |> put_in(["verification", "attempt_records"], [
+            %{"cost" => 0.02, "usage" => nil},
+            %{"cost" => 0.02, "usage" => nil}
+          ])
+        ]
+      end),
+      # Doc 2: clean invoice, moderate probability 0.40 (FP at 0.30, TN at 0.50)
+      canonical_record(2, "train",
+        review_status: "approved",
+        human_thumbs: true,
+        ground_truth: invoice(2000, "CHF", "2026-12-02", "INV-2", "Vendor B", "Food"),
+        run_output: invoice(2000, "CHF", "2026-12-02", "INV-2", "Vendor B", "Food"),
+        verifier_status: "verified",
+        field_probabilities: %{"amount_to_pay_cents" => 0.40}
+      )
+      |> put_in(["processing_runs", Access.at(0), "extraction", "cost"], 0.004)
+      |> put_in(["processing_runs", Access.at(0), "verification", "cost"], 0.02),
+      # Doc 3: clean invoice, low probability 0.10 (TN at 0.30 and 0.50)
+      canonical_record(3, "train",
+        review_status: "approved",
+        human_thumbs: true,
+        ground_truth: invoice(3000, "CHF", "2026-12-03", "INV-3", "Vendor C", "Book"),
+        run_output: invoice(3000, "CHF", "2026-12-03", "INV-3", "Vendor C", "Book"),
+        verifier_status: "verified",
+        field_probabilities: %{"amount_to_pay_cents" => 0.10}
+      )
+      |> put_in(["processing_runs", Access.at(0), "extraction", "cost"], 0.004)
+      |> put_in(["processing_runs", Access.at(0), "verification", "cost"], 0.02),
+      # Doc 4: clean invoice whose Jev shadow failed -> routes to human review in economics
+      canonical_record(4, "train",
+        review_status: "approved",
+        human_thumbs: true,
+        ground_truth: invoice(4000, "CHF", "2026-12-04", "INV-4", "Vendor D", "Tools"),
+        run_output: invoice(4000, "CHF", "2026-12-04", "INV-4", "Vendor D", "Tools"),
+        verifier_status: "verified",
+        typesafe_shadow: %{"status" => "verification_failed", "error" => "timeout"}
+      )
+      |> put_in(["processing_runs", Access.at(0), "extraction", "cost"], 0.004)
+      |> put_in(["processing_runs", Access.at(0), "verification", "cost"], 0.02)
+    ]
+
+    write_jsonl(path, records)
+
+    assert {:ok, report} =
+             JevThresholdSweep.sweep(
+               input: path,
+               thresholds: [0.30, 0.50, 0.80],
+               human_review_cost: 1.0,
+               ocr_cost_per_page: 0.001,
+               verification_cost: 0.0005,
+               calibrate_by: :cost,
+               min_recall: 1.0
+             )
+
+    # 0.80 violates min_recall=1.0 (misses Doc 1); between 0.30 (TN=1) and 0.50 (TN=2),
+    # 0.50 minimizes $/Auto.
+    assert report.recommended_threshold == 0.50
+    assert report.evaluated_count == 3
+    assert report.skipped.jev_failed == 1
+
+    # Focus economics includes the 3 evaluated + 1 verification_failed = 4 invoices.
+    # At 0.50: TN=2, TP=1, FP=0, verif_failed=1 -> human_review_cost = $2.00
+    assert report.focus_economics.invoice_count == 4
+    assert report.focus_economics.correctly_automated_count == 2
+    assert report.focus_economics.verification_failed_count == 1
+    assert report.focus_economics.extraction_retries == 1
+    assert_in_delta report.focus_economics.human_review_cost, 2.0, 1.0e-6
+
+    # Baseline verifier evaluates the exact same 4-invoice population as model economics
+    assert report.verifier_baseline.economics.invoice_count == 4
+    assert report.verifier_baseline.economics.correctly_automated_count == 3
+    assert report.verifier_baseline.economics.verification_retries == 1
+    assert_in_delta report.verifier_baseline.economics.verification_retry_cost, 0.02, 1.0e-6
+
+    formatted = JevThresholdSweep.format_report(report)
+    assert formatted =~ "Automation economics"
+    assert formatted =~ "Priced"
+    assert formatted =~ "E:4/4 V:4/4"
+    assert formatted =~ "Recommended threshold (min $/Auto): 0.50"
+
+    json = JevThresholdSweep.to_json_map(report)
+    assert json["cost_model"]["calibrate_by"] == "cost"
+    assert json["focus_economics"]["correctly_automated_count"] == 2
+
+    assert_raise Mix.Error, ~r/--calibrate-by cost requires/, fn ->
+      SweepJev.run(["--input", path, "--calibrate-by", "cost"])
+    end
+  end
+
+  test "filters failed observations by --prompt-version so stale version failures do not contaminate economics" do
+    records = [
+      canonical_record(701, "train",
+        review_status: "approved",
+        prompt_version: "v2",
+        ground_truth: invoice(1000, "CHF", "2026-12-01", "INV-701", "Coop", "Food"),
+        run_output: invoice(1000, "CHF", "2026-12-01", "INV-701", "Coop", "Food"),
+        field_probabilities: %{"amount_to_pay_cents" => 0.05}
+      ),
+      canonical_record(702, "train",
+        review_status: "approved",
+        ground_truth: invoice(2000, "CHF", "2026-12-02", "INV-702", "Migros", "Food"),
+        run_output: invoice(2000, "CHF", "2026-12-02", "INV-702", "Migros", "Food"),
+        typesafe_shadow: %{
+          "status" => "verification_failed",
+          "prompt_version" => "v1",
+          "error" => "timeout"
+        }
+      )
+    ]
+
+    assert {:ok, v2_report} =
+             JevThresholdSweep.evaluate_records(records,
+               prompt_version: "v2",
+               thresholds: [0.50],
+               verification_cost: 0.01
+             )
+
+    assert v2_report.evaluated_count == 1
+    assert v2_report.skipped.prompt_version_filtered == 1
+    assert v2_report.skipped.jev_failed == 0
+    assert v2_report.focus_economics.invoice_count == 1
+    assert v2_report.focus_economics.verification_failed_count == 0
+    assert_in_delta v2_report.focus_economics.human_review_cost, 0.0, 1.0e-6
+  end
+
+  @tag :tmp_dir
+  test "records exhausted Cloudflare Clef retry attempts on failed replay shadows and charges all attempts",
+       %{tmp_dir: tmp_dir} do
+    original = Application.get_env(:zaimu_tomo, :cloudflare)
+    stub = __MODULE__.ClefRetryFailureStub
+
+    on_exit(fn ->
+      if original do
+        Application.put_env(:zaimu_tomo, :cloudflare, original)
+      else
+        Application.delete_env(:zaimu_tomo, :cloudflare)
+      end
+    end)
+
+    Application.put_env(:zaimu_tomo, :cloudflare,
+      base_url: "https://api.cloudflare.test/client/v4",
+      account_id: "acct-fail",
+      api_token: "cf-fail-token",
+      max_retries: 1,
+      retry_delay_ms: 5,
+      total_timeout: 2_000,
+      req_options: [plug: {Req.Test, stub}]
+    )
+
+    Req.Test.set_req_test_to_shared(%{})
+
+    Req.Test.expect(stub, 2, fn conn ->
+      conn
+      |> Plug.Conn.put_resp_content_type("application/json")
+      |> Plug.Conn.send_resp(503, Jason.encode!(%{"success" => false}))
+    end)
+
+    saved_path = Path.join(tmp_dir, "clef_failed.jsonl")
+
+    record =
+      canonical_record(801, "test",
+        review_status: "approved",
+        ground_truth: invoice(1000, "CHF", "2026-12-01", "INV-801", "Coop", "Food"),
+        run_output: invoice(1000, "CHF", "2026-12-01", "INV-801", "Coop", "Food"),
+        typesafe_shadow: nil
+      )
+
+    assert {:ok, report} =
+             JevThresholdSweep.evaluate_records([record],
+               replay: true,
+               provider: "cloudflare",
+               model: "clef-2",
+               save_replay: saved_path,
+               verification_cost: 0.005,
+               thresholds: [0.50]
+             )
+
+    assert report.replay.failed == 1
+    assert report.focus_economics.verification_failed_count == 1
+    assert report.focus_economics.verification_attempts == 2
+    assert report.focus_economics.verification_retries == 1
+    assert_in_delta report.focus_economics.verification_cost, 0.005, 1.0e-6
+    assert_in_delta report.focus_economics.verification_retry_cost, 0.005, 1.0e-6
+
+    [saved_record] =
+      saved_path
+      |> File.read!()
+      |> String.split("\n", trim: true)
+      |> Enum.map(&Jason.decode!/1)
+
+    saved_shadow = get_in(saved_record, ["processing_runs", Access.at(0), "typesafe_shadow"])
+    assert saved_shadow["status"] == "verification_failed"
+    assert saved_shadow["attempts"] == 2
+    assert saved_shadow["provider"] == "cloudflare"
+    assert saved_shadow["model"] == "clef-2"
+  end
+
   defp invoice(cents, currency, date, number, issuer, reason) do
     %{
       "amount_to_pay_cents" => cents,

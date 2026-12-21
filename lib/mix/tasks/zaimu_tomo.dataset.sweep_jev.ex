@@ -63,6 +63,33 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--specs PROVIDER:MODEL[@MODE],...` — replay and compare, optionally saving to `--save-dir`.
     * `--tune-splits` / `--eval-splits` — disjoint calibration and evaluation splits
       (default `train,validation` / `test`). `--focus-threshold` pins all unpinned entries.
+    * `--human-review-cost USD` — USD cost per human-reviewed invoice (default `1.0`).
+    * `--human-amend-cost USD` — optional USD cost per human-amended invoice (TP;
+      defaults to `--human-review-cost`).
+    * `--human-hourly-rate USD` + `--human-review-minutes MIN` — derive human
+      review cost from hourly labor rate and review duration instead of
+      `--human-review-cost`.
+    * `--escaped-error-cost USD` — optional USD penalty per missed extraction error
+      (FN; default `0.0`).
+    * `--ocr-cost-per-page USD` — optional OCR cost per invoice page per extraction
+      attempt (default `0.0`).
+    * `--extraction-cost USD` — optional fixed extraction cost fallback per attempt.
+    * `--extraction-input-cost-per-1m USD` / `--extraction-output-cost-per-1m USD` —
+      optional extraction token pricing fallback (USD per 1M tokens).
+    * `--extraction-retry-cost USD` — optional explicit cost per extraction retry.
+    * `--verification-cost USD` — optional fixed verification cost fallback per call.
+    * `--verification-input-cost-per-1m USD` / `--verification-output-cost-per-1m USD` —
+      optional verification token pricing fallback (USD per 1M tokens).
+    * `--model-price KEY=PRICE` — repeatable per-model/label pricing override,
+      either `KEY=PER_CALL` (e.g. `clef-2=0.0003`) or `KEY=IN_PER_1M/OUT_PER_1M`
+      (e.g. `prod_verifier=0.50/1.50`).
+    * `--calibrate-by f2|cost` — threshold calibration objective (default `f2`;
+      `cost` minimizes cost per correctly automated invoice and requires
+      `--escaped-error-cost > 0`, `--min-recall`, or `--max-escaped-error-rate`).
+    * `--rank-by f2|cost` — benchmark leaderboard sort key (default `f2`).
+    * `--min-recall FLOAT` — optional minimum recall (`0..1`) during calibration.
+    * `--max-escaped-error-rate FLOAT` — optional maximum escaped error rate (`0..1`)
+      during calibration.
   """
   @shortdoc "Sweeps decision review thresholds offline (or via live replay) against a dataset"
 
@@ -85,7 +112,13 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   [--image-resolution low|medium|high] [--include-ocr-unfaithful] \
   [--base-url URL] [--zdr | --no-zdr] [--review-threshold FLOAT] \
   [--receive-timeout MS] [--total-timeout MS] [--max-retries N] \
-  [--concurrency N] [--save-replay PATH] [--output-json PATH]
+  [--concurrency N] [--save-replay PATH] [--output-json PATH] \
+  [--human-review-cost USD | --human-hourly-rate USD --human-review-minutes MIN] \
+  [--human-amend-cost USD] [--escaped-error-cost USD] [--ocr-cost-per-page USD] \
+  [--extraction-cost USD] [--extraction-retry-cost USD] \
+  [--verification-cost USD] [--model-price KEY=PRICE ...] \
+  [--calibrate-by f2|cost] [--rank-by f2|cost] \
+  [--min-recall FLOAT] [--max-escaped-error-rate FLOAT]
   """
 
   @switches [
@@ -119,7 +152,25 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     max_retries: :integer,
     concurrency: :integer,
     save_replay: :string,
-    output_json: :string
+    output_json: :string,
+    human_review_cost: :string,
+    human_amend_cost: :string,
+    human_hourly_rate: :string,
+    human_review_minutes: :string,
+    escaped_error_cost: :string,
+    ocr_cost_per_page: :string,
+    extraction_cost: :string,
+    extraction_input_cost_per_1m: :string,
+    extraction_output_cost_per_1m: :string,
+    extraction_retry_cost: :string,
+    verification_cost: :string,
+    verification_input_cost_per_1m: :string,
+    verification_output_cost_per_1m: :string,
+    model_price: :keep,
+    calibrate_by: :string,
+    rank_by: :string,
+    min_recall: :string,
+    max_escaped_error_rate: :string
   ]
 
   @impl Mix.Task
@@ -188,6 +239,38 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
   defp format_error_message({:pin_threshold_required, label}) do
     "#{label}: no shared calibration positives; use canonical data or pin --focus-threshold or LABEL@THRESH=PATH"
+  end
+
+  defp format_error_message({:calibration_constraints_unmet, label}) do
+    "#{label}: no candidate threshold satisfied calibration constraints (--min-recall / --max-escaped-error-rate)"
+  end
+
+  defp format_error_message({:incomplete_pricing, label}) do
+    "#{label}: incomplete verification or extraction pricing on calibration cohort; supply --model-price or recorded costs before using --calibrate-by cost"
+  end
+
+  defp format_error_message({:no_valid_cost_threshold, label}) do
+    "#{label}: no candidate threshold achieved a defined cost per correctly automated invoice under active calibration constraints"
+  end
+
+  defp format_error_message(:inconsistent_economic_provenance) do
+    "compared replays have conflicting extraction or production-verifier cost/attempt metadata; compare replays generated from the same canonical dataset"
+  end
+
+  defp format_error_message(:unconstrained_cost_calibration) do
+    "--calibrate-by cost requires --escaped-error-cost > 0, --min-recall, or --max-escaped-error-rate"
+  end
+
+  defp format_error_message(:conflicting_human_review_cost) do
+    "--human-review-cost cannot be combined with --human-hourly-rate or --human-review-minutes"
+  end
+
+  defp format_error_message(:incomplete_human_rate_config) do
+    "--human-hourly-rate and --human-review-minutes must be provided together"
+  end
+
+  defp format_error_message({:invalid_model_price, raw}) do
+    "invalid --model-price #{inspect(raw)} (expected KEY=PER_CALL or KEY=IN_PER_1M/OUT_PER_1M)"
   end
 
   defp format_error_message(:typesafe_not_configured) do
