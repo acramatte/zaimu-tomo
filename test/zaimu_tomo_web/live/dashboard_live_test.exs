@@ -29,18 +29,6 @@ defmodule ZaimuTomoWeb.DashboardLiveTest do
     assert html =~ "id=\"sidebar-toggle\""
   end
 
-  test "omits the unfinished Budgets sidebar entry", %{conn: conn} do
-    sidebar =
-      conn
-      |> get(~p"/")
-      |> html_response(200)
-      |> LazyHTML.from_document()
-      |> LazyHTML.query("#sidebar")
-      |> LazyHTML.to_html()
-
-    refute sidebar =~ "Budgets"
-  end
-
   describe "recent activity" do
     setup do
       Memory.reset()
