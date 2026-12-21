@@ -1,5 +1,6 @@
 defmodule ZaimuTomo.BudgetsTest do
   use ZaimuTomo.DataCase, async: true
+  use ExUnitProperties
 
   import ZaimuTomo.AccountsFixtures
   import ZaimuTomo.ReviewFixtures
@@ -88,11 +89,50 @@ defmodule ZaimuTomo.BudgetsTest do
     end
 
     test "enforces spending_plans check constraints in Postgres", %{user: user} do
-      assert_raise Ecto.ConstraintError, ~r/spending_plans_pct_sum_check/, fn ->
-        Repo.insert!(%SpendingPlan{
+      for {attrs, constraint} <- [
+            {%{savings_target_pct: -1}, ~r/spending_plans_savings_target_pct_check/},
+            {%{savings_target_pct: 101}, ~r/spending_plans_savings_target_pct_check/},
+            {%{wants_limit_pct: -1}, ~r/spending_plans_wants_limit_pct_check/},
+            {%{wants_limit_pct: 101}, ~r/spending_plans_wants_limit_pct_check/},
+            {%{savings_target_pct: 70, wants_limit_pct: 40}, ~r/spending_plans_pct_sum_check/}
+          ] do
+        assert_raise Ecto.ConstraintError, constraint, fn ->
+          Repo.insert!(struct(%SpendingPlan{user_id: user.id}, attrs))
+        end
+      end
+    end
+
+    test "enforces category_budgets check constraints and unique index in Postgres", %{
+      user: user
+    } do
+      for {attrs, constraint} <- [
+            {%{category: "   ", period: "monthly", limit_cents: 100},
+             ~r/category_budgets_category_not_blank_check/},
+            {%{category: "Travel", period: "weekly", limit_cents: 100},
+             ~r/category_budgets_period_check/},
+            {%{category: "Travel", period: "monthly", limit_cents: 0},
+             ~r/category_budgets_limit_cents_check/},
+            {%{category: "Travel", period: "monthly", limit_cents: -500},
+             ~r/category_budgets_limit_cents_check/}
+          ] do
+        assert_raise Ecto.ConstraintError, constraint, fn ->
+          Repo.insert!(struct(%CategoryBudget{user_id: user.id}, attrs))
+        end
+      end
+
+      Repo.insert!(%CategoryBudget{
+        user_id: user.id,
+        category: "Groceries",
+        period: "monthly",
+        limit_cents: 50_000
+      })
+
+      assert_raise Ecto.ConstraintError, ~r/category_budgets_user_category_index/, fn ->
+        Repo.insert!(%CategoryBudget{
           user_id: user.id,
-          savings_target_pct: 70,
-          wants_limit_pct: 40
+          category: "  groceries ",
+          period: "annual",
+          limit_cents: 600_000
         })
       end
     end
@@ -342,5 +382,94 @@ defmodule ZaimuTomo.BudgetsTest do
 
       assert %CategoryBudget{} = by_id[monthly.id].budget
     end
+  end
+
+  describe "overview/2 properties" do
+    property "preserves accounting identities and percentage bounds across arbitrary inputs" do
+      check all(
+              gross_cents <- integer(0..1_000_000),
+              social_ratio <- integer(0..50),
+              tax_ratio <- integer(0..50),
+              mandatory_cents <- integer(0..300_000),
+              need_cents <- integer(-50_000..300_000),
+              want_cents <- integer(-50_000..300_000),
+              unclassified_cents <- integer(-20_000..100_000),
+              savings_pct <- one_of([constant(nil), integer(0..100)]),
+              wants_pct <-
+                one_of([constant(nil), integer(0..(100 - (savings_pct || 0)))]),
+              ceiling_cents <- integer(1..500_000),
+              max_runs: 25
+            ) do
+        run_scope = user_scope_fixture()
+        social_cents = div(gross_cents * social_ratio, 100)
+        tax_cents = div(gross_cents * tax_ratio, 100)
+
+        payslip(
+          run_scope,
+          "2026-03",
+          cents_str(gross_cents),
+          cents_str(social_cents),
+          cents_str(tax_cents)
+        )
+
+        entry(run_scope, "2026-03-01", mandatory_cents,
+          category: "Taxes",
+          mandatory_kind: "tax"
+        )
+
+        entry(run_scope, "2026-03-05", need_cents, category: "Groceries", need_or_want: "need")
+        entry(run_scope, "2026-03-06", want_cents, category: "Outings", need_or_want: "want")
+
+        legacy = entry(run_scope, "2026-03-07", unclassified_cents, category: "Misc")
+        legacy |> Ecto.Changeset.change(need_or_want: nil) |> Repo.update!()
+
+        {:ok, _} =
+          Budgets.save_spending_plan(run_scope, %{
+            "savings_target_pct" => savings_pct,
+            "wants_limit_pct" => wants_pct
+          })
+
+        {:ok, _} =
+          Budgets.create_category_budget(run_scope, %{
+            "category" => "Outings",
+            "period" => "monthly",
+            "limit" => cents_str(ceiling_cents)
+          })
+
+        overview = Budgets.overview(run_scope, ~D[2026-03-15])
+        month = overview.month
+
+        assert month.needs_cents + month.wants_cents + month.unclassified_cents ==
+                 month.other_spending_cents
+
+        assert month.disposable_cents - month.other_spending_cents == month.savings_cents
+
+        if month.disposable_cents > 0 do
+          if is_integer(savings_pct) do
+            assert month.remaining_to_spend_cents ==
+                     month.savings_cents - month.savings_target_cents
+
+            expected_status = if month.remaining_to_spend_cents >= 0, do: :on_track, else: :behind
+            assert month.savings_status == expected_status
+          end
+
+          if is_integer(wants_pct) do
+            assert month.wants_bar_pct >= 0.0 and month.wants_bar_pct <= 100.0
+          end
+        else
+          assert month.savings_target_cents == nil
+          assert month.remaining_to_spend_cents == nil
+          assert month.wants_limit_cents == nil
+        end
+
+        for item <- overview.category_budgets do
+          assert item.bar_pct >= 0.0 and item.bar_pct <= 100.0
+        end
+      end
+    end
+  end
+
+  defp cents_str(cents) do
+    cents |> Decimal.div(100) |> Decimal.round(2) |> Decimal.to_string()
   end
 end

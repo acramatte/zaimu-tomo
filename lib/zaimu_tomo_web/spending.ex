@@ -110,6 +110,7 @@ defmodule ZaimuTomoWeb.Spending do
 
     other = %{
       category: "Other",
+      synthetic_other: true,
       color: "oklch(0.55 0.02 60)",
       total_cents: Enum.sum_by(remaining_categories, & &1.total_cents),
       previous_total_cents: Enum.sum_by(remaining_categories, & &1.previous_total_cents),

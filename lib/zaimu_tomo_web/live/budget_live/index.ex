@@ -73,7 +73,7 @@ defmodule ZaimuTomoWeb.BudgetLive.Index do
 
           <div class="budget-kpi" id="kpi-left-to-spend">
             <div class="label">
-              {if @overview.month.savings_target_pct,
+              {if @overview.plan.savings_target_pct,
                 do: "Left to spend",
                 else: "Disposable income"}
             </div>
@@ -85,7 +85,12 @@ defmodule ZaimuTomoWeb.BudgetLive.Index do
               {left_to_spend_value(@overview.month)}
             </div>
             <div class="budget-kpi-sub">
-              {left_to_spend_meta(@overview.month, @overview.ytd, @overview.month_start.year)}
+              {left_to_spend_meta(
+                @overview.month,
+                @overview.ytd,
+                @overview.month_start.year,
+                @overview.plan.savings_target_pct
+              )}
             </div>
           </div>
 
@@ -152,10 +157,10 @@ defmodule ZaimuTomoWeb.BudgetLive.Index do
             <span class="allocation-swatch seg-wants" aria-hidden="true"></span>
             Wants
             <span
-              :if={@overview.month.wants_limit_pct}
-              class={["budget-chip", @overview.month.wants_bar_class]}
+              :if={@overview.plan.wants_limit_pct}
+              class={["budget-chip", @overview.month.wants_bar_class || ""]}
             >
-              limit {@overview.month.wants_limit_pct}%
+              limit {@overview.plan.wants_limit_pct}%
             </span>
           </div>
           <div class="num">{fmt_cents(@overview.month.wants_cents, @overview.currency)}</div>
@@ -548,17 +553,35 @@ defmodule ZaimuTomoWeb.BudgetLive.Index do
 
   defp left_to_spend_value(_month), do: "—"
 
-  defp left_to_spend_meta(%{remaining_to_spend_cents: remaining, currency: currency}, ytd, year)
+  defp left_to_spend_meta(
+         %{remaining_to_spend_cents: remaining, currency: currency},
+         ytd,
+         year,
+         _plan_target_pct
+       )
        when is_integer(remaining) do
-    ytd_note =
-      if is_integer(ytd.remaining_to_spend_cents),
-        do: "#{year} YTD: #{fmt_cents(ytd.remaining_to_spend_cents, currency)}",
-        else: "#{year} YTD: —"
+    ytd_note = ytd_spendable_note(ytd, year, currency)
 
     "#{if remaining < 0, do: "Over spendable target", else: "Before savings target"} · #{ytd_note}"
   end
 
-  defp left_to_spend_meta(_month, _ytd, _year), do: "Set a savings target to see spendable room"
+  defp left_to_spend_meta(%{currency: currency}, ytd, year, plan_target_pct)
+       when is_integer(plan_target_pct) do
+    if is_integer(ytd.remaining_to_spend_cents) do
+      "Needs positive disposable income · #{ytd_spendable_note(ytd, year, currency)}"
+    else
+      "Needs positive disposable income"
+    end
+  end
+
+  defp left_to_spend_meta(_month, _ytd, _year, _plan_target_pct),
+    do: "Set a savings target to see spendable room"
+
+  defp ytd_spendable_note(ytd, year, currency) do
+    if is_integer(ytd.remaining_to_spend_cents),
+      do: "#{year} YTD: #{fmt_cents(ytd.remaining_to_spend_cents, currency)}",
+      else: "#{year} YTD: —"
+  end
 
   defp wants_headline(%{wants_share: share}) when is_float(share), do: rate_label(share)
 

@@ -2299,11 +2299,13 @@ body:has(.settings-page) .app-version { position: absolute; }
   border-radius: 999px;
   padding: 1px 8px;
   background: var(--panel-2);
+  white-space: nowrap;
 }
 .budget-ceiling-meta {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 12px;
+  gap: 4px 12px;
   font-size: 12.5px;
   color: var(--ink-2);
   margin-bottom: 8px;
@@ -2336,6 +2338,10 @@ body:has(.settings-page) .app-version { position: absolute; }
   padding-top: 6px;
   border-top: 1px dashed var(--hairline);
 }
+#dashboard-plan-status .budget-row.disposable-row {
+  grid-template-columns: minmax(0, 1fr) 220px 220px;
+}
+#dashboard-plan-status .num { white-space: nowrap; }
 .dashboard-plan-status .num.over { color: var(--danger); }
 
 .dashboard-ceilings-grid {
@@ -2347,4 +2353,44 @@ body:has(.settings-page) .app-version { position: absolute; }
 @media (max-width: 760px) {
   .budget-kpis { grid-template-columns: 1fr; }
   .dashboard-ceilings-grid { grid-template-columns: 1fr; }
+  #budget-plan-summary,
+  #plan-targets-card,
+  #category-budgets,
+  #category-budget-form-card { grid-column: span 12; min-width: 0; }
+  #plan-targets-card .fieldset,
+  #category-budget-form-card .fieldset,
+  #spending-plan-form > div { min-width: 0; }
+  #plan-targets-card .label,
+  #category-budget-form-card .label { white-space: normal; overflow-wrap: break-word; }
+  #budget-plan-summary .card-head,
+  #plan-targets-card .card-head,
+  #category-budgets .card-head,
+  #category-budget-form-card .card-head,
+  #dashboard-budgets .card-head,
+  #disposable-income .card-head,
+  #spending-need-want .card-head {
+    flex-wrap: wrap;
+    gap: 4px 12px;
+  }
+  .budget-row.disposable-row,
+  #dashboard-plan-status .budget-row.disposable-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 2px 12px;
+    font-size: 12px;
+  }
+  .budget-row.disposable-row .name,
+  #dashboard-plan-status .budget-row.disposable-row .name {
+    grid-column: 1 / -1;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .budget-row.disposable-row .num:nth-child(2),
+  #dashboard-plan-status .budget-row.disposable-row .num:nth-child(2) {
+    text-align: left;
+  }
+  .budget-row.disposable-row.spending-row-labels .name { display: none; }
+  #dashboard-plan-status .num { white-space: normal; }
+  .budget-kpi-value { white-space: normal; overflow-wrap: anywhere; }
+  .budget-period-tag { white-space: nowrap; }
+  #budget-plan-summary .month-nav { gap: 8px; flex-wrap: wrap; }
 }

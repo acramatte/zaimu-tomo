@@ -59,7 +59,9 @@ defmodule ZaimuTomoWeb.SpendingLive.Index do
     |> assign(:next_month, Spending.month_param(Spending.shift_month(month_start, 1)))
   end
 
-  defp ceiling_for(budgets, category) do
+  defp ceiling_for(_budgets, %{synthetic_other: true}), do: nil
+
+  defp ceiling_for(budgets, %{category: category}) do
     Map.get(budgets.category_budgets_by_key, CategoryBudget.normalize_category(category))
   end
 
@@ -141,7 +143,7 @@ defmodule ZaimuTomoWeb.SpendingLive.Index do
           <div class="num">Change</div>
         </div>
         <%= for cat <- @spending_categories do %>
-          <% ceiling = ceiling_for(@budgets, cat.category) %>
+          <% ceiling = ceiling_for(@budgets, cat) %>
           <div
             class="budget-row spending-row"
             data-category={cat.category}
