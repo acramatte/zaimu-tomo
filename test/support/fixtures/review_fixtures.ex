@@ -123,8 +123,8 @@ defmodule ZaimuTomo.ReviewFixtures do
       if Keyword.get(opts, :post, true),
         do: [
           booking: %{
-            category: "Office",
-            need_or_want: "need",
+            category: Keyword.get(opts, :category, "Office"),
+            need_or_want: Keyword.get(opts, :need_or_want, "need"),
             mandatory_kind: Keyword.get(opts, :mandatory_kind)
           }
         ],

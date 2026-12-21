@@ -649,4 +649,92 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     </section>
     """
   end
+
+  # ── Budgets & allocation bar ───────────────────────────────────────────────
+
+  attr :period, :map, required: true
+  attr :mode, :atom, default: :disposable, values: [:disposable, :ordinary]
+  attr :id, :string, default: nil
+
+  @doc "Renders a stacked horizontal bar showing Needs, Wants, and Savings shares."
+  def allocation_bar(assigns) do
+    segments = allocation_segments(assigns.period, assigns.mode)
+    assigns = assign(assigns, :segments, segments)
+
+    ~H"""
+    <div :if={@segments != []} id={@id} class="allocation-wrap">
+      <div class="allocation-bar" role="img" aria-label={allocation_aria_label(@segments)}>
+        <div
+          :for={seg <- @segments}
+          class={["allocation-seg", seg.class]}
+          style={"width:#{Float.round(seg.pct, 1)}%"}
+          title={"#{seg.label}: #{round(seg.display_pct)}%"}
+        >
+        </div>
+      </div>
+      <div class="allocation-legend">
+        <span :for={seg <- @segments} class="allocation-legend-item">
+          <span class={["allocation-swatch", seg.class]} aria-hidden="true"></span>
+          <span>{seg.label}</span>
+          <span class="mono dim">{round(seg.display_pct)}%</span>
+        </span>
+      </div>
+    </div>
+    """
+  end
+
+  defp allocation_segments(period, :disposable) do
+    denominator = max(period.disposable_cents, 0)
+
+    raw =
+      [
+        %{label: "Needs", class: "seg-needs", cents: max(period.needs_cents, 0)},
+        %{label: "Wants", class: "seg-wants", cents: max(period.wants_cents, 0)},
+        %{
+          label: "Unclassified",
+          class: "seg-unclassified",
+          cents: max(period.unclassified_cents, 0)
+        },
+        %{label: "Savings", class: "seg-savings", cents: max(period.savings_cents, 0)}
+      ]
+      |> Enum.filter(&(&1.cents > 0))
+
+    scale_segments(raw, denominator)
+  end
+
+  defp allocation_segments(period, :ordinary) do
+    denominator = max(period.other_spending_cents, 0)
+
+    raw =
+      [
+        %{label: "Needs", class: "seg-needs", cents: max(period.needs_cents, 0)},
+        %{label: "Wants", class: "seg-wants", cents: max(period.wants_cents, 0)},
+        %{
+          label: "Unclassified",
+          class: "seg-unclassified",
+          cents: max(period.unclassified_cents, 0)
+        }
+      ]
+      |> Enum.filter(&(&1.cents > 0))
+
+    scale_segments(raw, denominator)
+  end
+
+  defp scale_segments([], _denominator), do: []
+  defp scale_segments(_raw, denominator) when denominator <= 0, do: []
+
+  defp scale_segments(raw, denominator) do
+    total_positive = Enum.sum_by(raw, & &1.cents)
+    bar_denom = max(denominator, total_positive)
+
+    Enum.map(raw, fn seg ->
+      seg
+      |> Map.put(:pct, seg.cents / bar_denom * 100)
+      |> Map.put(:display_pct, seg.cents / denominator * 100)
+    end)
+  end
+
+  defp allocation_aria_label(segments) do
+    Enum.map_join(segments, ", ", fn seg -> "#{seg.label} #{round(seg.display_pct)}%" end)
+  end
 end
