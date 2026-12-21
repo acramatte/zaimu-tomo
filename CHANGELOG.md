@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.2](https://github.com/acramatte/zaimu-tomo/compare/v0.8.1...v0.8.2) (2026-12-21)
+
+
+### Bug Fixes
+
+* remove unfinished Budgets menu entry from sidebar ([5429a49](https://github.com/acramatte/zaimu-tomo/commit/5429a497fd64ac0c971286495324000b036941c8))
+
 ## [0.8.1](https://github.com/acramatte/zaimu-tomo/compare/v0.8.0...v0.8.1) (2026-12-18)
 
 
