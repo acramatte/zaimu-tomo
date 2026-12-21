@@ -1,7 +1,7 @@
 defmodule ZaimuTomoWeb.PageController do
   use ZaimuTomoWeb, :controller
 
-  alias ZaimuTomo.{Accounting, FinancialAccounts, Income, Review}
+  alias ZaimuTomo.{Accounting, Budgets, FinancialAccounts, Review}
   alias ZaimuTomoWeb.Spending
 
   @categories [
@@ -294,6 +294,7 @@ defmodule ZaimuTomoWeb.PageController do
     needs_action_count = Review.needs_action_count(scope)
     ytd_spending = Spending.monthly_history(scope, today, today.month)
     ytd_points = Spending.ytd_points(ytd_spending)
+    budgets = Budgets.overview(scope, today)
 
     %{
       current_path: "/",
@@ -321,8 +322,9 @@ defmodule ZaimuTomoWeb.PageController do
       activity: @activity,
       upcoming: @upcoming,
       needs_action_count: needs_action_count,
-      disposable_month: Income.disposable_income(scope, today, today),
-      disposable_ytd: Income.disposable_income(scope, Date.new!(today.year, 1, 1), today)
+      disposable_month: budgets.disposable_month,
+      disposable_ytd: budgets.disposable_ytd,
+      budgets: budgets
     }
   end
 end

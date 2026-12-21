@@ -110,6 +110,7 @@ defmodule ZaimuTomoWeb.Spending do
 
     other = %{
       category: "Other",
+      synthetic_other: true,
       color: "oklch(0.55 0.02 60)",
       total_cents: Enum.sum_by(remaining_categories, & &1.total_cents),
       previous_total_cents: Enum.sum_by(remaining_categories, & &1.previous_total_cents),
@@ -136,9 +137,38 @@ defmodule ZaimuTomoWeb.Spending do
 
   def month_comparison_class(_current, _previous), do: ""
 
+  @doc "Parses a `month=YYYY-MM` query param, defaulting to and clamping at the current UTC month."
+  def selected_month(params) do
+    current_month_start = Date.beginning_of_month(Date.utc_today())
+
+    month_start =
+      case params["month"] do
+        month when is_binary(month) -> parse_month_param(month) || current_month_start
+        _ -> current_month_start
+      end
+
+    if Date.compare(month_start, current_month_start) == :gt do
+      current_month_start
+    else
+      month_start
+    end
+  end
+
+  @doc "Formats a month-start date as a `YYYY-MM` query param."
+  def month_param(%Date{} = month_start) do
+    Calendar.strftime(month_start, "%Y-%m")
+  end
+
   @doc "Shifts a month-start date by `delta` months (negative goes back in time)."
   def shift_month(%Date{year: year, month: month}, delta) do
     total = year * 12 + (month - 1) + delta
     Date.new!(div(total, 12), rem(total, 12) + 1, 1)
+  end
+
+  defp parse_month_param(month) do
+    case Date.from_iso8601("#{month}-01") do
+      {:ok, date} -> Date.beginning_of_month(date)
+      _ -> nil
+    end
   end
 end
