@@ -331,6 +331,8 @@ defmodule ZaimuTomo.DocumentProcessing.AttemptOutcomesTest do
       end)
 
       start_oban!(queues: [documents: 1])
+      # Answered only once the queue listens; it would miss an earlier notification.
+      assert %{queue: "documents"} = Oban.check_queue(__MODULE__.Oban, queue: :documents)
       Oban.Notifier.notify(__MODULE__.Oban, :insert, %{queue: "documents"})
       assert_receive {:running, job_pid}, 2_000
 

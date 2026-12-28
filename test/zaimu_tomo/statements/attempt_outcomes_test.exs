@@ -116,6 +116,8 @@ defmodule ZaimuTomo.Statements.AttemptOutcomesTest do
       end)
 
       start_oban!(queues: [statements: 1])
+      # Answered only once the queue listens; it would miss an earlier notification.
+      assert %{queue: "statements"} = Oban.check_queue(__MODULE__.Oban, queue: :statements)
 
       capture_log(fn ->
         Oban.Notifier.notify(__MODULE__.Oban, :insert, %{queue: "statements"})
