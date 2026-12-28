@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.8.2](https://github.com/acramatte/zaimu-tomo/compare/v0.8.1...v0.8.2) (2026-12-28)
+
+
+### Bug Fixes
+
+* bump mint to 1.12.2 for CVE-2026-155482 ([abb72e2](https://github.com/acramatte/zaimu-tomo/commit/abb72e2a3360641ae772ef288607c5cd6f35a5dc))
+* bump tailwind to 0.5.3 to restore asset downloads ([40cb847](https://github.com/acramatte/zaimu-tomo/commit/40cb84731dfe3eb91716fac6ac8fac18308ee5f4))
+* drop unused toml entry from mix.lock ([c8e8e6e](https://github.com/acramatte/zaimu-tomo/commit/c8e8e6e9bec5adec7ec18b8d3a2afe573cdda013))
+* remove unfinished Budgets menu entry from sidebar ([5429a49](https://github.com/acramatte/zaimu-tomo/commit/5429a497fd64ac0c971286495324000b036941c8))
+
 ## [0.8.1](https://github.com/acramatte/zaimu-tomo/compare/v0.8.0...v0.8.1) (2026-12-18)
 
 
