@@ -3,7 +3,7 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
   use ExUnitProperties
 
   alias ZaimuTomo.PrGate
-  alias ZaimuTomo.PrGate.{BlastRadius, Policy, ReviewGuidance}
+  alias ZaimuTomo.PrGate.{BlastRadius, Policy, ReviewGuidance, Telemetry}
 
   @repo_root Path.expand("../../..", __DIR__)
   @ui "lib/zaimu_tomo_web/live/spending_live/index.ex"
@@ -352,6 +352,11 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
             do: eval(g, "fix: nightly audit", pr201_files(), gate_mode: mode)
 
       assert Map.delete(shadow, :markdown) == Map.delete(enforce, :markdown)
+      assert {:ok, s_meta} = Telemetry.parse_comment(shadow.markdown)
+      assert {:ok, e_meta} = Telemetry.parse_comment(enforce.markdown)
+      assert s_meta["schema_version"] == 1 and s_meta["gate_mode"] == "shadow"
+      assert e_meta["schema_version"] == 1 and e_meta["gate_mode"] == "enforce"
+      assert Map.delete(s_meta, "gate_mode") == Map.delete(e_meta, "gate_mode")
     end
 
     test "every hard review zone has an explanation, file label, and checklist" do

@@ -20,7 +20,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
   @zone_rules [
     {:safety_net,
      ~w(.credo.exs .gitignore .formatter.exs .dialyzer_ignore.exs lib/zaimu_tomo/pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.ex lib/zaimu_tomo/rubrics.ex lib/mix/tasks/zaimu_tomo.rubric_review.ex),
-     ~w(.github/ credo/ .rubrics/ lib/zaimu_tomo/pr_gate/ lib/zaimu_tomo/rubrics/)},
+     ~w(.github/ credo/ .rubrics/ lib/zaimu_tomo/pr_gate/ lib/zaimu_tomo/rubrics/ lib/mix/tasks/zaimu_tomo.pr_gate.)},
     {:database_schema, ["priv/repo/seeds.exs"], ["priv/repo/migrations/"]},
     {:auth_and_security,
      ~w(lib/zaimu_tomo/accounts.ex lib/zaimu_tomo_web/user_auth.ex lib/zaimu_tomo_web/router.ex lib/zaimu_tomo_web/oban_web_resolver.ex lib/zaimu_tomo_web/controllers/user_session_controller.ex),

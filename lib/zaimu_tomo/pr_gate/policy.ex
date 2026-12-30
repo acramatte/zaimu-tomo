@@ -6,6 +6,7 @@ defmodule ZaimuTomo.PrGate.Policy do
   """
 
   alias ZaimuTomo.PrGate.ReviewGuidance
+  alias ZaimuTomo.PrGate.Telemetry
 
   @comment_marker "<!-- zaimu-tomo-pr-gate -->"
   @default_thresholds [
@@ -61,8 +62,8 @@ defmodule ZaimuTomo.PrGate.Policy do
   `mode` mirrors `PR_GATE_MODE`: `:shadow` recommends human review without an
   approval step; `:enforce` explains the `pr-hitl-approval` environment review.
   """
-  @spec render_markdown(verdict(), :shadow | :enforce) :: String.t()
-  def render_markdown(v, mode) when is_map(v) and mode in [:shadow, :enforce] do
+  @spec render_markdown(verdict(), :shadow | :enforce, keyword()) :: String.t()
+  def render_markdown(v, mode, opts \\ []) when is_map(v) and mode in [:shadow, :enforce] do
     f = v.facts
     zones = if f.zones == [], do: "_none_", else: Enum.map_join(f.zones, ", ", &"`#{&1}`")
 
@@ -86,6 +87,8 @@ defmodule ZaimuTomo.PrGate.Policy do
       {"Diff evidence", diff_evidence(f)}
     ]
 
+    meta_footer = Telemetry.encode_comment_meta(v, mode, opts)
+
     ([
        @comment_marker,
        "### PR Gate — **#{badge}** (`#{v.tier}`)",
@@ -97,7 +100,8 @@ defmodule ZaimuTomo.PrGate.Policy do
        "|---|---|"
      ] ++
        Enum.map(rows, fn {k, val} -> "| #{k} | #{val} |" end) ++
-       jev_section(v.jev) ++ rubric_section(v.rubric) ++ hitl_section(v, mode))
+       jev_section(v.jev) ++
+       rubric_section(v.rubric) ++ hitl_section(v, mode) ++ ["", meta_footer])
     |> Enum.join("\n")
     |> Kernel.<>("\n")
   end

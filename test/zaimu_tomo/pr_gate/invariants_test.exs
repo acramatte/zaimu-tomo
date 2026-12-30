@@ -123,7 +123,8 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
         test/zaimu_tomo/repo_invariants_test.exs test/zaimu_tomo/statements/invariants_test.exs test/zaimu_tomo/pr_gate/invariants_test.exs
         lib/zaimu_tomo/pr_gate/policy.ex lib/zaimu_tomo/pr_gate/blast_radius.ex lib/zaimu_tomo/pr_gate/dependency_diff.ex
         lib/zaimu_tomo/pr_gate/dependency_graph.ex lib/zaimu_tomo/pr_gate/diff_assembler.ex lib/zaimu_tomo/pr_gate/jev_client.ex
-        lib/zaimu_tomo/pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.ex
+        lib/zaimu_tomo/pr_gate/telemetry.ex lib/zaimu_tomo/pr_gate/outcome_report.ex
+        lib/zaimu_tomo/pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.ex lib/mix/tasks/zaimu_tomo.pr_gate.report.ex
       )
 
       for p <- safety_net,
