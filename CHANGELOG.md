@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.8.3](https://github.com/acramatte/zaimu-tomo/compare/v0.8.2...v0.8.3) (2026-12-30)
+
+
+### Bug Fixes
+
+* constrain invoice extractor issuer to name only ([209e585](https://github.com/acramatte/zaimu-tomo/commit/209e5854b0a08601d2f3c6a7770903d85e891c93))
+
 ## [0.8.2](https://github.com/acramatte/zaimu-tomo/compare/v0.8.1...v0.8.2) (2026-12-28)
 
 
