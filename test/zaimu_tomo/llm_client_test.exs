@@ -1152,4 +1152,71 @@ defmodule ZaimuTomo.LLMClientTest do
       end
     end
   end
+
+  describe "extract_invoice_for_eval/3 and resolve_eval_config/1" do
+    test "uses custom prompt_template, overrides backend/model, bypasses Langfuse, and captures usage" do
+      original_langfuse = Application.get_env(:zaimu_tomo, :langfuse, [])
+
+      on_exit(fn ->
+        Application.put_env(:zaimu_tomo, :langfuse, original_langfuse)
+      end)
+
+      # Even when Langfuse is enabled with a failing prompt_fetcher, offline eval
+      # must compile the supplied template locally and never call Langfuse.
+      Application.put_env(:zaimu_tomo, :langfuse,
+        enabled: true,
+        prompt_fetcher: fn _name, _label -> raise "Langfuse must not be called in eval mode" end
+      )
+
+      custom_template = """
+      CUSTOM EVAL PROMPT (currency={{currency_hint}})
+      OCR:
+      {{ocr_markdown}}
+      """
+
+      assert {:ok, extracted, meta} =
+               LLMClient.extract_invoice_for_eval("Total: CHF 12.00", "CHF",
+                 backend: :ollama,
+                 model: "extractor",
+                 prompt_template: custom_template,
+                 req_http_options: [plug: {OllamaStub, self()}]
+               )
+
+      assert extracted.amount_to_pay_cents == 1200
+      assert extracted.issuer == "Example Ltd"
+      assert meta["extractor_backend"] == "ollama"
+      assert meta["extractor_model"] == "extractor"
+      assert meta["usage"]["input_tokens"] == 10
+      assert meta["usage"]["output_tokens"] == 10
+      assert meta["finish_reason"] == "stop"
+
+      assert_received {:ollama_request, _path, _headers, request}
+      [message | _] = request["messages"]
+      assert message["content"] =~ "CUSTOM EVAL PROMPT (currency=CHF)"
+      assert message["content"] =~ "Total: CHF 12.00"
+    end
+
+    test "resolve_eval_config/1 rejects unknown backends, blank models, and missing API keys" do
+      assert {:error, {:invalid_backend, "bogus"}} =
+               LLMClient.resolve_eval_config(backend: "bogus")
+
+      assert {:error, :invalid_model} =
+               LLMClient.resolve_eval_config(backend: :ollama, model: "   ")
+
+      original_nous = Application.fetch_env!(:zaimu_tomo, :nousresearch)
+
+      on_exit(fn ->
+        Application.put_env(:zaimu_tomo, :nousresearch, original_nous)
+      end)
+
+      Application.put_env(
+        :zaimu_tomo,
+        :nousresearch,
+        Keyword.put(original_nous, :api_key, nil)
+      )
+
+      assert {:error, {:missing_api_key, :nousresearch}} =
+               LLMClient.resolve_eval_config(backend: :nousresearch, model: "qwen/qwen4-35b-a3b")
+    end
+  end
 end

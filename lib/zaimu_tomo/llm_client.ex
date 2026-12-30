@@ -52,6 +52,20 @@ defmodule ZaimuTomo.LLMClient do
     net_paid_cents: [type: :integer, required: true]
   ]
 
+  @invoice_schema [
+    amount_to_pay_cents: [type: :integer, required: true],
+    invoice_date: [type: :string, required: true],
+    invoice_number: [type: @nullable_string, required: false],
+    currency: [type: :string, required: true],
+    reason_for_payment: [type: @nullable_string, required: false],
+    issuer: [
+      type: :string,
+      required: true,
+      doc:
+        "Issuing company or merchant name only, without street address, postal code, city, or contact details"
+    ]
+  ]
+
   @type role :: :extractor | :verifier
   @type backend :: :ollama | :flm | :mistral | :nousresearch
   @type structured_output_mode :: :json_schema | :tool_strict
@@ -114,27 +128,13 @@ defmodule ZaimuTomo.LLMClient do
     opts = Keyword.merge(req_llm_opts(config), extractor_request_opts())
     Logger.info("[LLM] Extracting invoice with #{backend_summary(:extractor, config)}")
 
-    schema = [
-      amount_to_pay_cents: [type: :integer, required: true],
-      invoice_date: [type: :string, required: true],
-      invoice_number: [type: @nullable_string, required: false],
-      currency: [type: :string, required: true],
-      reason_for_payment: [type: @nullable_string, required: false],
-      issuer: [
-        type: :string,
-        required: true,
-        doc:
-          "Issuing company or merchant name only, without street address, postal code, city, or contact details"
-      ]
-    ]
-
     case Langfuse.fetch_prompt("extract-invoice", %{
            currency_hint: currency_hint,
            ocr_markdown: markdown
          }) do
       {:ok, prompt} ->
         span_llm(:extract_invoice, :extractor, model, fn ->
-          generate_and_parse_extraction(model, prompt, schema, opts, config)
+          generate_and_parse_extraction(model, prompt, @invoice_schema, opts, config)
         end)
 
       {:error, reason} ->
@@ -143,13 +143,232 @@ defmodule ZaimuTomo.LLMClient do
     end
   end
 
+  @doc """
+  Validates and resolves backend, model, credentials, and request options for
+  offline invoice extractor evaluation without firing any network request.
+  """
+  @spec resolve_eval_config(keyword()) :: {:ok, map()} | {:error, term()}
+  def resolve_eval_config(opts \\ []) when is_list(opts) do
+    with {:ok, backend} <- resolve_eval_backend(Keyword.get(opts, :backend)),
+         {:ok, base_config} <- fetch_backend_env(backend),
+         {:ok, model_id} <- resolve_eval_model(Keyword.get(opts, :model)),
+         {:ok, base_url} <- resolve_eval_base_url(Keyword.get(opts, :base_url), base_config),
+         {:ok, api_key} <- resolve_eval_api_key(backend, base_config),
+         {:ok, request_opts} <-
+           build_eval_request_opts(base_config, base_url, api_key, model_id, opts) do
+      {:ok,
+       %{
+         backend: backend,
+         model: model_id,
+         base_url: base_url,
+         config: request_opts.config,
+         req_llm_model: request_opts.req_llm_model,
+         req_llm_opts: request_opts.req_llm_opts
+       }}
+    end
+  end
+
+  @doc """
+  Extracts invoice fields for offline prompt/model evaluation using the exact
+  production schema (`@invoice_schema`) and `ExtractedData` validation, without
+  calling Langfuse or emitting production OTel traces.
+
+  Accepts `:prompt_template` (compiled with `currency_hint` and `ocr_markdown`;
+  defaults to the built-in local `"extract-invoice"` template) plus optional
+  `:backend`, `:model`, `:base_url`, `:max_tokens`, `:receive_timeout`,
+  `:temperature`, `:req_http_options`, or a pre-resolved `:eval_config`.
+  """
+  @spec extract_invoice_for_eval(String.t(), String.t(), keyword()) ::
+          {:ok, ExtractedData.t(), map()} | {:error, term()}
+  def extract_invoice_for_eval(markdown, currency_hint, opts \\ [])
+      when is_binary(markdown) and is_binary(currency_hint) and is_list(opts) do
+    with {:ok, resolved} <- fetch_or_resolve_eval_config(opts),
+         {:ok, prompt_content} <- render_eval_prompt(markdown, currency_hint, opts) do
+      run_eval_extraction(resolved, prompt_content)
+    end
+  end
+
+  defp fetch_or_resolve_eval_config(opts) do
+    case Keyword.get(opts, :eval_config) do
+      %{req_llm_model: _, req_llm_opts: _, backend: _, config: _} = resolved -> {:ok, resolved}
+      nil -> resolve_eval_config(opts)
+    end
+  end
+
+  defp render_eval_prompt(markdown, currency_hint, opts) do
+    variables = %{currency_hint: currency_hint, ocr_markdown: markdown}
+
+    case Keyword.get(opts, :prompt_template) do
+      nil -> Langfuse.render_local_prompt("extract-invoice", variables)
+      template when is_binary(template) -> Langfuse.compile_prompt_template(template, variables)
+      other -> {:error, {:invalid_prompt_template, other}}
+    end
+  end
+
+  defp run_eval_extraction(resolved, prompt_content) do
+    case ReqLLM.generate_object(
+           resolved.req_llm_model,
+           prompt_content,
+           @invoice_schema,
+           resolved.req_llm_opts
+         ) do
+      {:ok, response} ->
+        with {:ok, extracted_data} <-
+               response
+               |> structured_object()
+               |> parse_extracted_data(resolved.backend, resolved.config) do
+          meta = %{
+            "extractor_model" => resolved.model,
+            "extractor_backend" => Atom.to_string(resolved.backend),
+            "usage" => extract_response_usage(response),
+            "finish_reason" => extract_finish_reason(response)
+          }
+
+          {:ok, extracted_data, meta}
+        end
+
+      {:error, reason} ->
+        {:error, request_failure(reason)}
+    end
+  end
+
+  defp resolve_eval_backend(nil), do: {:ok, backend_for(:extractor)}
+  defp resolve_eval_backend(backend) when backend in @backends, do: {:ok, backend}
+
+  defp resolve_eval_backend(backend) when is_binary(backend) do
+    case String.downcase(String.trim(backend)) do
+      "ollama" -> {:ok, :ollama}
+      "flm" -> {:ok, :flm}
+      "mistral" -> {:ok, :mistral}
+      "nousresearch" -> {:ok, :nousresearch}
+      unknown -> {:error, {:invalid_backend, unknown}}
+    end
+  end
+
+  defp resolve_eval_backend(other), do: {:error, {:invalid_backend, other}}
+
+  defp fetch_backend_env(backend) do
+    case Application.fetch_env(:zaimu_tomo, backend) do
+      {:ok, config} when is_list(config) -> {:ok, config}
+      _ -> {:error, {:backend_not_configured, backend}}
+    end
+  end
+
+  defp resolve_eval_model(nil), do: {:ok, model_for(:extractor)}
+
+  defp resolve_eval_model(model) when is_binary(model) do
+    case String.trim(model) do
+      "" -> {:error, :invalid_model}
+      trimmed -> {:ok, trimmed}
+    end
+  end
+
+  defp resolve_eval_model(_), do: {:error, :invalid_model}
+
+  defp resolve_eval_base_url(nil, base_config) do
+    case Keyword.get(base_config, :base_url) do
+      url when is_binary(url) and url != "" -> {:ok, url}
+      _ -> {:error, :missing_base_url}
+    end
+  end
+
+  defp resolve_eval_base_url(url, _base_config) when is_binary(url) do
+    case String.trim(url) do
+      "" -> {:error, :invalid_base_url}
+      trimmed -> {:ok, trimmed}
+    end
+  end
+
+  defp resolve_eval_base_url(_, _), do: {:error, :invalid_base_url}
+
+  defp resolve_eval_api_key(backend, base_config) do
+    case {Keyword.get(base_config, :provider), Keyword.get(base_config, :api_key)} do
+      {:ollama, _} -> {:ok, nil}
+      {_, key} when is_binary(key) and byte_size(key) > 0 -> {:ok, key}
+      _ -> {:error, {:missing_api_key, backend}}
+    end
+  end
+
+  defp build_eval_request_opts(base_config, base_url, api_key, model_id, opts) do
+    config =
+      base_config
+      |> Keyword.put(:model, model_id)
+      |> Keyword.put(:base_url, base_url)
+      |> Keyword.put(:api_key, api_key)
+
+    config =
+      case Keyword.get(opts, :req_http_options) do
+        http_opts when is_list(http_opts) -> Keyword.put(config, :req_options, http_opts)
+        _ -> config
+      end
+
+    with {:ok, req_opts} <- merge_eval_tuning_opts(config, opts) do
+      {:ok, %{config: config, req_llm_model: req_llm_model!(config), req_llm_opts: req_opts}}
+    end
+  end
+
+  defp merge_eval_tuning_opts(config, opts) do
+    base = Keyword.merge(req_llm_opts(config), extractor_request_opts())
+
+    with {:ok, with_tokens} <- maybe_put_positive_int(base, :max_tokens, opts[:max_tokens]),
+         {:ok, with_timeout} <-
+           maybe_put_positive_int(with_tokens, :receive_timeout, opts[:receive_timeout]) do
+      maybe_put_temperature(with_timeout, opts[:temperature])
+    end
+  end
+
+  defp maybe_put_positive_int(req_opts, _key, nil), do: {:ok, req_opts}
+
+  defp maybe_put_positive_int(req_opts, key, value) when is_integer(value) and value > 0,
+    do: {:ok, Keyword.put(req_opts, key, value)}
+
+  defp maybe_put_positive_int(_req_opts, key, value), do: {:error, {:invalid_option, key, value}}
+
+  defp maybe_put_temperature(req_opts, nil), do: {:ok, req_opts}
+
+  defp maybe_put_temperature(req_opts, value)
+       when is_number(value) and value >= 0 and value <= 2,
+       do: {:ok, Keyword.put(req_opts, :temperature, value / 1)}
+
+  defp maybe_put_temperature(_req_opts, value),
+    do: {:error, {:invalid_option, :temperature, value}}
+
+  defp extract_response_usage(response) do
+    usage = Map.get(response, :usage) || %{}
+    tokens = Map.get(usage, :tokens, usage)
+
+    %{
+      "input_tokens" => first_present(tokens, [:input, "input", :input_tokens, "input_tokens"]),
+      "output_tokens" =>
+        first_present(tokens, [:output, "output", :output_tokens, "output_tokens"]),
+      "total_cost" => first_present(usage, [:total_cost, "total_cost"])
+    }
+    |> Map.reject(fn {_k, v} -> is_nil(v) end)
+    |> case do
+      empty when map_size(empty) == 0 -> nil
+      non_empty -> non_empty
+    end
+  end
+
+  defp first_present(map, keys) when is_map(map) do
+    Enum.find_value(keys, &Map.get(map, &1))
+  end
+
+  defp first_present(_other, _keys), do: nil
+
+  defp extract_finish_reason(%{finish_reason: nil}), do: nil
+  defp extract_finish_reason(%{finish_reason: reason}), do: to_string(reason)
+  defp extract_finish_reason(_), do: nil
+
   defp generate_and_parse_extraction(model, prompt, schema, opts, config) do
     case Langfuse.trace_llm_generation("extract-invoice", model.id, prompt, fn ->
            ReqLLM.generate_object(model, prompt.content, schema, opts)
          end) do
       {:ok, response} ->
         with {:ok, extracted_data} <-
-               response |> structured_object() |> parse_extracted_data(config) do
+               response
+               |> structured_object()
+               |> parse_extracted_data(backend_for(:extractor), config) do
           meta = %{
             "extractor_model" => model.id,
             "extractor_backend" => Atom.to_string(backend_for(:extractor)),
@@ -170,14 +389,17 @@ defmodule ZaimuTomo.LLMClient do
     end
   end
 
-  @spec parse_extracted_data({:ok, map()} | {:error, :no_structured_output}, backend_config()) ::
-          {:ok, ExtractedData.t()} | {:error, term()}
-  defp parse_extracted_data({:ok, data}, config) do
+  @spec parse_extracted_data(
+          {:ok, map()} | {:error, :no_structured_output},
+          backend(),
+          backend_config()
+        ) :: {:ok, ExtractedData.t()} | {:error, term()}
+  defp parse_extracted_data({:ok, data}, backend, config) do
     case ExtractedData.changeset(data)
          |> Ecto.Changeset.apply_action(:parse) do
       {:ok, extracted_data} ->
         Logger.info(
-          "[LLM] Invoice extraction completed with #{backend_summary(:extractor, config)}"
+          "[LLM] Invoice extraction completed with #{resolved_backend_summary(backend, config)}"
         )
 
         {:ok, extracted_data}
@@ -186,16 +408,16 @@ defmodule ZaimuTomo.LLMClient do
         errors = changeset_errors_to_string(changeset)
 
         Logger.error(
-          "[LLM] Invoice extraction failed schema validation with #{backend_summary(:extractor, config)}: #{inspect(errors)}"
+          "[LLM] Invoice extraction failed schema validation with #{resolved_backend_summary(backend, config)}: #{inspect(errors)}"
         )
 
         {:error, {:validation_failed, errors}}
     end
   end
 
-  defp parse_extracted_data({:error, :no_structured_output}, config) do
+  defp parse_extracted_data({:error, :no_structured_output}, backend, config) do
     Logger.error(
-      "[LLM] Invoice extraction response missing structured object with #{backend_summary(:extractor, config)}"
+      "[LLM] Invoice extraction response missing structured object with #{resolved_backend_summary(backend, config)}"
     )
 
     {:error, :missing_structured_output}
@@ -845,7 +1067,12 @@ defmodule ZaimuTomo.LLMClient do
 
   @spec backend_summary(role(), resolved_backend_config()) :: String.t()
   defp backend_summary(role, config) do
-    "#{backend_for(role)}/#{Keyword.fetch!(config, :model)} at #{Keyword.fetch!(config, :base_url)}"
+    resolved_backend_summary(backend_for(role), config)
+  end
+
+  @spec resolved_backend_summary(backend(), resolved_backend_config()) :: String.t()
+  defp resolved_backend_summary(backend, config) do
+    "#{backend}/#{Keyword.fetch!(config, :model)} at #{Keyword.fetch!(config, :base_url)}"
   end
 
   @spec normalize_json_data(extraction_payload() | term()) ::

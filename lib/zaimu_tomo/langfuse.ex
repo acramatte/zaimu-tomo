@@ -151,9 +151,31 @@ defmodule ZaimuTomo.Langfuse do
   """
   @spec render_local_prompt(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
   def render_local_prompt(name, variables) when is_binary(name) and is_map(variables) do
-    with {:ok, {_id, _prompt_name, _version, template}} <- fetch_local_prompt(name) do
+    with {:ok, template} <- local_prompt_template(name) do
       compile_prompt(template, variables)
     end
+  end
+
+  @doc """
+  Returns the raw built-in local prompt template for `name` without making
+  network calls.
+  """
+  @spec local_prompt_template(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def local_prompt_template(name) when is_binary(name) do
+    case fetch_local_prompt(name) do
+      {:ok, {_id, _prompt_name, _version, template}} -> {:ok, template}
+      {:error, _reason} = error -> error
+    end
+  end
+
+  @doc """
+  Compiles an arbitrary prompt `template` string with `variables`, validating
+  that every `{{variable}}` placeholder is supplied.
+  """
+  @spec compile_prompt_template(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
+  def compile_prompt_template(template, variables)
+      when is_binary(template) and is_map(variables) do
+    compile_prompt(template, variables)
   end
 
   @doc false
