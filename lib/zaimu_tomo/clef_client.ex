@@ -110,31 +110,58 @@ defmodule ZaimuTomo.ClefClient do
           String.t(),
           keyword()
         ) :: {:ok, TypeSafeClient.shadow_result()} | {:error, term()}
-  def verify_extraction(markdown, extracted_data, currency_hint, opts \\ [])
-
-  def verify_extraction(markdown, extracted_data, currency_hint, opts)
-      when is_binary(markdown) and is_binary(currency_hint) and is_list(opts) do
-    with {:ok, cfg} <- resolve_config(opts),
-         {:ok, %{state: state, questions: questions, field_by_question: field_by_question}} <-
-           TypeSafeClient.verification_payload(markdown, extracted_data, currency_hint),
-         payload = build_payload(cfg.body_model, state, questions),
-         {:ok, body} <- post_request(cfg, payload),
-         {:ok, probabilities} <- parse_probabilities(body, questions, field_by_question) do
-      model = response_model(body, cfg.body_model)
-      usage = normalize_usage(Map.get(body, "usage"))
-
-      {:ok,
-       TypeSafeClient.compose_shadow_result(
-         model,
-         probabilities,
-         cfg.review_threshold,
-         usage
-       )}
+  def verify_extraction(markdown, extracted_data, currency_hint, opts \\ []) do
+    case verify_extraction_with_meta(markdown, extracted_data, currency_hint, opts) do
+      {:ok, shadow} -> {:ok, shadow}
+      {:error, reason, _meta} -> {:error, reason}
     end
   end
 
-  def verify_extraction(_markdown, _extracted_data, _currency_hint, _opts),
-    do: {:error, :invalid_input}
+  @doc false
+  @spec verify_extraction_with_meta(
+          String.t(),
+          TypeSafeClient.extraction_payload(),
+          String.t(),
+          keyword()
+        ) ::
+          {:ok, TypeSafeClient.shadow_result()}
+          | {:error, term(), %{attempts: non_neg_integer()}}
+  def verify_extraction_with_meta(markdown, extracted_data, currency_hint, opts \\ [])
+
+  def verify_extraction_with_meta(markdown, extracted_data, currency_hint, opts)
+      when is_binary(markdown) and is_binary(currency_hint) and is_list(opts) do
+    with {:ok, cfg} <- tag_zero_attempts(resolve_config(opts)),
+         {:ok, %{state: state, questions: questions, field_by_question: field_by_question}} <-
+           tag_zero_attempts(
+             TypeSafeClient.verification_payload(markdown, extracted_data, currency_hint)
+           ),
+         payload = build_payload(cfg.body_model, state, questions),
+         {:ok, body, attempts} <- post_request(cfg, payload),
+         {:ok, probabilities} <-
+           tag_attempts(parse_probabilities(body, questions, field_by_question), attempts) do
+      model = response_model(body, cfg.body_model)
+      usage = normalize_usage(Map.get(body, "usage"))
+
+      shadow =
+        TypeSafeClient.compose_shadow_result(
+          model,
+          probabilities,
+          cfg.review_threshold,
+          usage
+        )
+
+      {:ok, if(attempts > 1, do: Map.put(shadow, "attempts", attempts), else: shadow)}
+    end
+  end
+
+  def verify_extraction_with_meta(_markdown, _extracted_data, _currency_hint, _opts),
+    do: {:error, :invalid_input, %{attempts: 0}}
+
+  defp tag_zero_attempts({:error, reason}), do: {:error, reason, %{attempts: 0}}
+  defp tag_zero_attempts(ok), do: ok
+
+  defp tag_attempts({:error, reason}, attempts), do: {:error, reason, %{attempts: attempts}}
+  defp tag_attempts(ok, _attempts), do: ok
 
   @doc """
   Formats a `{:cloudflare_error, codes}` reason as a stable, body-free class:
@@ -258,94 +285,82 @@ defmodule ZaimuTomo.ClefClient do
   # stops at the deadline, so the call ends near `total_timeout` whatever the
   # transport does. Task.async keeps `$callers`, so Req.Test stubs still apply.
   defp post_request(cfg, payload) do
-    url = "#{cfg.base_url}/accounts/#{URI.encode(cfg.account_id)}/ai/run/#{cfg.path_model}"
-    deadline_ms = System.monotonic_time(:millisecond) + cfg.total_timeout
+    ctx = %{
+      url: "#{cfg.base_url}/accounts/#{URI.encode(cfg.account_id)}/ai/run/#{cfg.path_model}",
+      cfg: cfg,
+      payload: payload,
+      deadline_ms: System.monotonic_time(:millisecond) + cfg.total_timeout,
+      counter: :atomics.new(1, [])
+    }
 
-    task = Task.async(fn -> run_attempts(url, cfg, payload, deadline_ms) end)
+    task = Task.async(fn -> run_attempts(ctx) end)
 
     case Task.yield(task, cfg.total_timeout) || Task.shutdown(task, :brutal_kill) do
-      {:ok, {:returned, result}} -> result
-      {:ok, {:raised, kind, reason, stacktrace}} -> :erlang.raise(kind, reason, stacktrace)
-      {:exit, reason} -> exit(reason)
-      nil -> {:error, :timeout}
+      {:ok, {:returned, {:ok, body}}} ->
+        {:ok, body, :atomics.get(ctx.counter, 1)}
+
+      {:ok, {:returned, {:error, reason}}} ->
+        {:error, reason, %{attempts: :atomics.get(ctx.counter, 1)}}
+
+      {:ok, {:raised, kind, reason, stacktrace}} ->
+        :erlang.raise(kind, reason, stacktrace)
+
+      {:exit, reason} ->
+        exit(reason)
+
+      nil ->
+        {:error, :timeout, %{attempts: :atomics.get(ctx.counter, 1)}}
     end
   end
 
   # A crash is re-raised in the caller with its stacktrace instead of reaching
   # the linked caller as an exit signal.
-  defp run_attempts(url, cfg, payload, deadline_ms) do
-    {:returned, do_post_with_budget(url, cfg, payload, 0, deadline_ms)}
+  defp run_attempts(ctx) do
+    {:returned, do_post_with_budget(ctx, 0)}
   catch
     kind, reason -> {:raised, kind, reason, __STACKTRACE__}
   end
 
-  defp do_post_with_budget(url, cfg, payload, attempt, deadline_ms) do
-    remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
+  defp do_post_with_budget(ctx, attempt) do
+    remaining_ms = ctx.deadline_ms - System.monotonic_time(:millisecond)
 
     if remaining_ms <= 0 do
       {:error, :timeout}
     else
       req_opts =
-        Keyword.merge(cfg.req_options,
-          json: payload,
-          headers: [{"authorization", "Bearer #{cfg.api_token}"}],
-          receive_timeout: min(cfg.receive_timeout, remaining_ms),
+        Keyword.merge(ctx.cfg.req_options,
+          json: ctx.payload,
+          headers: [{"authorization", "Bearer #{ctx.cfg.api_token}"}],
+          receive_timeout: min(ctx.cfg.receive_timeout, remaining_ms),
           # Fixed per config: Req starts a Finch pool for each distinct
           # connect_options, so the per-attempt remaining budget would leak pools.
-          connect_options: [timeout: cfg.total_timeout],
+          connect_options: [timeout: ctx.cfg.total_timeout],
           retry: false
         )
 
-      result = Req.post(url, req_opts)
-      maybe_retry_within_budget(result, url, cfg, payload, attempt, deadline_ms)
+      :atomics.add(ctx.counter, 1, 1)
+      result = Req.post(ctx.url, req_opts)
+      maybe_retry_within_budget(result, ctx, attempt)
     end
   end
 
-  defp maybe_retry_within_budget(result, url, cfg, payload, attempt, deadline_ms) do
-    if attempt < cfg.max_retries and retryable_result?(result) do
-      delay_ms = retry_delay_ms(result, attempt, cfg.retry_delay_ms)
-      remaining_ms = deadline_ms - System.monotonic_time(:millisecond)
-
-      retry_if_within_budget(
-        result,
-        url,
-        cfg,
-        payload,
-        attempt,
-        deadline_ms,
-        delay_ms,
-        remaining_ms
-      )
+  defp maybe_retry_within_budget(result, ctx, attempt) do
+    if attempt < ctx.cfg.max_retries and retryable_result?(result) do
+      delay_ms = retry_delay_ms(result, attempt, ctx.cfg.retry_delay_ms)
+      remaining_ms = ctx.deadline_ms - System.monotonic_time(:millisecond)
+      retry_if_within_budget(result, ctx, attempt, delay_ms, remaining_ms)
     else
       decode_response(result)
     end
   end
 
-  defp retry_if_within_budget(
-         _result,
-         url,
-         cfg,
-         payload,
-         attempt,
-         deadline_ms,
-         delay_ms,
-         remaining_ms
-       )
+  defp retry_if_within_budget(_result, ctx, attempt, delay_ms, remaining_ms)
        when delay_ms < remaining_ms do
     if delay_ms > 0, do: Process.sleep(delay_ms)
-    do_post_with_budget(url, cfg, payload, attempt + 1, deadline_ms)
+    do_post_with_budget(ctx, attempt + 1)
   end
 
-  defp retry_if_within_budget(
-         result,
-         _url,
-         _cfg,
-         _payload,
-         _attempt,
-         _deadline_ms,
-         _delay_ms,
-         _remaining_ms
-       ) do
+  defp retry_if_within_budget(result, _ctx, _attempt, _delay_ms, _remaining_ms) do
     decode_response(result)
   end
 

@@ -183,20 +183,65 @@ defmodule ZaimuTomo.Datasets.LangfuseReader do
   end
 
   defp summarize_observations(observations) do
-    by_name = Map.new(observations, fn obs -> {obs["name"], obs} end)
-    root = by_name["process-invoice"]
-    extraction = by_name["extract-invoice"]
-    verification = by_name["verify-extraction"]
-    shadow = by_name["typesafe-shadow-verification"]
+    grouped = Enum.group_by(observations, & &1["name"])
+    root = grouped |> Map.get("process-invoice", []) |> List.last()
+    extractions = grouped |> Map.get("extract-invoice", []) |> sort_observations()
+    verifications = grouped |> Map.get("verify-extraction", []) |> sort_observations()
+    shadow = grouped |> Map.get("typesafe-shadow-verification", []) |> List.last()
 
     %{
       "observation_count" => length(observations),
       "app_release" => root && get_in(root, ["metadata", "attributes.langfuse.release"]),
       "environment" => root && root["environment"],
-      "extraction" => extraction && generation_summary(extraction),
-      "verification" => verification && generation_summary(verification),
+      "extraction" => summarize_generations(extractions),
+      "verification" => summarize_generations(verifications),
       "typesafe_shadow" => shadow && span_summary(shadow)
     }
+  end
+
+  defp sort_observations(observations) do
+    observations
+    |> Enum.with_index()
+    |> Enum.sort_by(fn {obs, idx} -> {obs["startTime"] || "", idx} end)
+    |> Enum.map(&elem(&1, 0))
+  end
+
+  defp summarize_generations([]), do: nil
+  defp summarize_generations([single]), do: generation_summary(single)
+
+  defp summarize_generations([first | rest] = observations) do
+    summaries = Enum.map(observations, &generation_summary/1)
+    first_summary = generation_summary(first)
+    rest_summaries = Enum.map(rest, &generation_summary/1)
+    latest = List.last(summaries)
+
+    costs = Enum.map(summaries, & &1["cost"])
+    total_cost = sum_numeric(costs)
+    initial_cost = first_summary["cost"]
+    retry_cost = sum_numeric(Enum.map(rest_summaries, & &1["cost"]))
+    total_latency = sum_numeric(Enum.map(summaries, & &1["latency_s"]))
+
+    attempt_records =
+      Enum.map(summaries, fn s ->
+        %{"cost" => s["cost"], "usage" => s["usage"]}
+      end)
+
+    %{
+      "model" => latest["model"],
+      "prompt_name" => latest["prompt_name"],
+      "prompt_version" => latest["prompt_version"],
+      "latency_s" => total_latency,
+      "cost" => total_cost,
+      "initial_cost" => if(is_number(initial_cost), do: initial_cost),
+      "retry_cost" => retry_cost,
+      "finish_reason" => latest["finish_reason"],
+      "attempts" => length(observations),
+      "attempt_records" => attempt_records,
+      "usage" => sum_usages(Enum.map(summaries, & &1["usage"])),
+      "initial_usage" => first_summary["usage"],
+      "retry_usage" => sum_usages(Enum.map(rest_summaries, & &1["usage"]))
+    }
+    |> compact_map()
   end
 
   defp generation_summary(obs) do
@@ -220,6 +265,30 @@ defmodule ZaimuTomo.Datasets.LangfuseReader do
       "latency_s" => obs["latency"]
     }
     |> compact_map()
+  end
+
+  defp sum_numeric(values) do
+    nums = Enum.filter(values, &is_number/1)
+    if nums != [], do: Enum.sum(nums)
+  end
+
+  defp sum_usages(usages) do
+    valid = Enum.filter(usages, &is_map/1)
+
+    if valid == [] do
+      nil
+    else
+      %{
+        "input_tokens" => sum_numeric(Enum.map(valid, & &1["input_tokens"])),
+        "output_tokens" => sum_numeric(Enum.map(valid, & &1["output_tokens"])),
+        "total_tokens" => sum_numeric(Enum.map(valid, & &1["total_tokens"]))
+      }
+      |> compact_map()
+      |> case do
+        empty when map_size(empty) == 0 -> nil
+        non_empty -> non_empty
+      end
+    end
   end
 
   defp compact_usage(usage) when is_map(usage) do

@@ -18,9 +18,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   """
 
   alias ZaimuTomo.ClefClient
+  alias ZaimuTomo.Datasets.AutomationEconomics
+  alias ZaimuTomo.Datasets.CostModel
   alias ZaimuTomo.Datasets.DocumentSource
   alias ZaimuTomo.Datasets.Exporters
   alias ZaimuTomo.Datasets.Record
+  alias ZaimuTomo.Datasets.ThresholdPolicy
   alias ZaimuTomo.DecisionClient
   alias ZaimuTomo.DecisionSpec
   alias ZaimuTomo.Storage
@@ -63,7 +66,9 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           prompt_version: String.t(),
           recorded_threshold: float() | nil,
           verifier_status: String.t() | nil,
-          verifier_flagged?: boolean() | nil
+          verifier_flagged?: boolean() | nil,
+          extraction_meta: map(),
+          verifier_meta: map()
         }
 
   @type confusion_metrics :: %{
@@ -102,10 +107,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           recorded_thresholds: [float()],
           skipped: %{atom() => non_neg_integer()},
           replay: replay_summary() | nil,
+          cost_model: CostModel.config(),
           thresholds: [map()],
           verifier_baseline: map() | nil,
           recommended_threshold: float() | nil,
           focus_threshold: float() | nil,
+          focus_economics: AutomationEconomics.economics() | nil,
           per_field: [map()],
           missed_errors: [map()],
           false_positives: [map()]
@@ -134,7 +141,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       omit or pass `:all` / `"all"` to include all prompt versions.
     * `:thresholds` — optional list of candidate thresholds in `0.0..1.0`.
     * `:focus_threshold` — optional threshold in `0.0..1.0` used for per-field
-      metrics and FN/FP diagnostics (defaults to the best F2 threshold).
+      metrics and FN/FP diagnostics (defaults to the recommended threshold).
     * `:case_limit` — maximum FN and FP examples included in the report (default `15`).
     * `:replay` — when `true`, re-evaluates eligible records live via
       `ZaimuTomo.DecisionClient` before sweeping.
@@ -156,6 +163,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     * `:replay_fun` — optional 3-arity evaluator function used in tests instead
       of calling live decision providers.
     * `:output_json` — optional local file path to write the JSON report.
+    * Cost model options forwarded to `ZaimuTomo.Datasets.CostModel.parse_config/1`
+      (`:human_review_cost`, `:human_amend_cost`, `:human_hourly_rate`,
+      `:human_review_minutes`, `:escaped_error_cost`, `:ocr_cost_per_page`,
+      `:extraction_cost`, `:extraction_input_cost_per_1m`,
+      `:extraction_output_cost_per_1m`, `:extraction_retry_cost`,
+      `:verification_cost`, `:verification_input_cost_per_1m`,
+      `:verification_output_cost_per_1m`, `:model_pricing`, `:model_price`,
+      `:calibrate_by`, `:rank_by`, `:min_recall`, `:max_escaped_error_rate`).
   """
   @spec sweep(keyword()) :: {:ok, report()} | {:error, term()}
   def sweep(opts) when is_list(opts) do
@@ -191,6 +206,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
            normalize_case_limit(Keyword.get(opts, :case_limit, @default_case_limit)),
          {:ok, concurrency} <-
            normalize_concurrency(Keyword.get(opts, :concurrency, @default_replay_concurrency)),
+         {:ok, cost_model} <- CostModel.parse_config(opts),
          {:ok, replay} <- prepare_replay(prompt_version_filter, input_mode, opts) do
       {:ok,
        %{
@@ -203,6 +219,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          focus_override: focus_override,
          case_limit: case_limit,
          concurrency: concurrency,
+         cost_model: cost_model,
          replay: replay,
          opts: Keyword.put(opts, :input_mode, input_mode)
        }}
@@ -212,7 +229,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   @doc false
   def collect(records, plan) do
     with {:ok, rows, summary} <- maybe_replay_records(records, plan),
-         {samples, skipped, versions} =
+         {samples, failed_samples, skipped, versions} =
            extract_samples(
              rows,
              plan.splits_filter,
@@ -228,6 +245,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          prompt_version_filter: plan.prompt_version_filter,
          total_records: length(rows),
          samples: samples,
+         failed_samples: failed_samples,
          skipped: skipped,
          replay_summary: summary,
          document_skips:
@@ -235,6 +253,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
              do: Map.get(summary, :document_skips, %{}),
              else: document_skips(rows, plan.splits_filter)
            ),
+         cost_model: plan.cost_model,
          thresholds: maybe_include_threshold(plan.thresholds, plan.focus_override),
          focus_override: plan.focus_override,
          case_limit: plan.case_limit
@@ -253,6 +272,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         format_replay_line(report.replay),
         format_skip_line(report.skipped),
         format_sweep_table(report),
+        format_economics_table(report),
         format_per_field_table(report),
         format_diagnostics(report),
         format_recommendation(report)
@@ -281,8 +301,10 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "recorded_thresholds" => report.recorded_thresholds,
       "skipped" => Map.new(report.skipped, fn {k, v} -> {Atom.to_string(k), v} end),
       "replay" => serialize_replay(report.replay),
+      "cost_model" => CostModel.config_to_json(report.cost_model),
       "recommended_threshold" => report.recommended_threshold,
       "focus_threshold" => report.focus_threshold,
+      "focus_economics" => AutomationEconomics.to_json_map(report.focus_economics),
       "verifier_baseline" => serialize_verifier_baseline(report.verifier_baseline),
       "thresholds" => Enum.map(report.thresholds, &serialize_threshold_row/1),
       "per_field" => Enum.map(report.per_field, &serialize_field_row/1),
@@ -389,11 +411,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         row = put_record_shadow(record, nil) |> Map.put("decision_skip", to_string(reason))
         {row, {:doc_skipped, reason}}
 
+      {:error, reason, %{attempts: attempts}} ->
+        failed_replay(record, reason, plan, attempts)
+
       {:error, reason} ->
-        failed_replay(record, reason)
+        failed_replay(record, reason, plan, nil)
 
       :disabled ->
-        failed_replay(record, :disabled)
+        failed_replay(record, :disabled, plan, 0)
     end
   end
 
@@ -425,13 +450,35 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp unpack_replay_result({{:ok, {updated, outcome}}, _original}), do: {updated, outcome}
 
   defp unpack_replay_result({{:exit, reason}, original}),
-    do: failed_replay(Map.delete(original, "decision_skip"), reason)
+    do: failed_replay(Map.delete(original, "decision_skip"), reason, nil, nil)
 
-  defp failed_replay(original, reason) do
+  defp failed_replay(original, reason, plan, attempts) do
     error = format_replay_error(reason)
-    failed = %{"status" => "verification_failed", "error" => error}
+
+    failed =
+      %{"status" => "verification_failed", "error" => error}
+      |> maybe_put_failed_meta(plan, attempts)
+
     {put_record_shadow(original, failed), {:failed, error}}
   end
+
+  defp maybe_put_failed_meta(failed, plan, attempts) do
+    failed
+    |> maybe_put_field("attempts", if(is_integer(attempts) and attempts >= 0, do: attempts))
+    |> maybe_put_field(
+      "prompt_version",
+      plan && DecisionSpec.prompt_version(plan.input_mode)
+    )
+    |> maybe_put_field(
+      "provider",
+      plan && plan.opts[:provider] && to_string(plan.opts[:provider])
+    )
+    |> maybe_put_field("model", plan && plan.opts[:model])
+    |> maybe_put_field("input_mode", plan && to_string(plan.input_mode))
+  end
+
+  defp maybe_put_field(map, _key, nil), do: map
+  defp maybe_put_field(map, key, val), do: Map.put(map, key, val)
 
   defp summarize_replay(results, save_path) do
     succeeded = Enum.count(results, &(elem(&1, 1) == :ok))
@@ -579,14 +626,21 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   # --- Report assembly ---
 
   @doc false
-  def calibrate(samples, thresholds) do
-    rows = Enum.map(thresholds, &evaluate_threshold(samples, &1))
-    choose_recommended_threshold(rows, Enum.count(samples, & &1.has_error?))
+  def calibrate(
+        samples,
+        thresholds,
+        cost_model \\ CostModel.default_config(),
+        opts \\ []
+      ) do
+    rows = Enum.map(thresholds, &evaluate_threshold(samples, &1, cost_model, opts))
+    choose_recommended_threshold(rows, Enum.count(samples, & &1.has_error?), cost_model)
   end
 
   @doc false
-  def score(samples, threshold) do
-    row = evaluate_threshold(samples, threshold)
+  def score(samples, threshold, cost_model \\ CostModel.default_config(), opts \\ []) do
+    row = evaluate_threshold(samples, threshold, cost_model, opts)
+    econ_samples = Keyword.get(opts, :econ_samples, samples)
+    failed_samples = Keyword.get(opts, :failed_samples, [])
 
     row
     |> Map.drop([:threshold, :verifier_agreement, :verifier_compared])
@@ -594,7 +648,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       evaluated_count: length(samples),
       positive_count: row.tp + row.fn_count,
       negative_count: row.tn + row.fp,
-      verifier_baseline: evaluate_verifier_baseline(samples)
+      verifier_baseline:
+        evaluate_verifier_baseline(samples, econ_samples ++ failed_samples, cost_model)
     })
   end
 
@@ -604,18 +659,32 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          prompt_version_filter: prompt_version_filter,
          total_records: total_records,
          samples: samples,
+         failed_samples: failed_samples,
          skipped: skipped,
          replay_summary: replay_summary,
+         cost_model: cost_model,
          thresholds: thresholds,
          focus_override: focus_override,
          case_limit: case_limit
        }) do
     positive_count = Enum.count(samples, & &1.has_error?)
     negative_count = length(samples) - positive_count
-    threshold_rows = Enum.map(thresholds, &evaluate_threshold(samples, &1))
-    verifier_baseline = evaluate_verifier_baseline(samples)
-    recommended = choose_recommended_threshold(threshold_rows, positive_count)
+    econ_opts = [failed_samples: failed_samples]
+
+    threshold_rows =
+      Enum.map(thresholds, &evaluate_threshold(samples, &1, cost_model, econ_opts))
+
+    verifier_baseline =
+      evaluate_verifier_baseline(samples, samples ++ failed_samples, cost_model)
+
+    recommended = choose_recommended_threshold(threshold_rows, positive_count, cost_model)
     focus = focus_override || recommended || default_focus_threshold(thresholds)
+
+    focus_economics =
+      case Enum.find(threshold_rows, &(not is_nil(focus) and abs(&1.threshold - focus) < 1.0e-9)) do
+        %{economics: econ} -> econ
+        _other -> nil
+      end
 
     %{
       source: source,
@@ -645,17 +714,19 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         |> Enum.sort(),
       skipped: skipped,
       replay: replay_summary,
+      cost_model: cost_model,
       thresholds: threshold_rows,
       verifier_baseline: verifier_baseline,
       recommended_threshold: recommended,
       focus_threshold: focus,
+      focus_economics: focus_economics,
       per_field: evaluate_per_field(samples, focus),
       missed_errors: diagnostic_missed_errors(samples, focus, case_limit),
       false_positives: diagnostic_false_positives(samples, focus, case_limit)
     }
   end
 
-  defp evaluate_threshold(samples, threshold) do
+  defp evaluate_threshold(samples, threshold, cost_model, econ_opts) do
     counts =
       Enum.reduce(samples, %{tp: 0, fn_count: 0, fp: 0, tn: 0, agree: 0, compared: 0}, fn sample,
                                                                                           acc ->
@@ -665,15 +736,18 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       end)
 
     metrics = compute_metrics(counts.tp, counts.fn_count, counts.fp, counts.tn)
+    econ_samples = Keyword.get(econ_opts, :econ_samples, samples)
 
     Map.merge(metrics, %{
       threshold: threshold,
       verifier_agreement: safe_div(counts.agree, counts.compared),
-      verifier_compared: counts.compared
+      verifier_compared: counts.compared,
+      economics:
+        AutomationEconomics.evaluate_decision(econ_samples, threshold, cost_model, econ_opts)
     })
   end
 
-  defp evaluate_verifier_baseline(samples) do
+  defp evaluate_verifier_baseline(samples, econ_population, cost_model) do
     with_verifier = Enum.reject(samples, &is_nil(&1.verifier_flagged?))
 
     case with_verifier do
@@ -688,7 +762,10 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
         counts
         |> then(&compute_metrics(&1.tp, &1.fn_count, &1.fp, &1.tn))
-        |> Map.put(:evaluated_count, length(rows))
+        |> Map.merge(%{
+          evaluated_count: length(rows),
+          economics: AutomationEconomics.evaluate_verifier_baseline(econ_population, cost_model)
+        })
     end
   end
 
@@ -734,20 +811,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     if denom == 0.0, do: 0.0, else: (1.0 + beta_sq) * precision * recall / denom
   end
 
-  defp choose_recommended_threshold(_rows, 0), do: nil
-  defp choose_recommended_threshold([], _positive_count), do: nil
-
-  defp choose_recommended_threshold(rows, _positive_count) do
-    rows
-    |> Enum.max_by(fn row ->
-      {
-        row.f2 || -1.0,
-        row.recall || -1.0,
-        -(row.fpr || 1.0),
-        row.threshold
-      }
-    end)
-    |> Map.fetch!(:threshold)
+  defp choose_recommended_threshold(rows, positive_count, cost_model) do
+    ThresholdPolicy.choose_threshold(rows, positive_count, cost_model)
   end
 
   defp default_focus_threshold([]), do: nil
@@ -890,23 +955,29 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       no_field_probabilities: 0
     }
 
-    {rev_samples, skipped, available_set} =
-      Enum.reduce(records, {[], initial_skipped, MapSet.new()}, fn record,
-                                                                   {acc, skip_acc, seen} ->
+    {rev_samples, rev_failed, skipped, available_set} =
+      Enum.reduce(records, {[], [], initial_skipped, MapSet.new()}, fn record,
+                                                                       {acc, failed_acc, skip_acc,
+                                                                        seen} ->
         case extract_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
           {:ok, sample} ->
-            {[sample | acc], skip_acc, MapSet.put(seen, sample.prompt_version)}
+            {[sample | acc], failed_acc, skip_acc, MapSet.put(seen, sample.prompt_version)}
+
+          {:failed, failed_sample} ->
+            {acc, [failed_sample | failed_acc], Map.update!(skip_acc, :jev_failed, &(&1 + 1)),
+             seen}
 
           {:skip, {:prompt_version_filtered, version}} ->
-            {acc, Map.update!(skip_acc, :prompt_version_filtered, &(&1 + 1)),
+            {acc, failed_acc, Map.update!(skip_acc, :prompt_version_filtered, &(&1 + 1)),
              MapSet.put(seen, version)}
 
           {:skip, reason} ->
-            {acc, Map.update!(skip_acc, reason, &(&1 + 1)), seen}
+            {acc, failed_acc, Map.update!(skip_acc, reason, &(&1 + 1)), seen}
         end
       end)
 
-    {Enum.reverse(rev_samples), skipped, available_set |> MapSet.to_list() |> Enum.sort()}
+    {Enum.reverse(rev_samples), Enum.reverse(rev_failed), skipped,
+     available_set |> MapSet.to_list() |> Enum.sort()}
   end
 
   defp check_prompt_version_matches([], %{prompt_version_filtered: n}, filter, available)
@@ -935,22 +1006,20 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp extract_eval_sample(record, splits_filter, prompt_version_filter, include_ocr_unfaithful?) do
     split = record["split"] || "unknown"
+    shadow = record["baseline_jev"]
+    verifier = record["baseline_verifier"]
 
     with :ok <- check_split(split, splits_filter),
          :ok <- check_ocr_faithful(record["ocr_faithful"], include_ocr_unfaithful?),
-         {:ok, expected_issues} <- eval_expected_issues(record),
-         {:ok, shadow_info} <- parse_shadow(record["baseline_jev"]),
-         :ok <- check_prompt_version(shadow_info.prompt_version, prompt_version_filter) do
-      verifier = record["baseline_verifier"]
-
-      {:ok,
-       build_sample(
-         record["document_id"],
-         split,
-         expected_issues,
-         shadow_info,
-         verifier
-       )}
+         {:ok, expected_issues} <- eval_expected_issues(record) do
+      extract_scored_or_failed(
+        record,
+        split,
+        expected_issues,
+        shadow,
+        verifier,
+        prompt_version_filter
+      )
     end
   end
 
@@ -969,28 +1038,52 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
              get_in(record, ["label", "ocr_faithful"]),
              include_ocr_unfaithful?
            ),
-         {:ok, latest_run, candidate} <- latest_candidate(record),
-         {:ok, shadow_info} <- parse_shadow(latest_run["typesafe_shadow"]),
-         :ok <- check_prompt_version(shadow_info.prompt_version, prompt_version_filter) do
+         {:ok, latest_run, candidate} <- latest_candidate(record) do
       gt = get_in(record, ["ground_truth", "extracted_faithful"])
       expected_issues = Exporters.diff_fields(candidate, gt, record)
 
-      {:ok,
-       build_sample(
-         record["document_id"],
-         split,
-         expected_issues,
-         shadow_info,
-         latest_run["verification"]
-       )}
+      extract_scored_or_failed(
+        record,
+        split,
+        expected_issues,
+        latest_run["typesafe_shadow"],
+        latest_run["verification"],
+        prompt_version_filter
+      )
     end
   end
 
-  defp build_sample(document_id, split, expected_issues, shadow_info, verifier) do
+  defp extract_scored_or_failed(
+         record,
+         split,
+         expected_issues,
+         shadow,
+         verifier,
+         prompt_version_filter
+       ) do
+    case parse_shadow(shadow) do
+      {:ok, shadow_info} ->
+        with :ok <- check_prompt_version(shadow_info.prompt_version, prompt_version_filter) do
+          {:ok, build_sample(record, split, expected_issues, shadow_info, verifier)}
+        end
+
+      {:skip, :jev_failed} ->
+        version = normalize_shadow_prompt_version(shadow["prompt_version"])
+
+        with :ok <- check_prompt_version(version, prompt_version_filter) do
+          {:failed, build_failed_sample(record, split, expected_issues, shadow, verifier)}
+        end
+
+      skip ->
+        skip
+    end
+  end
+
+  defp build_sample(record, split, expected_issues, shadow_info, verifier) do
     verifier_status = is_map(verifier) && verifier["status"]
 
     %{
-      document_id: document_id,
+      document_id: record["document_id"],
       split: split,
       expected_issues: expected_issues,
       has_error?: expected_issues != [],
@@ -1001,7 +1094,26 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       prompt_version: shadow_info.prompt_version,
       recorded_threshold: shadow_info.recorded_threshold,
       verifier_status: verifier_status,
-      verifier_flagged?: verifier_flagged(verifier_status)
+      verifier_flagged?: verifier_flagged(verifier_status),
+      extraction_meta: AutomationEconomics.extract_extraction_meta(record),
+      verifier_meta: AutomationEconomics.extract_verifier_meta(verifier)
+    }
+  end
+
+  defp build_failed_sample(record, split, expected_issues, shadow, verifier) do
+    verifier_status = is_map(verifier) && verifier["status"]
+
+    %{
+      document_id: record["document_id"],
+      split: split,
+      expected_issues: expected_issues,
+      has_error?: expected_issues != [],
+      shadow: shadow || %{},
+      jev_model: is_map(shadow) && shadow["model"],
+      verifier_status: verifier_status,
+      verifier_flagged?: verifier_flagged(verifier_status),
+      extraction_meta: AutomationEconomics.extract_extraction_meta(record),
+      verifier_meta: AutomationEconomics.extract_verifier_meta(verifier)
     }
   end
 
@@ -1473,6 +1585,74 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     |> Enum.join(" | ")
   end
 
+  defp format_economics_table(%{evaluated_count: 0}), do: nil
+
+  defp format_economics_table(report) do
+    escaped? = report.cost_model.escaped_error_cost > 0.0
+
+    header =
+      if escaped? do
+        "  Thresh  |   Auto  |  Auto%  | Esc |   Ext $  |  Verif $ |  Retry $ | Review $ |   Esc $  |  Total $ |   $/Inv  |  $/Auto  | Priced"
+      else
+        "  Thresh  |   Auto  |  Auto%  | Esc |   Ext $  |  Verif $ |  Retry $ | Review $ |  Total $ |   $/Inv  |  $/Auto  | Priced"
+      end
+
+    sep = String.duplicate("-", String.length(header))
+
+    rows =
+      Enum.map(report.thresholds, fn row ->
+        marker = threshold_marker(row.threshold, report.recommended_threshold)
+
+        "#{marker} #{pad_left(format_prob(row.threshold), 6)}  | " <>
+          format_econ_columns(row.economics, escaped?)
+      end)
+
+    verifier_lines =
+      case report.verifier_baseline do
+        %{economics: %{} = econ} ->
+          [sep, "  LLM Ver | " <> format_econ_columns(econ, escaped?)]
+
+        _other ->
+          []
+      end
+
+    title =
+      "Automation economics (#{CostModel.format_assumptions(report.cost_model)}):"
+
+    ([title, header, sep] ++ rows ++ verifier_lines)
+    |> Enum.join("\n")
+  end
+
+  defp format_econ_columns(econ, escaped?) do
+    base = [
+      pad_left("#{econ.correctly_automated_count}/#{econ.invoice_count}", 7),
+      pad_left(format_pct(econ.correctly_automated_rate), 7),
+      pad_int(econ.escaped_error_count, 3),
+      pad_left(format_usd(econ.extraction_cost), 8),
+      pad_left(format_usd(econ.verification_cost), 8),
+      pad_left(format_usd(econ.retry_cost), 8),
+      pad_left(format_usd(econ.human_review_cost), 8)
+    ]
+
+    esc_col = if escaped?, do: [pad_left(format_usd(econ.escaped_error_cost), 8)], else: []
+
+    cpa_label =
+      cond do
+        not econ.pricing_complete? -> "unpriced"
+        is_nil(econ.cost_per_correctly_automated) -> "n/a"
+        true -> format_usd(econ.cost_per_correctly_automated)
+      end
+
+    tail = [
+      pad_left(format_usd(econ.total_cost), 8),
+      pad_left(format_usd_or_na(econ.cost_per_invoice), 8),
+      pad_left(cpa_label, 8),
+      AutomationEconomics.format_coverage(econ)
+    ]
+
+    Enum.join(base ++ esc_col ++ tail, " | ")
+  end
+
   defp format_per_field_table(%{per_field: []}), do: nil
 
   defp format_per_field_table(report) do
@@ -1562,16 +1742,29 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     Enum.join([base | tips], "\n")
   end
 
+  defp format_recommendation(%{recommended_threshold: nil} = report) do
+    base = "Recommendation: no candidate threshold satisfied the active calibration constraints."
+    tips = [mixed_prompt_version_tip(report)] |> Enum.reject(&is_nil/1)
+    Enum.join([base | tips], "\n")
+  end
+
   defp format_recommendation(report) do
     best =
       Enum.find(report.thresholds, fn row ->
         abs(row.threshold - report.recommended_threshold) < 1.0e-9
       end)
 
+    objective =
+      if report.cost_model.calibrate_by == :cost, do: "min $/Auto", else: "best F2"
+
+    econ = best.economics
+
     base =
-      "Recommended threshold (best F2): #{format_prob(best.threshold)} " <>
+      "Recommended threshold (#{objective}): #{format_prob(best.threshold)} " <>
         "(Recall #{format_pct(best.recall)}, Precision #{format_pct(best.precision)}, " <>
-        "FPR #{format_pct(best.fpr)}, Review rate #{format_pct(best.review_rate)})"
+        "FPR #{format_pct(best.fpr)}, Review rate #{format_pct(best.review_rate)}, " <>
+        "Auto #{format_pct(econ.correctly_automated_rate)}, " <>
+        "$/Auto #{format_usd_or_na(econ.cost_per_correctly_automated)})"
 
     tips =
       [
@@ -1635,7 +1828,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "fpr" => baseline.fpr,
       "f1" => baseline.f1,
       "f2" => baseline.f2,
-      "review_rate" => baseline.review_rate
+      "review_rate" => baseline.review_rate,
+      "economics" => AutomationEconomics.to_json_map(baseline.economics)
     }
   end
 
@@ -1653,7 +1847,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "f2" => row.f2,
       "review_rate" => row.review_rate,
       "verifier_agreement" => row.verifier_agreement,
-      "verifier_compared" => row.verifier_compared
+      "verifier_compared" => row.verifier_compared,
+      "economics" => AutomationEconomics.to_json_map(row.economics)
     }
   end
 
@@ -1710,6 +1905,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp format_pct(nil), do: "n/a"
   defp format_pct(val), do: :erlang.float_to_binary(val * 100.0, decimals: 1) <> "%"
+
+  defp format_usd(val) when is_number(val),
+    do: "$" <> :erlang.float_to_binary(val / 1, decimals: 4)
+
+  defp format_usd_or_na(nil), do: "n/a"
+  defp format_usd_or_na(val), do: format_usd(val)
 
   defp pad_int(val, width), do: val |> Integer.to_string() |> pad_left(width)
   defp pad_left(str, width), do: String.pad_leading(str, width)

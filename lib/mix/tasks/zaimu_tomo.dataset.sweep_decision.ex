@@ -6,12 +6,20 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepDecision do
   Supports three workflows:
 
     * **Compare saved replays (`--compare`)** with leak-free `train+validation`
-      F2 calibration evaluated on held-out `test` (or pinned `@threshold`):
+      F2 (or `--calibrate-by cost`) calibration evaluated on held-out `test`
+      (or pinned `@threshold`), including end-to-end **cost per correctly
+      automated invoice** across extraction, verification, retries, and human
+      review:
 
           mix zaimu_tomo.dataset.sweep_decision \\
             --compare Jev=tmp/jev.jsonl \\
             --compare Clef2=tmp/clef2.jsonl \\
             --compare GeminiPDF=tmp/gemini_pdf.jsonl \\
+            --human-review-cost 1.50 \\
+            --ocr-cost-per-page 0.001 \\
+            --model-price Clef2=0.0003 \\
+            --model-price prod_verifier=0.50/1.50 \\
+            --rank-by cost \\
             --output-json tmp/decision_compare.json
 
     * **Execute and compare specs (`--specs`)** in one command:
