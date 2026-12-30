@@ -120,7 +120,12 @@ defmodule ZaimuTomo.LLMClient do
       invoice_number: [type: @nullable_string, required: false],
       currency: [type: :string, required: true],
       reason_for_payment: [type: @nullable_string, required: false],
-      issuer: [type: :string, required: true]
+      issuer: [
+        type: :string,
+        required: true,
+        doc:
+          "Issuing company or merchant name only, without street address, postal code, city, or contact details"
+      ]
     ]
 
     case Langfuse.fetch_prompt("extract-invoice", %{

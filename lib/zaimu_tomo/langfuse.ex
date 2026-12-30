@@ -310,6 +310,7 @@ defmodule ZaimuTomo.Langfuse do
       - If the total line has no amount, use the sum of the line items' incl.-VAT amounts.
       - currency: ISO 4217 code. If several currencies appear, choose {{currency_hint}} when present, otherwise the currency of the grand total.
       - invoice_date: ISO 8601 YYYY-MM-DD.
+      - issuer: the issuing company or merchant name only, as printed (e.g. "Swisscom (Suisse) SA", "Anthropic, PBC"). Exclude street address, postal code, city, country, VAT/UID, phone, email, and IBAN.
       - reason_for_payment: a short phrase copied or condensed from the item descriptions. Use null if there is none. Never invent one.
 
       OCR Text:
