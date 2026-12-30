@@ -147,6 +147,7 @@ jobs:
           IS_DRAFT: ${{ steps.pr.outputs.is_draft }}
           CI_CONCL: ${{ steps.pr.outputs.ci_conclusion }}
           GATE_MODE: ${{ steps.pr.outputs.gate_mode }}
+          HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         run: |
           if [ "$IS_FORK" = "true" ]; then
             TIER="hard_hitl"; REASON="fork_pr"; MSG="Fork pull requests always require explicit maintainer review and never access repository secrets."
@@ -169,8 +170,11 @@ jobs:
               "3. Select **pr-hitl-approval**, optionally add a comment, then click **Approve and deploy**, or **Reject** to keep the PR blocked." \
               "" "Approving records your review on the run and lets the \`PR Gate\` check pass; it does not deploy or ship any code.")
           fi
+          META_JSON=$(jq -cn --arg mode "$GATE_MODE" --arg tier "$TIER" --arg r "$REASON" --arg sha "$HEAD_SHA" \
+            '{v:1,gate_mode:$mode,decision:"hitl_required",tier:$tier,reasons:[$r],zones:[],hard_hitl_zones:[],prod_files:null,prod_lines:null,test_files:null,test_lines_deleted:null,cross_contexts:null,transitive_dependents:null,diff_complete:null,head_sha:(if ($sha | test("^[0-9a-fA-F]{40}$")) then ($sha | ascii_downcase) else null end),jev:null,rubric:null}' \
+            | sed 's/</\\u003c/g; s/>/\\u003e/g')
           jq -n --arg tier "$TIER" --arg r "$REASON" '{decision:"hitl_required",tier:$tier,needs_rubric:false,reasons:[$r]}' > /tmp/pr_gate.json
-          printf '<!-- zaimu-tomo-pr-gate -->\n### PR Gate — **%s** (`%s`)\n\n**Reasons:** `%s`\n\n%s\n\n#### Next step\n%s\n' "$BADGE" "$TIER" "$REASON" "$MSG" "$NEXT" > /tmp/pr_gate.md
+          printf '<!-- zaimu-tomo-pr-gate -->\n### PR Gate — **%s** (`%s`)\n\n**Reasons:** `%s`\n\n%s\n\n#### Next step\n%s\n\n<!-- zaimu-tomo-pr-gate-meta:%s -->\n' "$BADGE" "$TIER" "$REASON" "$MSG" "$NEXT" "$META_JSON" > /tmp/pr_gate.md
 
       - name: Check out trusted default branch evaluator
         if: steps.pr.outputs.skip_pr != 'true' && steps.pr.outputs.should_evaluate == 'true'
@@ -195,7 +199,7 @@ jobs:
           # A stacked base can stay fixed while the trusted evaluator or its dependencies change.
           MODEL_HASH=$(printf '%s\0' "$TYPESAFE_URL" "$TYPESAFE_MODEL" "$RUBRIC_LLM_BASE_URL" "$RUBRIC_LLM_MODEL" "$RUBRIC_LLM_MAX_DIFF_CHARS" "$RUBRIC_LLM_MAX_OUTPUT_TOKENS" | sha256sum | cut -d' ' -f1)
           # The cached Markdown carries mode-specific next steps, so the mode is part of the key.
-          PREFIX="pr-gate-verdict-v3-$(git rev-parse 'HEAD^{tree}')-${INPUT_META_SHA}-${MODEL_HASH}-${GATE_MODE}-"
+          PREFIX="pr-gate-verdict-v4-$(git rev-parse 'HEAD^{tree}')-${INPUT_META_SHA}-${MODEL_HASH}-${GATE_MODE}-"
           # Caches are immutable. Restore the newest exact-input prefix, save each refresh separately.
           printf 'prefix=%s\nkey=%s%s-%s\n' "$PREFIX" "$PREFIX" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 

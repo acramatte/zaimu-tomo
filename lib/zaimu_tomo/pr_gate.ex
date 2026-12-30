@@ -32,7 +32,11 @@ defmodule ZaimuTomo.PrGate do
     Map.put(
       verdict,
       :markdown,
-      Policy.render_markdown(verdict, Keyword.get(opts, :gate_mode, :shadow))
+      Policy.render_markdown(
+        verdict,
+        Keyword.get(opts, :gate_mode, :shadow),
+        head_sha: opts[:head_sha]
+      )
     )
   end
 
@@ -52,7 +56,32 @@ defmodule ZaimuTomo.PrGate do
           is_fork: Keyword.get(opts, :fork, false)
         })
 
-      {:ok, evaluate_pr(pr_input, Keyword.merge(opts, repo_root: repo_root, base: base))}
+      head_sha = opts[:head_sha] || resolve_head_sha(repo_root, head)
+
+      {:ok,
+       evaluate_pr(
+         pr_input,
+         Keyword.merge(opts, repo_root: repo_root, base: base, head_sha: head_sha)
+       )}
+    end
+  end
+
+  defp resolve_head_sha(repo_root, head) do
+    case System.cmd(
+           "git",
+           [
+             "--no-pager",
+             "-c",
+             "core.hooksPath=/dev/null",
+             "rev-parse",
+             "--verify",
+             "#{head}^{commit}"
+           ],
+           cd: repo_root,
+           stderr_to_stdout: true
+         ) do
+      {out, 0} -> String.trim(out)
+      _ -> nil
     end
   end
 
