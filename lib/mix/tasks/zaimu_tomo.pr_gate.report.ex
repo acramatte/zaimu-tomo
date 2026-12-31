@@ -48,10 +48,11 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate.Report do
 
   defp execute(opts) do
     repo_root = Keyword.get(opts, :repo_root, ".")
-    reverts = OutcomeReport.detect_reverts(repo_root)
 
     case load_prs(opts, repo_root) do
-      {:ok, prs} ->
+      {:ok, prs, target_repo} ->
+        reverts = OutcomeReport.detect_reverts_for_repo(repo_root, target_repo)
+
         report =
           OutcomeReport.analyze(prs,
             reverts: reverts,
@@ -76,14 +77,16 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate.Report do
     if present?(opts[:input_json]) do
       with {:ok, raw} <- File.read(opts[:input_json]),
            {:ok, data} when is_list(data) <- Jason.decode(raw) do
-        {:ok, data}
+        {:ok, data, opts[:repo]}
       else
         {:ok, _other} -> {:error, :input_json_must_be_array}
         {:error, reason} -> {:error, reason}
       end
     else
-      with {:ok, repo} <- resolve_repo(opts[:repo], repo_root) do
-        OutcomeReport.fetch_github_prs(repo, limit: Keyword.get(opts, :limit, 50))
+      with {:ok, repo} <- resolve_repo(opts[:repo], repo_root),
+           {:ok, prs} <-
+             OutcomeReport.fetch_github_prs(repo, limit: Keyword.get(opts, :limit, 50)) do
+        {:ok, prs, repo}
       end
     end
   end
