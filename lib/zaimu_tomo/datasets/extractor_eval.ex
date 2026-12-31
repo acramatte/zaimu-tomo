@@ -19,6 +19,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   @replay_record_type "extractor_eval_v1"
   @default_concurrency 4
   @max_concurrency 16
+  @default_runs 1
+  @max_runs 10
   @default_case_limit Scoring.default_case_limit()
   @default_currency_hint "CHF"
   @task_timeout_padding_ms 10_000
@@ -34,6 +36,14 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   @doc false
   @spec max_concurrency() :: pos_integer()
   def max_concurrency, do: @max_concurrency
+
+  @doc false
+  @spec default_runs() :: pos_integer()
+  def default_runs, do: @default_runs
+
+  @doc false
+  @spec max_runs() :: pos_integer()
+  def max_runs, do: @max_runs
 
   @doc false
   @spec default_case_limit() :: non_neg_integer()
@@ -135,13 +145,14 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     save = if replay?, do: opts[:save_replay]
     concurrency = Keyword.get(opts, :concurrency, @default_concurrency)
     limit = Keyword.get(opts, :case_limit, @default_case_limit)
+    runs = Keyword.get(opts, :runs, @default_runs)
 
     with {:ok, splits} <- normalize_splits(opts[:splits]),
-         :ok <- validate_limits(concurrency, limit),
+         :ok <- validate_limits(concurrency, limit, runs, replay?),
          :ok <- check_alias(:save_replay, save, [opts[:input]]),
          :ok <- check_alias(:output_json, opts[:output_json], [save, opts[:input]]),
          :ok <- check_writable_path(opts[:output_json], true),
-         {:ok, replay} <- prepare_replay(replay?, opts) do
+         {:ok, replay} <- prepare_replay(replay?, runs, opts) do
       {:ok,
        %{
          splits_filter: splits,
@@ -149,15 +160,18 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
          include_ocr_unfaithful?: opts[:include_ocr_unfaithful] == true,
          concurrency: concurrency,
          case_limit: limit,
+         runs: runs,
          replay: replay
        }}
     end
   end
 
-  defp validate_limits(concurrency, limit) do
+  defp validate_limits(concurrency, limit, runs, replay?) do
     cond do
       concurrency not in 1..@max_concurrency -> {:error, {:invalid_concurrency, concurrency}}
       not is_integer(limit) or limit < 0 -> {:error, {:invalid_case_limit, limit}}
+      runs not in 1..@max_runs -> {:error, {:invalid_runs, runs}}
+      runs > 1 and not replay? -> {:error, :runs_requires_replay}
       true -> :ok
     end
   end
@@ -189,14 +203,15 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp compare_entry_path(%{path: path}) when is_binary(path), do: path
   defp compare_entry_path(_other), do: nil
 
-  defp prepare_replay(false, _opts), do: {:ok, nil}
+  defp prepare_replay(false, _runs, _opts), do: {:ok, nil}
 
-  defp prepare_replay(true, opts) do
+  defp prepare_replay(true, runs, opts) do
     with :ok <- check_writable_path(opts[:save_replay], opts[:overwrite] == true),
          {:ok, label, template} <- resolve_prompt(opts),
          {:ok, runner} <- resolve_replay_runner(opts) do
       {:ok,
        Map.merge(runner, %{
+         runs: runs,
          prompt_label: label,
          prompt_template: template,
          prompt_sha256: Fingerprint.sha256(template),
@@ -374,8 +389,10 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp run_samples(samples, nil, _concurrency), do: {samples, nil}
 
   defp run_samples(candidates, cfg, concurrency) do
+    work_items = expand_run_candidates(candidates, cfg.runs)
+
     samples =
-      candidates
+      work_items
       |> Task.async_stream(&execute_replay(&1, cfg),
         max_concurrency: concurrency,
         timeout: cfg.task_timeout_ms,
@@ -399,6 +416,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
       model: cfg.model,
       prompt_label: cfg.prompt_label,
       prompt_sha256: cfg.prompt_sha256,
+      runs: cfg.runs,
       attempted: length(samples),
       succeeded: succeeded,
       failed: length(samples) - succeeded,
@@ -406,6 +424,14 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     }
 
     {samples, summary}
+  end
+
+  defp expand_run_candidates(candidates, 1), do: candidates
+
+  defp expand_run_candidates(candidates, runs) do
+    for run <- 1..runs, {sample, markdown, hint} <- candidates do
+      {Map.put(sample, "run", run), markdown, hint}
+    end
   end
 
   defp execute_replay({sample, markdown, hint}, cfg) do
@@ -483,19 +509,17 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp load_compare_entry(%{label: label, records: records} = entry, plan)
        when is_binary(label) and is_list(records) do
     {samples, _skipped} = collect_samples(records, plan)
-    by_id = Map.new(samples, &{&1["document_id"], &1})
 
-    if Map.has_key?(by_id, nil) or map_size(by_id) != length(samples) do
-      {:error, {:invalid_document_ids, label}}
-    else
+    with {:ok, by_id, run_count} <- index_compare_samples(samples, label) do
       scores = Enum.map(samples, &Scoring.score_sample/1)
 
       {:ok,
        %{
          label: label,
          source: Map.get(entry, :source, "in-memory"),
+         runs: run_count,
          samples: by_id,
-         scores: Map.new(scores, &{&1.document_id, &1}),
+         scores_by_id: Enum.group_by(scores, & &1.document_id),
          pre_intersection_count: length(scores),
          pre_intersection_failed: Enum.count(scores, &(&1.status != "ok"))
        }}
@@ -503,6 +527,51 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   end
 
   defp load_compare_entry(other, _plan), do: {:error, {:invalid_compare_entry, other}}
+
+  defp index_compare_samples([], _label), do: {:ok, %{}, 1}
+
+  defp index_compare_samples(samples, label) do
+    by_run = samples |> Enum.group_by(&(&1["run"] || 1)) |> Enum.sort_by(&elem(&1, 0))
+
+    with {:ok, indexed_runs} <- map_ok(by_run, &index_single_run_samples(&1, label)),
+         :ok <- validate_entry_run_cohorts(indexed_runs, label) do
+      {:ok, hd(indexed_runs), length(indexed_runs)}
+    end
+  end
+
+  defp index_single_run_samples({_run, run_samples}, label) do
+    by_id = Map.new(run_samples, &{&1["document_id"], &1})
+
+    if Map.has_key?(by_id, nil) or map_size(by_id) != length(run_samples),
+      do: {:error, {:invalid_document_ids, label}},
+      else: {:ok, by_id}
+  end
+
+  defp validate_entry_run_cohorts([_single], _label), do: :ok
+
+  defp validate_entry_run_cohorts([first | rest], label) do
+    ids = Map.keys(first) |> MapSet.new()
+
+    cond do
+      not Enum.all?(rest, &(Map.keys(&1) |> MapSet.new() == ids)) ->
+        {:error, {:inconsistent_run_cohorts, label}}
+
+      not runs_consistent_truth?(first, rest) ->
+        {:error, :inconsistent_ground_truth}
+
+      true ->
+        :ok
+    end
+  end
+
+  defp runs_consistent_truth?(first, rest) do
+    Enum.all?(first, fn {id, base} ->
+      Enum.all?(rest, fn run_map ->
+        row = run_map[id]
+        row["split"] == base["split"] and row["ground_truth"] == base["ground_truth"]
+      end)
+    end)
+  end
 
   defp validate_unique_labels(entries) do
     if length(Enum.uniq_by(entries, & &1.label)) == length(entries),
@@ -545,8 +614,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     comparisons =
       for candidate <- others do
         entry = summarize_entry(candidate, baseline, ids, plan.case_limit)
-        improved = changed_cases(ids, baseline.scores, candidate.scores)
-        regressed = changed_cases(ids, candidate.scores, baseline.scores)
+        improved = changed_cases(ids, baseline.scores_by_id, candidate.scores_by_id)
+        regressed = changed_cases(ids, candidate.scores_by_id, baseline.scores_by_id)
         {entry, build_delta(base.overall, entry, improved, regressed, plan.case_limit)}
       end
 
@@ -565,21 +634,32 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
 
   defp summarize_entry(entry, baseline, ids, limit) do
     scores =
-      for id <- ids do
-        %{entry.scores[id] | challenge_eval: baseline.scores[id].challenge_eval}
+      for id <- ids, score <- entry.scores_by_id[id] do
+        %{score | challenge_eval: hd(baseline.scores_by_id[id]).challenge_eval}
       end
 
     summary = Scoring.summarize(scores, case_limit: limit)
 
     entry
-    |> Map.take([:label, :source, :pre_intersection_count, :pre_intersection_failed])
-    |> Map.merge(Map.take(summary, [:overall, :by_split, :challenge, :operational]))
+    |> Map.take([:label, :source, :runs, :pre_intersection_count, :pre_intersection_failed])
+    |> Map.merge(Map.take(summary, [:overall, :by_split, :challenge, :operational, :stability]))
   end
 
-  defp changed_cases(ids, losing, winning) do
-    for id <- ids, sample = losing[id], not sample.core_5_exact, winning[id].core_5_exact do
-      %{document_id: id, split: sample.split, fields: sample.mismatched_fields}
+  defp changed_cases(ids, losing_by_id, winning_by_id) do
+    for id <- ids,
+        losing = losing_by_id[id],
+        winning = winning_by_id[id],
+        doc_pass_rate(winning) > doc_pass_rate(losing) do
+      %{document_id: id, split: hd(losing).split, fields: doc_failed_fields(losing)}
     end
+  end
+
+  defp doc_pass_rate(scores), do: Enum.count(scores, & &1.core_5_exact) / length(scores)
+
+  defp doc_failed_fields([single]), do: single.mismatched_fields
+
+  defp doc_failed_fields(scores) do
+    scores |> Enum.flat_map(& &1.mismatched_fields) |> Enum.uniq() |> Enum.sort()
   end
 
   defp build_delta(base, %{label: label, overall: candidate}, improved, regressed, limit) do

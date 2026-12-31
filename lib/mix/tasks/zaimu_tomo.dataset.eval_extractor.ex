@@ -13,6 +13,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
   @splits_text Enum.join(ExtractorEval.valid_splits(), ", ")
   @default_concurrency ExtractorEval.default_concurrency()
   @max_concurrency ExtractorEval.max_concurrency()
+  @default_runs ExtractorEval.default_runs()
+  @max_runs ExtractorEval.max_runs()
   @default_case_limit ExtractorEval.default_case_limit()
 
   @options [
@@ -23,6 +25,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
     {:include_ocr_unfaithful, :boolean, nil, "Include ocr_faithful=false rows."},
     {:replay, :boolean, nil,
      "Re-run extraction against frozen OCR markdown (starts :req_llm; no Postgres/Langfuse/OTel)."},
+    {:runs, :integer, "N",
+     "Repeated replay passes per document (1..#{@max_runs}, default: #{@default_runs})."},
     {:prompt_file, :string, "PATH",
      "Candidate prompt template file (default: built-in extract-invoice template)."},
     {:backend, :string, "BACKEND", "Backend override with --replay (#{@backends_text})."},
@@ -195,6 +199,15 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
 
   defp format_error({:invalid_concurrency, value}),
     do: "invalid --concurrency #{inspect(value)} (expected integer in 1..#{@max_concurrency})"
+
+  defp format_error({:invalid_runs, value}),
+    do: "invalid --runs #{inspect(value)} (expected integer in 1..#{@max_runs})"
+
+  defp format_error(:runs_requires_replay),
+    do: "--runs > 1 requires --replay"
+
+  defp format_error({:inconsistent_run_cohorts, label}),
+    do: "multi-run entry #{inspect(label)} has mismatched document_ids across runs"
 
   defp format_error({:invalid_prompt_template, :missing_ocr_markdown_placeholder}),
     do: "prompt template must include the {{ocr_markdown}} placeholder"

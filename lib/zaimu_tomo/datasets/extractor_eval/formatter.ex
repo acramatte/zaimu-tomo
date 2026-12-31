@@ -18,6 +18,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
       replay_lines(report.replay),
       skipped_line(report.skipped),
       summary_table(report),
+      stability_section(Map.get(report, :stability)),
       field_table(report.overall),
       hygiene_lines(report.overall),
       operational_lines(report.operational, report.overall),
@@ -32,6 +33,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
         "  baseline: #{report.baseline} | #{filters(report, " | ")}"
       ],
       leaderboard(report.entries),
+      comparison_stability_table(report.entries),
       split_table(report.entries),
       deltas(report.baseline, report.deltas)
     ])
@@ -58,9 +60,11 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
   defp replay_lines(nil), do: nil
 
   defp replay_lines(replay) do
+    runs_suffix = if Map.get(replay, :runs, 1) > 1, do: " | runs=#{replay.runs}", else: ""
+
     [
       "Replay: #{replay.backend}/#{replay.model} | prompt=#{replay.prompt_label} " <>
-        "(sha256:#{String.slice(replay.prompt_sha256, 0, 12)})",
+        "(sha256:#{String.slice(replay.prompt_sha256, 0, 12)})#{runs_suffix}",
       "  attempted=#{replay.attempted} succeeded=#{replay.succeeded} failed=#{replay.failed}" <>
         if(replay.saved_path, do: " | saved=#{replay.saved_path}", else: "")
     ]
@@ -237,6 +241,83 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
         do: "#{prefix}: doc=#{c.document_id} (#{c.split}) fields=[#{Enum.join(c.fields, ", ")}]"
   end
 
+  defp stability_section(nil), do: nil
+
+  defp stability_section(s) do
+    sections([
+      [
+        "## Stability (#{s.runs} runs x #{s.docs_per_run} docs)",
+        "  Core 4/4: #{format_range(s.core_4_exact)}",
+        "  Core 5/5 Exact: #{format_range(s.core_5_exact)}",
+        "  Core 5/5 Clean: #{format_range(s.core_5_clean)}",
+        "  Consistency (Core 5/5): pass^#{s.runs}=#{pct(s.pass_all_core_5_rate)} " <>
+          "(#{s.pass_all_core_5_count}/#{s.docs_per_run}) | " <>
+          "pass@#{s.runs}=#{pct(s.pass_any_core_5_rate)} " <>
+          "(#{s.pass_any_core_5_count}/#{s.docs_per_run}) | " <>
+          "flaky=#{s.flaky_count} (#{pct(s.flaky_rate)})"
+      ],
+      [
+        "| Run | N | OK | Core 4/4 | Core 5/5 Exact | Core 5/5 Clean | Issuer Hygiene |",
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: |",
+        for row <- s.per_run do
+          "| #{row.run} | #{row.count} | #{core_rates(row)} | #{row.issuer_hygiene_violation_count} |"
+        end
+      ],
+      flaky_table(s.flaky_cases)
+    ])
+  end
+
+  defp flaky_table([]), do: nil
+
+  defp flaky_table(cases) do
+    [
+      "### Flaky Documents (PII-free, showing #{length(cases)})",
+      "| Doc ID | Split | Challenge | Core 5/5 Passes | Failed Fields |",
+      "| --- | --- | --- | ---: | --- |",
+      for c <- cases do
+        fields = if c.failed_fields == [], do: "-", else: Enum.join(c.failed_fields, ", ")
+
+        "| #{c.document_id} | #{c.split} | #{c.challenge_eval} | " <>
+          "#{c.pass_count}/#{c.runs} | #{fields} |"
+      end
+    ]
+  end
+
+  defp comparison_stability_table(entries) do
+    if Enum.any?(entries, &(Map.get(&1, :stability) != nil)) do
+      [
+        "## Stability (Multi-Run Entries)",
+        "| Entry | Runs | Core 5/5 Range | Spread | pass^N | pass@N | Flaky |",
+        "| --- | ---: | --- | ---: | ---: | ---: | ---: |",
+        for entry <- entries do
+          comparison_stability_row(entry)
+        end
+      ]
+    end
+  end
+
+  defp comparison_stability_row(%{label: label, stability: nil} = entry) do
+    "| #{label} | #{Map.get(entry, :runs, 1)} | - | - | - | - | - |"
+  end
+
+  defp comparison_stability_row(%{label: label, stability: s}) do
+    r = s.core_5_exact
+
+    "| #{label} | #{s.runs} | #{pct(r.min)}..#{pct(r.max)} | #{spread_pp(r.spread)} | " <>
+      "#{pct(s.pass_all_core_5_rate)} (#{s.pass_all_core_5_count}/#{s.docs_per_run}) | " <>
+      "#{pct(s.pass_any_core_5_rate)} (#{s.pass_any_core_5_count}/#{s.docs_per_run}) | " <>
+      "#{s.flaky_count} (#{pct(s.flaky_rate)}) |"
+  end
+
+  defp format_range(%{mean: nil}), do: "-"
+
+  defp format_range(r) do
+    "mean=#{pct(r.mean)} (min=#{pct(r.min)}, max=#{pct(r.max)}, spread=#{spread_pp(r.spread)})"
+  end
+
+  defp spread_pp(nil), do: "-"
+  defp spread_pp(spread), do: "#{Float.round(spread * 100.0, 1)}pp"
+
   defp pct(nil), do: "-"
   defp pct(rate), do: "#{Float.round(rate * 100.0, 1)}%"
 
@@ -292,6 +373,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
   defp comparison_entry_json(entry) do
     entry
     |> json_fields(~w(label source pre_intersection_count pre_intersection_failed)a)
+    |> Map.put("runs", Map.get(entry, :runs, 1))
     |> Map.merge(metrics_json(entry))
   end
 
@@ -303,9 +385,37 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
       "operational" => json_fields(entry.operational, ~w(
         latency_p50_ms latency_p95_ms avg_latency_ms total_input_tokens total_output_tokens
         avg_input_tokens avg_output_tokens total_cost
-      )a)
+      )a),
+      "stability" => stability_json(Map.get(entry, :stability))
     }
   end
+
+  defp stability_json(nil), do: nil
+
+  defp stability_json(s) do
+    s
+    |> json_fields(~w(
+      runs docs_per_run pass_all_core_5_count pass_all_core_5_rate
+      pass_any_core_5_count pass_any_core_5_rate flaky_count flaky_rate
+    )a)
+    |> Map.merge(%{
+      "core_4_exact" => range_json(s.core_4_exact),
+      "core_5_exact" => range_json(s.core_5_exact),
+      "core_5_clean" => range_json(s.core_5_clean),
+      "per_run" => Enum.map(s.per_run, &per_run_json/1),
+      "flaky_cases" => Enum.map(s.flaky_cases, &flaky_case_json/1)
+    })
+  end
+
+  @range_keys ~w(mean min max spread)a
+  defp range_json(r), do: json_fields(r, @range_keys)
+
+  @per_run_keys ~w(run count success_rate core_4_exact_rate core_5_exact_rate
+                   core_5_clean_rate issuer_hygiene_violation_count)a
+  defp per_run_json(row), do: json_fields(row, @per_run_keys)
+
+  @flaky_case_keys ~w(document_id split challenge_eval pass_count runs failed_fields)a
+  defp flaky_case_json(c), do: json_fields(c, @flaky_case_keys)
 
   defp group_json(group) do
     metrics = json_fields(group, ~w(
@@ -336,7 +446,12 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
 
   @replay_keys ~w(backend model prompt_label prompt_sha256 attempted succeeded failed saved_path)a
   defp serialize_replay(nil), do: nil
-  defp serialize_replay(replay), do: json_fields(replay, @replay_keys)
+
+  defp serialize_replay(replay) do
+    replay
+    |> json_fields(@replay_keys)
+    |> Map.put("runs", Map.get(replay, :runs, 1))
+  end
 
   defp serialize_filter(:all), do: "all"
   defp serialize_filter(list) when is_list(list), do: list
