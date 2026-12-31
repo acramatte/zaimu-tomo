@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/acramatte/zaimu-tomo/compare/v0.8.3...v0.9.0) (2026-12-31)
+
+
+### Features
+
+* **datasets:** add offline invoice extractor evaluation harness and CLI ([954144f](https://github.com/acramatte/zaimu-tomo/commit/954144f3e543a9c395313d7d65f1ae49eba2ffd8))
+* **llm:** add offline invoice extraction hooks for evaluation ([16c42e0](https://github.com/acramatte/zaimu-tomo/commit/16c42e086ca15c87a25ebe25f36d226ed253b01f))
+
 ## [0.8.3](https://github.com/acramatte/zaimu-tomo/compare/v0.8.2...v0.8.3) (2026-12-30)
 
 
