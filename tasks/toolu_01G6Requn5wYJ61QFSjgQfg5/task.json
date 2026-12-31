@@ -1,0 +1,15 @@
+{
+  "tool_use_id": "toolu_01G6Requn5wYJ61QFSjgQfg5",
+  "agent_id": "a25a886a93a9b3e49",
+  "subagent_type": "general-purpose",
+  "task_description": "Adversary 1 on PR 216",
+  "token_usage": {
+    "input_tokens": 26,
+    "cache_creation_tokens": 202489,
+    "cache_read_tokens": 1614338,
+    "output_tokens": 43066,
+    "api_call_count": 13
+  },
+  "started_at": "2026-12-31T10:09:15.68531016+01:00",
+  "completed_at": "2026-12-31T10:17:25.921056622+01:00"
+}
