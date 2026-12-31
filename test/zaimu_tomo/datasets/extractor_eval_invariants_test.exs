@@ -47,6 +47,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalInvariantsTest do
       for split <- ExtractorEval.valid_splits(), do: assert(help =~ split)
       assert help =~ "1..#{ExtractorEval.max_concurrency()}"
       assert help =~ "default: #{ExtractorEval.default_concurrency()}"
+      assert help =~ "1..#{ExtractorEval.max_runs()}"
+      assert help =~ "default: #{ExtractorEval.default_runs()}"
       assert help =~ "default: #{ExtractorEval.default_case_limit()}"
     end
 
@@ -279,6 +281,26 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalInvariantsTest do
     assert replay.overall.failed == 2
     assert_no_sentinels(replay, logs)
 
+    {:ok, flips} = Agent.start_link(fn -> 0 end)
+    on_exit(fn -> if Process.alive?(flips), do: Agent.stop(flips) end)
+
+    flaky_fun = fn markdown, hint, prompt ->
+      n = Agent.get_and_update(flips, &{&1 + 1, &1 + 1})
+
+      if String.contains?(markdown, "DOC_103") and rem(n, 2) == 0,
+        do: {:ok, stringify_keys(@truth), %{"finish_reason" => "stop"}},
+        else: replay_canary(markdown, hint, prompt)
+    end
+
+    multi_opts = Keyword.merge(opts, runs: 2, eval_fun: flaky_fun)
+
+    {{:ok, multi}, multi_logs} =
+      with_log(fn -> ExtractorEval.evaluate_records(records, multi_opts) end)
+
+    assert multi.stability.runs == 2
+    assert multi.stability.flaky_count == 1
+    assert_no_sentinels(multi, multi_logs)
+
     {:ok, comparison} =
       ExtractorEval.compare([
         %{label: "Baseline", records: records},
@@ -420,6 +442,46 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalInvariantsTest do
           assert after_failure.per_field[field].accuracy <=
                    overall.per_field[field].accuracy + 1.0e-12
         end
+      end
+    end
+
+    property "summarize_runs/2 maintains pass^N <= mean <= pass@N, min <= mean <= max, and flaky accounting" do
+      check all(
+              runs <- integer(2..4),
+              doc_count <- integer(1..6),
+              outcomes <- list_of(boolean(), length: runs * doc_count)
+            ) do
+        samples =
+          for {pass?, idx} <- Enum.with_index(outcomes) do
+            run = div(idx, doc_count) + 1
+            doc_id = rem(idx, doc_count) + 1
+            pred = if pass?, do: @valid_fields, else: %{@valid_fields | "issuer" => "Other"}
+
+            sample(doc_id, "train", pred)
+            |> Map.put("run", run)
+            |> Scoring.score_sample()
+          end
+
+        s = Scoring.summarize_runs(samples)
+        r = s.core_5_exact
+
+        assert s.runs == runs
+        assert s.docs_per_run == doc_count
+        assert r.min <= r.mean + 1.0e-4
+        assert r.mean <= r.max + 1.0e-4
+        assert_in_delta r.spread, r.max - r.min, 1.0e-4
+        assert s.pass_all_core_5_rate <= r.mean + 1.0e-4
+        assert r.mean <= s.pass_any_core_5_rate + 1.0e-4
+        assert s.flaky_count == s.pass_any_core_5_count - s.pass_all_core_5_count
+        assert length(s.flaky_cases) == s.flaky_count
+
+        # Identical runs must report zero spread and zero flaky docs.
+        first_run = Enum.filter(samples, &(&1.run == 1))
+        repeated = for r_no <- 1..runs, row <- first_run, do: %{row | run: r_no}
+        stable = Scoring.summarize_runs(repeated)
+        assert stable.core_5_exact.spread == 0.0
+        assert stable.flaky_count == 0
+        assert stable.pass_all_core_5_count == stable.pass_any_core_5_count
       end
     end
   end

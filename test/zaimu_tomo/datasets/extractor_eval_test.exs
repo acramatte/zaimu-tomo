@@ -473,6 +473,156 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalTest do
     assert comparison =~ "RunB"
   end
 
+  describe "multi-run replay (--runs)" do
+    @tag :tmp_dir
+    test "runs interleaved passes, reports stability/flaky docs, reloads offline, and compares",
+         %{
+           tmp_dir: dir
+         } do
+      records = [
+        canonical(1, "train", @swisscom, 5900),
+        canonical(2, "validation", "Acme AG", 1200, challenge: true),
+        canonical(3, "train", "Beta SA", 2500)
+      ]
+
+      {:ok, state} = Agent.start_link(fn -> {[], %{}} end)
+      on_exit(fn -> if Process.alive?(state), do: Agent.stop(state) end)
+
+      eval_fun = fn markdown, _hint, _prompt ->
+        doc_id = markdown |> String.replace(@ocr, "") |> String.to_integer()
+
+        attempt =
+          Agent.get_and_update(state, fn {order, counts} ->
+            n = Map.get(counts, doc_id, 0) + 1
+            {n, {order ++ [doc_id], Map.put(counts, doc_id, n)}}
+          end)
+
+        case {doc_id, attempt} do
+          {1, _} ->
+            success(extraction(1, @swisscom, 5900), 100, 20, 0.001)
+
+          {2, 2} ->
+            success(extraction(2, "Acme AG", 1200), 100, 20, 0.001)
+
+          {2, _} ->
+            success(%{extraction(2, "Acme AG", 1200) | invoice_number: nil}, 100, 20, 0.001)
+
+          {3, _} ->
+            success(%{extraction(3, "Beta SA", 9999) | issuer: "Wrong AG"}, 100, 20, 0.001)
+        end
+      end
+
+      saved = Path.join(dir, "multi_run.jsonl")
+
+      assert {:ok, report} =
+               Eval.evaluate_records(records,
+                 replay: true,
+                 runs: 3,
+                 concurrency: 1,
+                 eval_fun: eval_fun,
+                 save_replay: saved
+               )
+
+      {order, _} = Agent.get(state, & &1)
+      assert order == [1, 2, 3, 1, 2, 3, 1, 2, 3]
+      assert report.replay.runs == 3
+      assert report.replay.attempted == 9
+      assert report.overall.count == 9
+      assert length(report.cases) == 2
+
+      s = report.stability
+      assert s.runs == 3
+      assert s.docs_per_run == 3
+      assert s.pass_all_core_5_count == 1
+      assert s.pass_any_core_5_count == 2
+      assert s.flaky_count == 1
+
+      assert [%{document_id: 2, pass_count: 1, runs: 3, failed_fields: ["invoice_number"]}] =
+               s.flaky_cases
+
+      assert s.core_5_exact.min < s.core_5_exact.max
+      assert length(s.per_run) == 3
+
+      text = assert_private_report(report, [@swisscom, "Acme AG", "Beta SA", "Wrong AG"])
+      assert text =~ "runs=3"
+      assert text =~ "## Stability (3 runs x 3 docs)"
+      assert text =~ "pass^3="
+      assert text =~ "pass@3="
+      assert text =~ "### Flaky Documents"
+
+      json = Eval.to_json_map(report)
+      assert json["replay"]["runs"] == 3
+      assert json["stability"]["runs"] == 3
+      assert json["stability"]["flaky_count"] == 1
+
+      # Reloading the saved multi-run replay offline reproduces identical stability.
+      assert {:ok, reloaded} = Eval.evaluate(input: saved)
+      assert reloaded.stability == report.stability
+      assert reloaded.overall == report.overall
+
+      # Comparing a 1-run baseline against a 3-run saved replay works seamlessly.
+      baseline = Path.join(dir, "baseline.jsonl")
+
+      write_jsonl(baseline, [
+        canonical(1, "train", @swisscom, 5900),
+        canonical(2, "validation", "Acme AG", 1200, prediction: %{"invoice_number" => nil}),
+        canonical(3, "train", "Beta SA", 2500)
+      ])
+
+      assert {:ok, cmp} = Eval.compare(["Base=#{baseline}", "Multi=#{saved}"])
+      assert cmp.shared_count == 3
+      [base_entry, multi_entry] = cmp.entries
+      assert base_entry.runs == 1
+      assert base_entry.stability == nil
+      assert multi_entry.runs == 3
+      assert multi_entry.stability.flaky_count == 1
+
+      [delta] = cmp.deltas
+      assert delta.improved_count == 1
+      assert delta.regressed_count == 1
+      cmp_text = assert_private_report(cmp, [@swisscom, "Acme AG", "Beta SA", "Wrong AG"])
+      assert cmp_text =~ "## Stability (Multi-Run Entries)"
+    end
+
+    @tag :tmp_dir
+    test "rejects invalid --runs, --runs > 1 without --replay, and mismatched run cohorts", %{
+      tmp_dir: dir
+    } do
+      rows = [canonical(1, "train", @swisscom, 5900)]
+      noop = fn _, _, _ -> flunk("must not invoke extractor") end
+
+      assert {:error, {:invalid_runs, 0}} =
+               Eval.evaluate_records(rows, replay: true, runs: 0, eval_fun: noop)
+
+      assert {:error, {:invalid_runs, 11}} =
+               Eval.evaluate_records(rows, replay: true, runs: 11, eval_fun: noop)
+
+      assert {:error, :runs_requires_replay} = Eval.evaluate_records(rows, runs: 3)
+
+      input = Path.join(dir, "canonical.jsonl")
+      write_jsonl(input, rows)
+
+      assert_raise Mix.Error, ~r/--runs > 1 requires --replay/, fn ->
+        EvalExtractor.run(["--input", input, "--runs", "3"])
+      end
+
+      t1 = invoice("Acme AG", 1000)
+      t2 = invoice("Beta SA", 2000)
+
+      bad_multi = [
+        Map.put(replay_row(1, "train", t1), "run", 1),
+        Map.put(replay_row(2, "train", t2), "run", 1),
+        Map.put(replay_row(1, "train", t1), "run", 2)
+      ]
+
+      assert {:error, {:inconsistent_run_cohorts, "Broken"}} =
+               Eval.compare([
+                 %{label: "Base", records: [replay_row(1, "train", t1)]},
+                 %{label: "Broken", records: bad_multi}
+               ])
+    end
+  end
+
   defp assert_private_report(report, secrets) do
     text = Eval.format_report(report)
     json = Jason.encode!(Eval.to_json_map(report))

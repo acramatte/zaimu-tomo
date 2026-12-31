@@ -148,6 +148,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
 
     %{
       document_id: sample["document_id"],
+      run: sample_run(sample),
       split: Map.get(sample, "split") || "unknown",
       challenge_eval: sample["challenge_eval"] == true,
       status: status,
@@ -162,6 +163,9 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       truth_hygiene_violations: Enum.map(issuer.truth_hygiene_violations, &Atom.to_string/1)
     }
   end
+
+  defp sample_run(%{"run" => run}) when is_integer(run), do: run
+  defp sample_run(_sample), do: 1
 
   defp sample_prediction("ok", sample), do: Map.get(sample, "prediction") || %{}
   defp sample_prediction(_status, _sample), do: nil
@@ -244,8 +248,114 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       by_split: by_split,
       challenge: if(challenge != [], do: aggregate_group(challenge)),
       operational: aggregate_operational(samples),
-      cases: select_failure_cases(samples, case_limit)
+      cases: select_failure_cases(samples, case_limit),
+      stability: summarize_runs(samples, case_limit: case_limit)
     }
+  end
+
+  @doc "Summarizes multi-run score range, pass^N/pass@N consistency, and flaky documents."
+  @spec summarize_runs([map()], keyword()) :: map() | nil
+  def summarize_runs(samples, opts \\ []) when is_list(samples) do
+    case_limit = Keyword.get(opts, :case_limit, default_case_limit())
+    by_run = samples |> Enum.group_by(&Map.get(&1, :run, 1)) |> Enum.sort_by(&elem(&1, 0))
+
+    if length(by_run) <= 1 do
+      nil
+    else
+      build_stability(by_run, samples, case_limit)
+    end
+  end
+
+  defp build_stability(by_run, samples, case_limit) do
+    runs = length(by_run)
+    per_run = Enum.map(by_run, &summarize_single_run/1)
+    by_doc = Enum.group_by(samples, & &1.document_id)
+    doc_count = map_size(by_doc)
+    {pass_all, pass_any, flaky} = classify_doc_stability(by_doc, runs)
+
+    %{
+      runs: runs,
+      docs_per_run: doc_count,
+      core_4_exact: metric_range(per_run, :core_4_exact_rate),
+      core_5_exact: metric_range(per_run, :core_5_exact_rate),
+      core_5_clean: metric_range(per_run, :core_5_clean_rate),
+      pass_all_core_5_count: pass_all,
+      pass_all_core_5_rate: safe_rate(pass_all, doc_count),
+      pass_any_core_5_count: pass_any,
+      pass_any_core_5_rate: safe_rate(pass_any, doc_count),
+      flaky_count: length(flaky),
+      flaky_rate: safe_rate(length(flaky), doc_count),
+      flaky_cases:
+        flaky
+        |> Enum.sort_by(&{&1.pass_count, to_string(&1.document_id)})
+        |> Enum.take(case_limit),
+      per_run: per_run
+    }
+  end
+
+  defp summarize_single_run({run, run_samples}) do
+    g = aggregate_group(run_samples)
+
+    %{
+      run: run,
+      count: g.count,
+      success_rate: g.success_rate,
+      core_4_exact_rate: g.core_4_exact_rate,
+      core_5_exact_rate: g.core_5_exact_rate,
+      core_5_clean_rate: g.core_5_clean_rate,
+      issuer_hygiene_violation_count: g.issuer_hygiene_violation_count
+    }
+  end
+
+  defp classify_doc_stability(by_doc, runs) do
+    Enum.reduce(by_doc, {0, 0, []}, fn {doc_id, doc_samples}, {all_acc, any_acc, flaky_acc} ->
+      passes = Enum.count(doc_samples, & &1.core_5_exact)
+      all_pass? = passes == runs
+      any_pass? = passes > 0
+
+      flaky_acc =
+        if any_pass? and not all_pass?,
+          do: [flaky_case(doc_id, doc_samples, passes, runs) | flaky_acc],
+          else: flaky_acc
+
+      {all_acc + if(all_pass?, do: 1, else: 0), any_acc + if(any_pass?, do: 1, else: 0),
+       flaky_acc}
+    end)
+  end
+
+  defp flaky_case(doc_id, [first | _] = doc_samples, passes, runs) do
+    failed_fields =
+      doc_samples
+      |> Enum.flat_map(& &1.mismatched_fields)
+      |> Enum.uniq()
+      |> Enum.sort()
+
+    %{
+      document_id: doc_id,
+      split: first.split,
+      challenge_eval: first.challenge_eval,
+      pass_count: passes,
+      runs: runs,
+      failed_fields: failed_fields
+    }
+  end
+
+  defp metric_range(per_run, key) do
+    case for(row <- per_run, val = Map.get(row, key), is_number(val), do: val) do
+      [] ->
+        %{mean: nil, min: nil, max: nil, spread: nil}
+
+      values ->
+        min_v = Enum.min(values)
+        max_v = Enum.max(values)
+
+        %{
+          mean: Float.round(Enum.sum(values) / length(values), 4),
+          min: min_v,
+          max: max_v,
+          spread: Float.round(max_v - min_v, 4)
+        }
+    end
   end
 
   @doc "Aggregates accuracy and hygiene metrics for a single cohort of scored samples."
@@ -348,6 +458,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       {s.status == "ok", if(s.core_4_exact, do: 1, else: 0), -length(s.mismatched_fields),
        to_string(s.document_id)}
     end)
+    |> Enum.uniq_by(& &1.document_id)
     |> Enum.take(case_limit)
     |> Enum.map(fn s ->
       %{
