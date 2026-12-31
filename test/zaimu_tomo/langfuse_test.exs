@@ -51,6 +51,11 @@ defmodule ZaimuTomo.LangfuseTest do
     assert prompt.version == 0
     assert prompt.content =~ "choose CHF when present"
     assert prompt.content =~ "OCR Text:\nInvoice total: CHF 42.00"
+
+    for field <-
+          ~w(amount_to_pay_cents currency invoice_date invoice_number issuer reason_for_payment) do
+      assert prompt.content =~ "- #{field}:"
+    end
   end
 
   test "fetches and compiles the production prompt with its Langfuse metadata" do
