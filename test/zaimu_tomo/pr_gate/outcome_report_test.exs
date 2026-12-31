@@ -39,7 +39,10 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       with_thread =
         pr_fixture(2, %{
           comment_body: gate_comment("hitl_required", "hard_hitl", ["zone:x"], @sha_a),
-          review_threads: 1
+          comment_created_at: "2026-12-18T11:00:00Z",
+          review_thread_comments: [
+            %{"author" => human("reviewer"), "createdAt" => "2026-12-18T11:30:00Z"}
+          ]
         })
 
       assert OutcomeReport.classify_pr(with_thread).outcome == :merged_with_changes
@@ -71,6 +74,47 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       assert entry.outcome == :merged_with_changes
       assert entry.post_gate_commits == 1
       assert entry.evaluated_sha_stale?
+    end
+
+    test "ignores bot review threads, pre-gate threads, and post-merge comments or reviews" do
+      pr =
+        pr_fixture(5, %{
+          comment_body: gate_comment("hitl_required", "hard_hitl", ["zone:x"], @sha_a),
+          comment_created_at: "2026-12-18T11:00:00Z",
+          merged_at: "2026-12-18T15:00:00Z",
+          review_thread_comments: [
+            %{
+              "author" => %{"login" => "entire", "__typename" => "Bot"},
+              "createdAt" => "2026-12-18T12:00:00Z"
+            },
+            %{"author" => human("reviewer"), "createdAt" => "2026-12-18T10:30:00Z"},
+            %{"author" => human("reviewer"), "createdAt" => "2026-12-18T16:00:00Z"}
+          ],
+          extra_comments: [
+            %{
+              "author" => human("acramatte"),
+              "body" => "Deployed to prod",
+              "createdAt" => "2026-12-18T15:30:00Z"
+            }
+          ],
+          reviews: [
+            %{
+              "author" => human("reviewer"),
+              "state" => "CHANGES_REQUESTED",
+              "submittedAt" => "2026-12-18T15:10:00Z"
+            },
+            %{
+              "author" => %{"login" => "entire", "__typename" => "Bot"},
+              "state" => "CHANGES_REQUESTED",
+              "submittedAt" => "2026-12-18T12:00:00Z"
+            }
+          ]
+        })
+
+      entry = OutcomeReport.classify_pr(pr)
+      assert entry.human_review_comments == 0
+      refute entry.changes_requested?
+      assert entry.outcome == :merged_clean
     end
 
     test "does not count draft-phase commits before ReadyForReviewEvent as post-gate fixes" do
@@ -231,6 +275,69 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       refute not_ready.ready_for_tuning?
       assert OutcomeReport.render_markdown(not_ready) =~ "Collect more data before relaxing rules"
     end
+
+    test "keeps stale evaluated SHAs visible in entries but excludes them from calibration aggregates and readiness" do
+      prs = [
+        pr_fixture(201, %{
+          comment_body:
+            gate_comment("auto_merge", "tier0_fast_path", ["fast_path:docs_only"], @sha_a),
+          head_sha: @sha_a
+        }),
+        pr_fixture(202, %{
+          comment_body:
+            gate_comment("hitl_required", "hard_hitl", ["hard_hitl_zones:safety_net"], @sha_a),
+          head_sha: @sha_b
+        })
+      ]
+
+      report = OutcomeReport.analyze(prs, min_sample_size: 2)
+      assert report.evaluated_prs == 2
+      assert report.calibrated_prs == 1
+      assert report.stale_sha_count == 1
+      refute report.ready_for_tuning?
+      assert length(report.entries) == 2
+
+      policy_cat = Enum.find(report.by_category, &(&1.category == :policy_hitl))
+      assert policy_cat.total == 0
+      assert report.by_rule == []
+
+      md = OutcomeReport.render_markdown(report)
+      assert md =~ "1/2 evaluated closed PRs"
+      assert md =~ "(1 stale excluded from aggregates)"
+      assert md =~ "stale_sha"
+    end
+  end
+
+  describe "revert detection" do
+    test "parse_revert_log/1 extracts only the reverted PR number, never the revert PR suffix" do
+      raw =
+        Enum.join(
+          [
+            "aaa\x1fRevert \"feat: add budgets (#123)\" (#456)\x1fThis reverts commit deadbeef1234.\x1e",
+            "bbb\x1fRevert \"fix: direct commit without pr\" (#789)\x1fThis reverts commit cafebabe5678.\x1e",
+            "ccc\x1fRevert \"Revert \\\"feat: x (#10)\\\" (#20)\" (#30)\x1fThis reverts commit 0123456789ab.\x1e"
+          ],
+          ""
+        )
+
+      reverts = OutcomeReport.parse_revert_log(raw)
+      assert MapSet.member?(reverts.pr_numbers, 123)
+      refute MapSet.member?(reverts.pr_numbers, 456)
+      refute MapSet.member?(reverts.pr_numbers, 789)
+      assert MapSet.member?(reverts.pr_numbers, 20)
+      refute MapSet.member?(reverts.pr_numbers, 30)
+      refute MapSet.member?(reverts.pr_numbers, 10)
+      assert MapSet.member?(reverts.commit_shas, "deadbeef1234")
+      assert MapSet.member?(reverts.commit_shas, "cafebabe5678")
+      assert MapSet.member?(reverts.commit_shas, "0123456789ab")
+    end
+
+    test "detect_reverts_for_repo/2 skips local git history when target repo does not match origin" do
+      repo_root = Path.expand("../../..", __DIR__)
+
+      assert OutcomeReport.detect_reverts_for_repo(repo_root, "other-owner/other-repo") ==
+               OutcomeReport.empty_reverts()
+    end
   end
 
   describe "mix zaimu_tomo.pr_gate.report" do
@@ -319,6 +426,13 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
         ts -> [%{"createdAt" => ts}]
       end
 
+    thread_comments = Map.get(o, :review_thread_comments, [])
+
+    thread_nodes =
+      if thread_comments == [],
+        do: [],
+        else: [%{"comments" => %{"nodes" => thread_comments}}]
+
     %{
       "number" => number,
       "title" => Map.get(o, :title, "PR ##{number}"),
@@ -334,7 +448,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       },
       "comments" => %{"nodes" => gate_comments ++ Map.get(o, :extra_comments, [])},
       "reviews" => %{"nodes" => Map.get(o, :reviews, [])},
-      "reviewThreads" => %{"totalCount" => Map.get(o, :review_threads, 0)},
+      "reviewThreads" => %{"nodes" => thread_nodes},
       "commits" => %{"nodes" => Map.get(o, :commits, [])},
       "timelineItems" => %{"nodes" => ready_nodes}
     }

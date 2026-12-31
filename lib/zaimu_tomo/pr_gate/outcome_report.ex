@@ -48,7 +48,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
           headRefOid
           mergeCommit { oid }
           labels(first: 20) { nodes { name } }
-          comments(first: 50) {
+          comments(first: 100) {
             nodes {
               author { login __typename }
               body
@@ -64,7 +64,16 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
               commit { oid }
             }
           }
-          reviewThreads(first: 1) { totalCount }
+          reviewThreads(first: 30) {
+            nodes {
+              comments(first: 20) {
+                nodes {
+                  author { login __typename }
+                  createdAt
+                }
+              }
+            }
+          }
           commits(last: 30) {
             nodes {
               commit {
@@ -125,6 +134,10 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end
   end
 
+  @doc "Returns an empty revert-evidence map."
+  @spec empty_reverts() :: reverts()
+  def empty_reverts, do: %{pr_numbers: MapSet.new(), commit_shas: MapSet.new()}
+
   @doc "Scans git history for revert commits and extracts reverted PR numbers and SHAs."
   @spec detect_reverts(Path.t(), String.t() | nil) :: reverts()
   def detect_reverts(repo_root \\ ".", ref \\ nil) do
@@ -140,6 +153,39 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
       {out, 0} -> parse_revert_log(out)
       _ -> empty_reverts()
     end
+  end
+
+  @doc """
+  Scans local git history for reverts only when `target_repo` is nil/empty or
+  matches the local checkout's `origin` remote.
+  """
+  @spec detect_reverts_for_repo(Path.t(), String.t() | nil) :: reverts()
+  def detect_reverts_for_repo(repo_root, nil), do: detect_reverts(repo_root)
+  def detect_reverts_for_repo(repo_root, ""), do: detect_reverts(repo_root)
+
+  def detect_reverts_for_repo(repo_root, target_repo) when is_binary(target_repo) do
+    case infer_repo(repo_root) do
+      {:ok, local_repo} ->
+        if String.downcase(local_repo) == String.downcase(target_repo),
+          do: detect_reverts(repo_root),
+          else: empty_reverts()
+
+      _ ->
+        empty_reverts()
+    end
+  end
+
+  @doc "Parses `git log --format=%H%x1f%s%x1f%b%x1e` output into reverted PR numbers and SHAs."
+  @spec parse_revert_log(String.t()) :: reverts()
+  def parse_revert_log(raw) when is_binary(raw) do
+    raw
+    |> String.split("\x1e", trim: true)
+    |> Enum.reduce(empty_reverts(), fn record, acc ->
+      case String.split(record, "\x1f", parts: 3) do
+        [_sha, subject, body] -> record_revert(String.trim(subject), body, acc)
+        _ -> acc
+      end
+    end)
   end
 
   @doc "Classifies a single GitHub PR map against revert evidence and PR Gate metadata."
@@ -196,23 +242,26 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
       |> Enum.sort_by(&(-(&1.number || 0)))
 
     evaluated = Enum.filter(entries, & &1.evaluated?)
+    fresh = Enum.reject(evaluated, & &1.evaluated_sha_stale?)
     eval_count = length(evaluated)
+    fresh_count = length(fresh)
 
     %{
       total_prs: length(entries),
       evaluated_prs: eval_count,
+      calibrated_prs: fresh_count,
       unevaluated_prs: length(entries) - eval_count,
       min_sample_size: min_sample,
-      ready_for_tuning?: eval_count >= min_sample,
-      stale_sha_count: Enum.count(evaluated, & &1.evaluated_sha_stale?),
+      ready_for_tuning?: fresh_count >= min_sample,
+      stale_sha_count: eval_count - fresh_count,
       schema_counts: %{
         v0: Enum.count(evaluated, &(&1.schema_version == 0)),
         v1: Enum.count(evaluated, &(&1.schema_version == 1))
       },
-      by_category: aggregate_categories(evaluated),
-      by_tier: aggregate_tiers(evaluated),
-      by_rule: aggregate_hitl_rules(evaluated),
-      operational_issues: aggregate_operational_issues(evaluated),
+      by_category: aggregate_categories(fresh),
+      by_tier: aggregate_tiers(fresh),
+      by_rule: aggregate_hitl_rules(fresh),
+      operational_issues: aggregate_operational_issues(fresh),
       entries: entries
     }
   end
@@ -220,13 +269,20 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   @doc "Renders a concise Markdown summary of an outcome report."
   @spec render_markdown(map()) :: String.t()
   def render_markdown(report) when is_map(report) do
+    calibrated = Map.get(report, :calibrated_prs, report.evaluated_prs)
+
     status =
       if report.ready_for_tuning? do
-        "**Ready for calibration:** #{report.evaluated_prs}/#{report.min_sample_size} evaluated PRs collected."
+        "**Ready for calibration:** #{calibrated}/#{report.min_sample_size} evaluated PRs collected."
       else
         "**Collect more data before relaxing rules:** " <>
-          "#{report.evaluated_prs}/#{report.min_sample_size} evaluated closed PRs."
+          "#{calibrated}/#{report.min_sample_size} evaluated closed PRs."
       end
+
+    stale_note =
+      if report.stale_sha_count > 0,
+        do: " (#{report.stale_sha_count} stale excluded from aggregates)",
+        else: ""
 
     sections = [
       "## PR Gate Outcome Funnel Report",
@@ -236,7 +292,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
       "- **Closed/merged PRs:** #{report.total_prs} " <>
         "(#{report.evaluated_prs} evaluated, #{report.unevaluated_prs} without PR Gate comment)",
       "- **Telemetry schema:** v1=#{report.schema_counts.v1}, v0=#{report.schema_counts.v0} · " <>
-        "**Stale evaluated SHA:** #{report.stale_sha_count}",
+        "**Stale evaluated SHA:** #{report.stale_sha_count}#{stale_note}",
       "",
       "### Funnel Summary",
       "| Category | Total | Merged clean | Merged w/ changes | Closed unmerged | Reverted | Clean % |",
@@ -271,8 +327,6 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     |> Enum.join("\n")
     |> Kernel.<>("\n")
   end
-
-  defp empty_reverts, do: %{pr_numbers: MapSet.new(), commit_shas: MapSet.new()}
 
   defp paginate_prs(_owner, _name, remaining, _cursor, acc) when remaining <= 0,
     do: {:ok, Enum.reverse(acc)}
@@ -336,23 +390,11 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end
   end
 
-  defp parse_revert_log(raw) do
-    raw
-    |> String.split("\x1e", trim: true)
-    |> Enum.reduce(empty_reverts(), fn record, acc ->
-      case String.split(record, "\x1f", parts: 3) do
-        [_sha, subject, body] -> record_revert(String.trim(subject), body, acc)
-        _ -> acc
-      end
-    end)
-  end
-
   defp record_revert("Revert " <> _ = subject, body, acc) do
     pr_numbers =
-      Regex.scan(~r/\(#(\d+)\)/, subject)
-      |> Enum.reduce(acc.pr_numbers, fn [_, num], set ->
-        MapSet.put(set, String.to_integer(num))
-      end)
+      subject
+      |> extract_reverted_pr_numbers()
+      |> Enum.reduce(acc.pr_numbers, &MapSet.put(&2, &1))
 
     commit_shas =
       Regex.scan(~r/This reverts commit ([0-9a-f]{7,40})/i, body)
@@ -365,12 +407,29 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
 
   defp record_revert(_, _, acc), do: acc
 
+  defp extract_reverted_pr_numbers(subject) do
+    case Regex.run(~r/\ARevert\s+"(.*)"(?:\s+\(#\d+\))?\z/, subject) do
+      [_, quoted_title] ->
+        case Regex.scan(~r/\(#(\d+)\)/, quoted_title) |> List.last() do
+          [_, num] -> [String.to_integer(num)]
+          nil -> []
+        end
+
+      nil ->
+        case Regex.run(~r/\(#(\d+)\)/, subject) do
+          [_, num] -> [String.to_integer(num)]
+          nil -> []
+        end
+    end
+  end
+
   defp classify_evaluated_pr(pr, gate_comment, meta, merged?, reverts) do
     number = pr["number"]
     author = pr["author"]
     closed_at = pr["mergedAt"] || pr["closedAt"]
+    closed_dt = parse_dt(closed_at)
     anchor_at = gate_anchor_at(gate_comment, get_nodes(pr, "timelineItems"), closed_at)
-    signals = compute_signals(pr, author, anchor_at, reverts)
+    signals = compute_signals(pr, author, anchor_at, closed_dt, reverts)
     reasons = meta["reasons"] || []
     head_sha = pr["headRefOid"]
     eval_sha = meta["head_sha"]
@@ -401,33 +460,52 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     }
   end
 
-  defp compute_signals(pr, author, anchor_at, reverts) do
+  defp compute_signals(pr, author, anchor_at, closed_dt, reverts) do
     reviews = get_nodes(pr, "reviews")
     comments = get_nodes(pr, "comments")
     commits = get_nodes(pr, "commits")
-    review_threads = get_in(pr, ["reviewThreads", "totalCount"]) || 0
-
-    post_comments =
-      Enum.count(comments, fn c ->
-        not bot_author?(c["author"]) and after_anchor?(c["createdAt"], anchor_at)
-      end)
 
     %{
       reverted?: reverted_pr?(pr["number"], get_in(pr, ["mergeCommit", "oid"]), reverts),
-      changes_requested?:
-        Enum.any?(
-          reviews,
-          &(not bot_author?(&1["author"]) and &1["state"] == "CHANGES_REQUESTED")
-        ),
-      human_comments: review_threads + post_comments,
-      post_commits: count_post_gate_commits(commits, bot_author?(author), anchor_at)
+      changes_requested?: Enum.any?(reviews, &human_changes_requested?(&1, anchor_at, closed_dt)),
+      human_comments:
+        count_human_thread_comments(pr, anchor_at, closed_dt) +
+          count_human_issue_comments(comments, anchor_at, closed_dt),
+      post_commits: count_post_gate_commits(commits, bot_author?(author), anchor_at, closed_dt)
     }
   end
 
-  defp count_post_gate_commits(commits, bot_pr?, anchor_at) do
+  defp human_changes_requested?(review, anchor_at, closed_dt) do
+    not bot_author?(review["author"]) and review["state"] == "CHANGES_REQUESTED" and
+      review_timestamp_in_window?(review["submittedAt"], anchor_at, closed_dt)
+  end
+
+  defp review_timestamp_in_window?(nil, _anchor_at, _closed_dt), do: true
+
+  defp review_timestamp_in_window?(ts, anchor_at, closed_dt),
+    do: in_review_window?(ts, anchor_at, closed_dt)
+
+  defp count_human_thread_comments(pr, anchor_at, closed_dt) do
+    pr
+    |> get_nodes("reviewThreads")
+    |> Enum.flat_map(&get_nodes(&1, "comments"))
+    |> Enum.count(fn c ->
+      not bot_author?(c["author"]) and in_review_window?(c["createdAt"], anchor_at, closed_dt)
+    end)
+  end
+
+  defp count_human_issue_comments(comments, anchor_at, closed_dt) do
+    Enum.count(comments, fn c ->
+      not bot_author?(c["author"]) and in_review_window?(c["createdAt"], anchor_at, closed_dt)
+    end)
+  end
+
+  defp count_post_gate_commits(commits, bot_pr?, anchor_at, closed_dt) do
     Enum.count(commits, fn node ->
       commit = node["commit"] || %{}
-      after_anchor?(commit["committedDate"], anchor_at) and not (bot_pr? and bot_commit?(commit))
+
+      in_review_window?(commit["committedDate"], anchor_at, closed_dt) and
+        not (bot_pr? and bot_commit?(commit))
     end)
   end
 
@@ -488,10 +566,14 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   defp later_dt(dt, nil), do: dt
   defp later_dt(a, b), do: if(DateTime.compare(a, b) == :gt, do: a, else: b)
 
-  defp after_anchor?(timestamp, anchor_dt) do
+  defp in_review_window?(timestamp, anchor_dt, closed_dt) do
     case {parse_dt(timestamp), anchor_dt} do
-      {%DateTime{} = ts, %DateTime{} = anchor} -> DateTime.compare(ts, anchor) == :gt
-      _ -> false
+      {%DateTime{} = ts, %DateTime{} = anchor} ->
+        DateTime.compare(ts, anchor) == :gt and
+          (is_nil(closed_dt) or DateTime.compare(ts, closed_dt) != :gt)
+
+      _ ->
+        false
     end
   end
 
