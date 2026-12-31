@@ -151,10 +151,26 @@ defmodule ZaimuTomo.Langfuse do
   """
   @spec render_local_prompt(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
   def render_local_prompt(name, variables) when is_binary(name) and is_map(variables) do
-    with {:ok, {_id, _prompt_name, _version, template}} <- fetch_local_prompt(name) do
+    with {:ok, template} <- local_prompt_template(name) do
       compile_prompt(template, variables)
     end
   end
+
+  @doc "Returns the built-in template without making network calls."
+  @spec local_prompt_template(String.t()) :: {:ok, String.t()} | {:error, term()}
+  def local_prompt_template(name) when is_binary(name) do
+    with {:ok, {_, _, _, template}} <- fetch_local_prompt(name), do: {:ok, template}
+  end
+
+  @doc "Compiles a template, checking all placeholders have values."
+  @spec compile_prompt_template(String.t(), map()) :: {:ok, String.t()} | {:error, term()}
+  def compile_prompt_template(template, variables) when is_binary(template) and is_map(variables),
+    do: compile_prompt(template, variables)
+
+  @doc "Returns sorted unique placeholder names."
+  @spec prompt_template_variables(String.t()) :: [String.t()]
+  def prompt_template_variables(template) when is_binary(template),
+    do: template_variables(template)
 
   @doc false
   @spec local_prompt_variables(String.t()) :: {:ok, [String.t()]} | {:error, term()}
