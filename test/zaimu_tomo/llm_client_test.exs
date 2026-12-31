@@ -1152,4 +1152,102 @@ defmodule ZaimuTomo.LLMClientTest do
       end
     end
   end
+
+  describe "extract_invoice_for_eval/3 and resolve_eval_config/1" do
+    test "compiles a custom prompt locally, overrides backend and model and records usage" do
+      original = Application.get_env(:zaimu_tomo, :langfuse, [])
+      on_exit(fn -> Application.put_env(:zaimu_tomo, :langfuse, original) end)
+
+      Application.put_env(:zaimu_tomo, :langfuse,
+        enabled: true,
+        prompt_fetcher: fn _, _ -> raise "Langfuse must not be called in eval mode" end
+      )
+
+      template = "CUSTOM EVAL PROMPT (currency={{currency_hint}})\nOCR:\n{{ocr_markdown}}\n"
+      plug = {OllamaStub, self()}
+
+      assert {:ok, data, meta} =
+               eval_with_plug(plug, "Total: CHF 12.00", prompt_template: template)
+
+      assert %{amount_to_pay_cents: 1200, issuer: "Example Ltd"} = data
+      assert %{"extractor_backend" => "ollama", "extractor_model" => "extractor"} = meta
+      assert meta["finish_reason"] == "stop"
+      assert %{"input_tokens" => 10, "output_tokens" => 10} = meta["usage"]
+      assert_received {:ollama_request, _, _, %{"messages" => [%{"content" => text} | _]}}
+      assert text =~ "CUSTOM EVAL PROMPT (currency=CHF)"
+      assert text =~ "Total: CHF 12.00"
+    end
+
+    test "rejects unknown backends, blank models and missing API keys" do
+      assert {:error, {:invalid_backend, "bogus"}} =
+               LLMClient.resolve_eval_config(backend: "bogus")
+
+      assert {:error, :invalid_model} =
+               LLMClient.resolve_eval_config(backend: :ollama, model: "   ")
+
+      original = Application.fetch_env!(:zaimu_tomo, :nousresearch)
+      on_exit(fn -> Application.put_env(:zaimu_tomo, :nousresearch, original) end)
+      Application.put_env(:zaimu_tomo, :nousresearch, Keyword.put(original, :api_key, nil))
+
+      assert {:error, {:missing_api_key, :nousresearch}} =
+               LLMClient.resolve_eval_config(backend: :nousresearch, model: "qwen/qwen4-35b-a3b")
+    end
+
+    test "truncated HTTP 200 retains usage, cost and finish reason" do
+      plug =
+        completion("truncated-resp", "", "length", %{
+          prompt_tokens: 1000,
+          completion_tokens: 8192,
+          total_tokens: 9192,
+          total_cost: 0.0125
+        })
+
+      assert {:error, :missing_structured_output, meta} = eval_with_plug(plug)
+      assert %{"extractor_backend" => "ollama", "extractor_model" => "extractor"} = meta
+      assert meta["finish_reason"] == "length"
+
+      assert %{"input_tokens" => 1000, "output_tokens" => 8192, "total_cost" => 0.0125} =
+               meta["usage"]
+    end
+
+    test "invalid currency on HTTP 200 retains usage and finish reason" do
+      content =
+        Jason.encode!(%{
+          amount_to_pay_cents: 1000,
+          invoice_date: "2026-01-02",
+          invoice_number: "A-1",
+          currency: "NOPE",
+          reason_for_payment: nil,
+          issuer: "Example AG"
+        })
+
+      usage = %{prompt_tokens: 500, completion_tokens: 45, total_tokens: 545}
+      plug = completion("invalid-currency-resp", content, "stop", usage)
+      assert {:error, {:validation_failed, _}, meta} = eval_with_plug(plug)
+      assert meta["finish_reason"] == "stop"
+      assert %{"input_tokens" => 500, "output_tokens" => 45} = meta["usage"]
+    end
+
+    test "HTTP 400 returns a request error without usage metadata" do
+      plug = fn conn ->
+        Req.Test.json(Plug.Conn.put_status(conn, 400), %{error: %{message: "bad request"}})
+      end
+
+      assert {:error, {:llm_request_failed, %{status: 400}}} = eval_with_plug(plug)
+    end
+  end
+
+  defp eval_with_plug(plug, text \\ "Total: CHF 10.00", opts \\ []) do
+    model = [backend: :ollama, model: "extractor", req_http_options: [plug: plug]]
+    LLMClient.extract_invoice_for_eval(text, "CHF", model ++ opts)
+  end
+
+  defp completion(id, content, reason, usage) do
+    message = %{role: "assistant", content: content}
+    choice = %{index: 0, message: message, finish_reason: reason}
+
+    fn conn ->
+      Req.Test.json(conn, %{id: id, model: "extractor", choices: [choice], usage: usage})
+    end
+  end
 end
