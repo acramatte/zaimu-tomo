@@ -144,11 +144,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
 
   defp run_compare(compares, opts) do
     if opts[:replay], do: Mix.raise("--compare cannot be combined with --replay")
-
-    case ExtractorEval.compare(compares, opts) do
-      {:ok, report} -> IO.puts(ExtractorEval.format_report(report))
-      {:error, reason} -> Mix.raise(format_error(reason))
-    end
+    handle_eval_result(ExtractorEval.compare(compares, opts))
   end
 
   defp run_evaluate(opts) do
@@ -157,20 +153,42 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
       {:ok, _} = Application.ensure_all_started(:req_llm)
     end
 
-    case ExtractorEval.evaluate(opts) do
-      {:ok, report} -> IO.puts(ExtractorEval.format_report(report))
-      {:error, reason} -> Mix.raise(format_error(reason))
-    end
+    handle_eval_result(ExtractorEval.evaluate(opts))
+  end
+
+  defp handle_eval_result({:ok, report}) do
+    IO.puts(ExtractorEval.format_report(report))
+  end
+
+  defp handle_eval_result({:error, {:post_eval_write_failed, path, reason, report}}) do
+    IO.puts(ExtractorEval.format_report(report))
+    Mix.raise("failed to write #{path} (#{inspect(reason)}); report printed above")
+  end
+
+  defp handle_eval_result({:error, reason}) do
+    Mix.raise(format_error(reason))
   end
 
   defp format_error({:file_already_exists, path}),
     do: "refusing to overwrite existing file #{path} (pass --overwrite to replace)"
+
+  defp format_error({:path_is_directory, path}),
+    do: "output path is a directory: #{path}"
+
+  defp format_error({:unwritable_path, path, reason}),
+    do: "output path is not writable: #{path} (#{inspect(reason)})"
+
+  defp format_error({:invalid_output_path, path}),
+    do: "invalid output path: #{inspect(path)}"
 
   defp format_error({:missing_api_key, backend}),
     do: "extractor replay for backend #{backend} is missing its API key environment variable"
 
   defp format_error({:invalid_backend, value}),
     do: "invalid --backend #{inspect(value)} (expected flm, ollama, nousresearch, or mistral)"
+
+  defp format_error({:invalid_prompt_template, :missing_ocr_markdown_placeholder}),
+    do: "prompt template must include the {{ocr_markdown}} placeholder"
 
   defp format_error({:invalid_prompt_template, {:missing_prompt_variables, missing}}),
     do: "prompt template references unsupported variables: #{Enum.join(missing, ", ")}"

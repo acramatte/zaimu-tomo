@@ -179,7 +179,7 @@ defmodule ZaimuTomo.LLMClient do
   `:temperature`, `:req_http_options`, or a pre-resolved `:eval_config`.
   """
   @spec extract_invoice_for_eval(String.t(), String.t(), keyword()) ::
-          {:ok, ExtractedData.t(), map()} | {:error, term()}
+          {:ok, ExtractedData.t(), map()} | {:error, term()} | {:error, term(), map()}
   def extract_invoice_for_eval(markdown, currency_hint, opts \\ [])
       when is_binary(markdown) and is_binary(currency_hint) and is_list(opts) do
     with {:ok, resolved} <- fetch_or_resolve_eval_config(opts),
@@ -213,18 +213,18 @@ defmodule ZaimuTomo.LLMClient do
            resolved.req_llm_opts
          ) do
       {:ok, response} ->
-        with {:ok, extracted_data} <-
-               response
-               |> structured_object()
-               |> parse_extracted_data(resolved.backend, resolved.config) do
-          meta = %{
-            "extractor_model" => resolved.model,
-            "extractor_backend" => Atom.to_string(resolved.backend),
-            "usage" => extract_response_usage(response),
-            "finish_reason" => extract_finish_reason(response)
-          }
+        meta = %{
+          "extractor_model" => resolved.model,
+          "extractor_backend" => Atom.to_string(resolved.backend),
+          "usage" => extract_response_usage(response),
+          "finish_reason" => extract_finish_reason(response)
+        }
 
-          {:ok, extracted_data, meta}
+        case response
+             |> structured_object()
+             |> parse_extracted_data(resolved.backend, resolved.config) do
+          {:ok, extracted_data} -> {:ok, extracted_data, meta}
+          {:error, reason} -> {:error, reason, meta}
         end
 
       {:error, reason} ->

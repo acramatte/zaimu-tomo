@@ -166,26 +166,40 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
     Enum.join(header ++ strict_rows ++ issuer_rows ++ reason_row, "\n")
   end
 
-  defp format_hygiene_section(%{issuer_hygiene_violation_count: 0}), do: nil
-
   defp format_hygiene_section(overall) do
-    kinds =
-      overall.issuer_hygiene_by_kind
-      |> Enum.sort_by(fn {k, v} -> {-v, k} end)
-      |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{v}" end)
+    lines =
+      [
+        format_pred_hygiene_line(overall),
+        format_truth_hygiene_line(overall)
+      ]
+      |> Enum.reject(&is_nil/1)
 
-    "Issuer hygiene violations: #{overall.issuer_hygiene_violation_count} (#{kinds})"
+    if lines == [], do: nil, else: Enum.join(lines, "\n")
+  end
+
+  defp format_pred_hygiene_line(%{issuer_hygiene_violation_count: 0}), do: nil
+
+  defp format_pred_hygiene_line(overall) do
+    "Issuer hygiene violations: #{overall.issuer_hygiene_violation_count} (#{format_counts(overall.issuer_hygiene_by_kind)})"
+  end
+
+  defp format_truth_hygiene_line(%{truth_hygiene_violation_count: 0}), do: nil
+
+  defp format_truth_hygiene_line(overall) do
+    "Ground-truth issuer hygiene notes: #{overall.truth_hygiene_violation_count} (#{format_counts(overall.truth_hygiene_by_kind)})"
+  end
+
+  defp format_counts(map) do
+    map
+    |> Enum.sort_by(fn {k, v} -> {-v, k} end)
+    |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{v}" end)
   end
 
   defp format_operational_section(op, overall) do
     error_part =
-      if map_size(overall.error_counts) == 0 do
-        "none"
-      else
-        overall.error_counts
-        |> Enum.sort_by(fn {k, v} -> {-v, k} end)
-        |> Enum.map_join(", ", fn {k, v} -> "#{k}=#{v}" end)
-      end
+      if map_size(overall.error_counts) == 0,
+        do: "none",
+        else: format_counts(overall.error_counts)
 
     [
       "## Operational",
@@ -206,22 +220,25 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
       "| --- | --- | --- | --- | --- | --- |"
     ]
 
-    rows =
-      Enum.map(cases, fn c ->
-        detail =
-          cond do
-            c.status != "ok" -> c.error || "error"
-            c.hygiene_violations != [] -> Enum.join(c.hygiene_violations, ", ")
-            true -> "-"
-          end
-
-        fields = if c.mismatched_fields == [], do: "-", else: Enum.join(c.mismatched_fields, ", ")
-
-        "| #{c.document_id} | #{c.split} | #{c.challenge_eval} | #{c.status} | #{fields} | #{detail} |"
-      end)
-
+    rows = Enum.map(cases, &format_case_row/1)
     Enum.join(header ++ rows, "\n")
   end
+
+  defp format_case_row(c) do
+    fields = if c.mismatched_fields == [], do: "-", else: Enum.join(c.mismatched_fields, ", ")
+
+    "| #{c.document_id} | #{c.split} | #{c.challenge_eval} | #{c.status} | #{fields} | #{format_case_detail(c)} |"
+  end
+
+  defp format_case_detail(%{status: status, error: err, finish_reason: fr}) when status != "ok" do
+    base = err || "error"
+    if is_binary(fr) and fr != "", do: "#{base} (finish_reason=#{fr})", else: base
+  end
+
+  defp format_case_detail(%{hygiene_violations: [_ | _] = violations}),
+    do: Enum.join(violations, ", ")
+
+  defp format_case_detail(_case), do: "-"
 
   defp format_comparison(report) do
     [
@@ -375,6 +392,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
       "issuer_hygiene_violation_count" => g.issuer_hygiene_violation_count,
       "issuer_hygiene_violation_rate" => g.issuer_hygiene_violation_rate,
       "issuer_hygiene_by_kind" => g.issuer_hygiene_by_kind,
+      "truth_hygiene_violation_count" => g.truth_hygiene_violation_count,
+      "truth_hygiene_by_kind" => g.truth_hygiene_by_kind,
       "per_field" => Map.new(g.per_field, fn {k, v} -> {k, stringify_keys(v)} end)
     }
   end
@@ -399,6 +418,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Formatter do
       "challenge_eval" => c.challenge_eval,
       "status" => c.status,
       "error" => c.error,
+      "finish_reason" => c.finish_reason,
       "mismatched_fields" => c.mismatched_fields,
       "hygiene_violations" => c.hygiene_violations
     }

@@ -49,7 +49,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     with {:ok, input_path} <- fetch_input_path(opts),
          {:ok, records} <- read_jsonl_file(input_path),
          {:ok, report} <- evaluate_records(records, Keyword.put(opts, :source, input_path)),
-         :ok <- maybe_write_json(Keyword.get(opts, :output_json), report) do
+         :ok <- write_json_preserving_report(Keyword.get(opts, :output_json), report) do
       {:ok, report}
     end
   end
@@ -61,26 +61,15 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   def evaluate_records(records, opts \\ []) when is_list(records) and is_list(opts) do
     with {:ok, plan} <- prepare(opts),
          {:ok, samples, skipped, replay_summary} <- collect_samples(records, plan) do
-      scored = Enum.map(samples, &Scoring.score_sample/1)
-      summary = Scoring.summarize(scored, case_limit: plan.case_limit)
+      report = build_single_report(records, samples, skipped, replay_summary, plan)
 
-      report = %{
-        kind: :single,
-        source: plan.source,
-        mode: if(plan.replay?, do: :replay, else: :offline),
-        splits_filter: plan.splits_filter,
-        challenge_only: plan.challenge_only?,
-        total_records: length(records),
-        skipped: skipped,
-        replay: replay_summary,
-        overall: summary.overall,
-        by_split: summary.by_split,
-        challenge: summary.challenge,
-        operational: summary.operational,
-        cases: summary.cases
-      }
+      case maybe_save_replay_after_run(plan, samples) do
+        :ok ->
+          {:ok, report}
 
-      {:ok, report}
+        {:error, {:write_failed, path, reason}} ->
+          {:error, {:post_eval_write_failed, path, reason, report}}
+      end
     end
   end
 
@@ -103,7 +92,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
          {:ok, shared_ids} <- resolve_shared_cohort(loaded),
          :ok <- validate_consistent_truth(loaded, shared_ids),
          report = build_comparison_report(loaded, shared_ids, plan),
-         :ok <- maybe_write_json(Keyword.get(opts, :output_json), report) do
+         :ok <- write_json_preserving_report(Keyword.get(opts, :output_json), report) do
       {:ok, report}
     end
   end
@@ -132,6 +121,27 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   @spec to_json_map(map()) :: map()
   defdelegate to_json_map(report), to: Formatter
 
+  defp build_single_report(records, samples, skipped, replay_summary, plan) do
+    scored = Enum.map(samples, &Scoring.score_sample/1)
+    summary = Scoring.summarize(scored, case_limit: plan.case_limit)
+
+    %{
+      kind: :single,
+      source: plan.source,
+      mode: if(plan.replay?, do: :replay, else: :offline),
+      splits_filter: plan.splits_filter,
+      challenge_only: plan.challenge_only?,
+      total_records: length(records),
+      skipped: skipped,
+      replay: replay_summary,
+      overall: summary.overall,
+      by_split: summary.by_split,
+      challenge: summary.challenge,
+      operational: summary.operational,
+      cases: summary.cases
+    }
+  end
+
   defp prepare(opts) do
     replay? = Keyword.get(opts, :replay, false) == true
     overwrite? = Keyword.get(opts, :overwrite, false) == true
@@ -141,6 +151,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
            normalize_concurrency(Keyword.get(opts, :concurrency, @default_concurrency)),
          {:ok, case_limit} <-
            normalize_case_limit(Keyword.get(opts, :case_limit, @default_case_limit)),
+         :ok <- maybe_check_writable_path(Keyword.get(opts, :output_json), true),
          {:ok, replay_cfg} <- prepare_replay(replay?, overwrite?, opts) do
       {:ok,
        %{
@@ -230,8 +241,13 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
            currency_hint: @default_currency_hint,
            ocr_markdown: "sample"
          }) do
-      {:ok, _compiled} -> :ok
-      {:error, reason} -> {:error, {:invalid_prompt_template, reason}}
+      {:ok, _compiled} ->
+        if "ocr_markdown" in Langfuse.prompt_template_variables(template),
+          do: :ok,
+          else: {:error, {:invalid_prompt_template, :missing_ocr_markdown_placeholder}}
+
+      {:error, reason} ->
+        {:error, {:invalid_prompt_template, reason}}
     end
   end
 
@@ -302,25 +318,27 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     candidates = Enum.reverse(rev_eligible)
     cfg = plan.replay_cfg
     samples = run_replay_stream(candidates, cfg, plan.concurrency)
+    succeeded = Enum.count(samples, &(&1["status"] == "ok"))
+    failed = length(samples) - succeeded
 
-    with :ok <- maybe_save_replay(cfg.save_path, samples) do
-      succeeded = Enum.count(samples, &(&1["status"] == "ok"))
-      failed = length(samples) - succeeded
+    summary = %{
+      backend: cfg.backend,
+      model: cfg.model,
+      prompt_label: cfg.prompt_label,
+      prompt_sha256: cfg.prompt_sha256,
+      attempted: length(samples),
+      succeeded: succeeded,
+      failed: failed,
+      saved_path: cfg.save_path
+    }
 
-      summary = %{
-        backend: cfg.backend,
-        model: cfg.model,
-        prompt_label: cfg.prompt_label,
-        prompt_sha256: cfg.prompt_sha256,
-        attempted: length(samples),
-        succeeded: succeeded,
-        failed: failed,
-        saved_path: cfg.save_path
-      }
-
-      {:ok, samples, skipped, summary}
-    end
+    {:ok, samples, skipped, summary}
   end
+
+  defp maybe_save_replay_after_run(%{replay?: true, replay_cfg: %{save_path: path}}, samples),
+    do: maybe_save_replay(path, samples)
+
+  defp maybe_save_replay_after_run(_plan, _samples), do: :ok
 
   defp run_replay_stream([], _cfg, _concurrency), do: []
 
@@ -336,8 +354,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     |> Enum.zip(candidates)
     |> Enum.map(fn
       {{:ok, sample}, _candidate} -> sample
-      {{:exit, :timeout}, candidate} -> failed_replay_sample(candidate, cfg, "timeout", nil)
-      {{:exit, _reason}, candidate} -> failed_replay_sample(candidate, cfg, "task_exit", nil)
+      {{:exit, :timeout}, candidate} -> failed_replay_sample(candidate, cfg, "timeout", nil, %{})
+      {{:exit, _reason}, candidate} -> failed_replay_sample(candidate, cfg, "task_exit", nil, %{})
     end)
   end
 
@@ -360,15 +378,18 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
           meta: meta
         )
 
+      {:error, reason, meta} when is_map(meta) ->
+        failed_replay_sample(candidate, cfg, classify_eval_error(reason), latency_ms, meta)
+
       {:error, reason} ->
-        failed_replay_sample(candidate, cfg, classify_eval_error(reason), latency_ms)
+        failed_replay_sample(candidate, cfg, classify_eval_error(reason), latency_ms, %{})
     end
   end
 
-  defp failed_replay_sample(candidate, cfg, error_class, latency_ms) do
+  defp failed_replay_sample(candidate, cfg, error_class, latency_ms, meta) do
     build_replay_sample(candidate, cfg, nil, "error", error_class,
       latency_ms: latency_ms,
-      meta: %{}
+      meta: meta
     )
   end
 
@@ -813,11 +834,65 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp maybe_check_writable_path(nil, _overwrite?), do: :ok
   defp maybe_check_writable_path(path, overwrite?), do: check_writable_path(path, overwrite?)
 
-  defp check_writable_path(path, false) do
-    if File.exists?(path), do: {:error, {:file_already_exists, path}}, else: :ok
+  defp check_writable_path(path, overwrite?) when is_binary(path) do
+    cond do
+      String.trim(path) == "" -> {:error, {:invalid_output_path, path}}
+      File.dir?(path) -> {:error, {:path_is_directory, path}}
+      File.exists?(path) and not overwrite? -> {:error, {:file_already_exists, path}}
+      File.exists?(path) -> probe_existing_file_writable(path)
+      true -> probe_new_path_writable(path)
+    end
   end
 
-  defp check_writable_path(_path, true), do: :ok
+  defp check_writable_path(other, _overwrite?), do: {:error, {:invalid_output_path, other}}
+
+  defp probe_existing_file_writable(path) do
+    case File.open(path, [:append]) do
+      {:ok, io} ->
+        File.close(io)
+        :ok
+
+      {:error, reason} ->
+        {:error, {:unwritable_path, path, reason}}
+    end
+  end
+
+  defp probe_new_path_writable(path) do
+    ancestor = path |> Path.expand() |> Path.dirname() |> nearest_existing_ancestor()
+
+    if File.dir?(ancestor) do
+      probe_directory_writable(ancestor, path)
+    else
+      {:error, {:unwritable_path, path, :enotdir}}
+    end
+  end
+
+  defp nearest_existing_ancestor(dir) do
+    if File.exists?(dir) do
+      dir
+    else
+      parent = Path.dirname(dir)
+      if parent == dir, do: dir, else: nearest_existing_ancestor(parent)
+    end
+  end
+
+  defp probe_directory_writable(dir, target_path) do
+    probe =
+      Path.join(
+        dir,
+        ".zaimu_eval_probe_#{System.unique_integer([:positive])}_#{:rand.uniform(1_000_000)}"
+      )
+
+    case File.open(probe, [:write, :exclusive]) do
+      {:ok, io} ->
+        File.close(io)
+        _ = File.rm(probe)
+        :ok
+
+      {:error, reason} ->
+        {:error, {:unwritable_path, target_path, reason}}
+    end
+  end
 
   defp maybe_save_replay(nil, _samples), do: :ok
 
@@ -831,11 +906,18 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     write_file_creating_dirs(path, body)
   end
 
-  defp maybe_write_json(nil, _report), do: :ok
+  defp write_json_preserving_report(nil, _report), do: :ok
 
-  defp maybe_write_json(path, report) do
+  defp write_json_preserving_report(path, report) do
     body = report |> to_json_map() |> Jason.encode!(pretty: true)
-    write_file_creating_dirs(path, body <> "\n")
+
+    case write_file_creating_dirs(path, body <> "\n") do
+      :ok ->
+        :ok
+
+      {:error, {:write_failed, failed_path, reason}} ->
+        {:error, {:post_eval_write_failed, failed_path, reason, report}}
+    end
   end
 
   defp write_file_creating_dirs(path, content) do

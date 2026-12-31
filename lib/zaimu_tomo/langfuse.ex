@@ -178,6 +178,14 @@ defmodule ZaimuTomo.Langfuse do
     compile_prompt(template, variables)
   end
 
+  @doc """
+  Returns the sorted unique `{{variable}}` names referenced by `template`.
+  """
+  @spec prompt_template_variables(String.t()) :: [String.t()]
+  def prompt_template_variables(template) when is_binary(template) do
+    template_variables(template)
+  end
+
   @doc false
   @spec local_prompt_variables(String.t()) :: {:ok, [String.t()]} | {:error, term()}
   def local_prompt_variables(name) when is_binary(name) do

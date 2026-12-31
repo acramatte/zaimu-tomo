@@ -1218,5 +1218,99 @@ defmodule ZaimuTomo.LLMClientTest do
       assert {:error, {:missing_api_key, :nousresearch}} =
                LLMClient.resolve_eval_config(backend: :nousresearch, model: "qwen/qwen4-35b-a3b")
     end
+
+    test "preserves usage, cost, and finish_reason on HTTP 200 missing output or invalid currency, and none on HTTP 400" do
+      truncated_plug = fn conn ->
+        response = %{
+          id: "truncated-resp",
+          model: "extractor",
+          choices: [
+            %{
+              index: 0,
+              message: %{role: "assistant", content: ""},
+              finish_reason: "length"
+            }
+          ],
+          usage: %{
+            prompt_tokens: 1000,
+            completion_tokens: 8192,
+            total_tokens: 9192,
+            total_cost: 0.0125
+          }
+        }
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(response))
+      end
+
+      assert {:error, :missing_structured_output, meta} =
+               LLMClient.extract_invoice_for_eval("Total: CHF 10.00", "CHF",
+                 backend: :ollama,
+                 model: "extractor",
+                 req_http_options: [plug: truncated_plug]
+               )
+
+      assert meta["extractor_backend"] == "ollama"
+      assert meta["extractor_model"] == "extractor"
+      assert meta["finish_reason"] == "length"
+      assert meta["usage"]["input_tokens"] == 1000
+      assert meta["usage"]["output_tokens"] == 8192
+      assert meta["usage"]["total_cost"] == 0.0125
+
+      invalid_currency_plug = fn conn ->
+        response = %{
+          id: "invalid-currency-resp",
+          model: "extractor",
+          choices: [
+            %{
+              index: 0,
+              message: %{
+                role: "assistant",
+                content:
+                  Jason.encode!(%{
+                    amount_to_pay_cents: 1000,
+                    invoice_date: "2026-01-02",
+                    invoice_number: "A-1",
+                    currency: "NOPE",
+                    reason_for_payment: nil,
+                    issuer: "Example AG"
+                  })
+              },
+              finish_reason: "stop"
+            }
+          ],
+          usage: %{prompt_tokens: 500, completion_tokens: 45, total_tokens: 545}
+        }
+
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(200, Jason.encode!(response))
+      end
+
+      assert {:error, {:validation_failed, _errors}, val_meta} =
+               LLMClient.extract_invoice_for_eval("Total: CHF 10.00", "CHF",
+                 backend: :ollama,
+                 model: "extractor",
+                 req_http_options: [plug: invalid_currency_plug]
+               )
+
+      assert val_meta["finish_reason"] == "stop"
+      assert val_meta["usage"]["input_tokens"] == 500
+      assert val_meta["usage"]["output_tokens"] == 45
+
+      http_400_plug = fn conn ->
+        conn
+        |> Plug.Conn.put_resp_content_type("application/json")
+        |> Plug.Conn.send_resp(400, Jason.encode!(%{error: %{message: "bad request"}}))
+      end
+
+      assert {:error, {:llm_request_failed, %{status: 400}}} =
+               LLMClient.extract_invoice_for_eval("Total: CHF 10.00", "CHF",
+                 backend: :ollama,
+                 model: "extractor",
+                 req_http_options: [plug: http_400_plug]
+               )
+    end
   end
 end

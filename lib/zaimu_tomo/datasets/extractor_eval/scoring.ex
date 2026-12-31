@@ -33,7 +33,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
     {:email, ~r/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/},
     {:iban, ~r/\b[A-Z]{2}\d{2}(?:\s?[A-Z0-9]{4}){3,7}\b/i},
     {:vat_uid,
-     ~r/(?:\bCHE[- ]?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b|\b(?:VAT|TVA|MWST|UID|UST-ID)\s*(?:NO\.?|NR\.?|ID)?\s*[:#]?\s*[A-Z0-9-]{4,})/i},
+     ~r/(?:\bCHE[- ]?\d{3}[.\s]?\d{3}[.\s]?\d{3}\b|(?i:\b(?:VAT|TVA|MWST|UID|UST-ID)(?:\s*(?:NO\.?|NR\.?|ID))?(?:\s*[:#]\s*|\s+)(?=(?:[A-Z0-9-]*\d){4})[A-Z0-9-]{4,}\b))/},
     {:phone, ~r/(?:\+|00)\d{1,3}[\s.-]?\(?\d{1,4}\)?[\s.-]?\d{2,4}[\s.-]?\d{2,4}/},
     {:postal_address,
      ~r/(?:\b(?:CH|DE|FR|AT|IT|NL|BE|LU)-\d{4,5}\b|,\s*\d{4,5}\s+\p{L}{2,}|\b(?:postfach|case\s+postale|p\.?\s*o\.?\s*box)\b|\b\p{L}+(?:strasse|straße|weg|platz|gasse|allee)\s+\d+\b|\b\d+\s+\p{L}+\s+(?:street|st\.|avenue|ave\.|road|rd\.|blvd\.|boulevard|drive|dr\.|lane|ln\.)|\b(?:rue|avenue|boulevard|route|chemin|place|impasse|allée)\s+(?:de\s+|du\s+|des\s+|d'|la\s+|le\s+|l')?\p{L}+[^\n]*\b\d+\b)/iu}
@@ -113,7 +113,9 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
     truth = Map.get(sample, "ground_truth") || %{}
     status = Map.get(sample, "status") || "error"
     field_results = score_fields(sample_prediction(status, sample), truth)
-    hygiene = field_results["issuer"].hygiene_violations
+    issuer_result = field_results["issuer"]
+    hygiene = issuer_result.hygiene_violations
+    truth_hygiene = issuer_result.truth_hygiene_violations
     flags = core_pass_flags(field_results, hygiene)
 
     %{
@@ -128,7 +130,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       core_5_exact: flags.core_5_exact,
       core_5_clean: flags.core_5_clean,
       mismatched_fields: mismatched_core_fields(field_results, hygiene),
-      hygiene_violations: Enum.map(hygiene, &Atom.to_string/1)
+      hygiene_violations: Enum.map(hygiene, &Atom.to_string/1),
+      truth_hygiene_violations: Enum.map(truth_hygiene, &Atom.to_string/1)
     }
   end
 
@@ -195,10 +198,16 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
     core_5_count = Enum.count(samples, & &1.core_5_exact)
     core_5_clean_count = Enum.count(samples, & &1.core_5_clean)
     hygiene_count = Enum.count(samples, &(&1.hygiene_violations != []))
+    truth_hygiene_count = Enum.count(samples, &(&1.truth_hygiene_violations != []))
 
     hygiene_by_kind =
       samples
       |> Enum.flat_map(& &1.hygiene_violations)
+      |> Enum.frequencies()
+
+    truth_hygiene_by_kind =
+      samples
+      |> Enum.flat_map(& &1.truth_hygiene_violations)
       |> Enum.frequencies()
 
     error_counts =
@@ -221,6 +230,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       issuer_hygiene_violation_count: hygiene_count,
       issuer_hygiene_violation_rate: safe_rate(hygiene_count, count),
       issuer_hygiene_by_kind: hygiene_by_kind,
+      truth_hygiene_violation_count: truth_hygiene_count,
+      truth_hygiene_by_kind: truth_hygiene_by_kind,
       per_field: aggregate_per_field(samples, count)
     }
   end
@@ -324,19 +335,27 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
         challenge_eval: s.challenge_eval,
         status: s.status,
         error: s.error,
+        finish_reason: get_in(s, [:meta, "finish_reason"]),
         mismatched_fields: s.mismatched_fields,
         hygiene_violations: s.hygiene_violations
       }
     end)
   end
 
-  defp score_fields(nil, _truth) do
+  defp score_fields(nil, truth) do
+    truth_hygiene = issuer_hygiene_violations(truth["issuer"])
+
     %{
       "amount_to_pay_cents" => %{match: false},
       "currency" => %{match: false},
       "invoice_date" => %{match: false},
       "invoice_number" => %{match: false},
-      "issuer" => %{match: false, loose_match: false, hygiene_violations: []},
+      "issuer" => %{
+        match: false,
+        loose_match: false,
+        hygiene_violations: [],
+        truth_hygiene_violations: truth_hygiene
+      },
       "reason_for_payment" => %{null_match: false, token_f1: 0.0}
     }
   end
@@ -344,7 +363,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
   defp score_fields(pred, truth) do
     pred_issuer = pred["issuer"]
     truth_issuer = truth["issuer"]
-    hygiene = issuer_hygiene_violations(pred_issuer)
+    truth_hygiene = issuer_hygiene_violations(truth_issuer)
+    introduced_hygiene = issuer_hygiene_violations(pred_issuer) -- truth_hygiene
 
     exact_issuer? =
       Splits.normalize_issuer(pred_issuer) == Splits.normalize_issuer(truth_issuer) and
@@ -366,7 +386,8 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
       "issuer" => %{
         match: exact_issuer?,
         loose_match: loose_issuer?,
-        hygiene_violations: hygiene
+        hygiene_violations: introduced_hygiene,
+        truth_hygiene_violations: truth_hygiene
       },
       "reason_for_payment" => %{
         null_match: blank?(pred["reason_for_payment"]) == blank?(truth["reason_for_payment"]),

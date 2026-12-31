@@ -504,6 +504,294 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalTest do
     end
   end
 
+  describe "findings 1-4 regressions" do
+    test "finding 1: ordinary VAT words pass Core 5/5, real VAT leaks still fail, and dirty truth is winnable and flagged" do
+      for clean_name <- ["VAT Group AG", "Vattenfall AB", "Vatican Library Shop"] do
+        fields = %{
+          "amount_to_pay_cents" => 1000,
+          "currency" => "CHF",
+          "invoice_date" => "2026-01-02",
+          "invoice_number" => "A-1",
+          "issuer" => clean_name,
+          "reason_for_payment" => nil
+        }
+
+        row = replay_row(1, "train", fields, fields)
+        assert {:ok, report} = ExtractorEval.evaluate_records([row])
+        assert report.overall.core_5_exact_rate == 1.0
+        assert report.overall.issuer_hygiene_by_kind == %{}
+      end
+
+      assert :vat_uid in Scoring.issuer_hygiene_violations("Example AG CHE-123.456.789")
+      assert :vat_uid in Scoring.issuer_hygiene_violations("Example AG VAT: 123456")
+
+      dirty_truth = %{
+        "amount_to_pay_cents" => 1000,
+        "currency" => "CHF",
+        "invoice_date" => "2026-01-02",
+        "invoice_number" => "A-1",
+        "issuer" => "Exemplum SA, Rue du Lac 12, 1003 Lausanne",
+        "reason_for_payment" => nil
+      }
+
+      exact_row = replay_row(2, "train", dirty_truth, dirty_truth)
+      assert {:ok, exact_report} = ExtractorEval.evaluate_records([exact_row])
+      assert exact_report.overall.core_5_exact_rate == 1.0
+      assert exact_report.overall.issuer_hygiene_violation_count == 0
+      assert exact_report.overall.truth_hygiene_violation_count == 1
+      assert exact_report.overall.truth_hygiene_by_kind == %{"postal_address" => 1}
+
+      formatted = ExtractorEval.format_report(exact_report)
+      assert formatted =~ "Ground-truth issuer hygiene notes: 1 (postal_address=1)"
+      refute formatted =~ "Exemplum"
+      refute formatted =~ "Rue du Lac"
+
+      json = ExtractorEval.to_json_map(exact_report)
+      assert json["overall"]["truth_hygiene_violation_count"] == 1
+    end
+
+    @tag :tmp_dir
+    test "finding 2: preflight rejects a prompt template with typo {ocr_markdown} and makes 0 requests",
+         %{tmp_dir: tmp_dir} do
+      prompt_path = Path.join(tmp_dir, "typo_prompt.txt")
+      File.write!(prompt_path, "Extract invoice fields.\nOCR:\n{ocr_markdown}\n")
+
+      called = :atomics.new(1, [])
+
+      eval_fun = fn _md, _hint, _tpl ->
+        :atomics.add(called, 1, 1)
+        {:error, :should_not_run}
+      end
+
+      records = [
+        canonical_record(1, "train",
+          truth: base_truth("Exemplum SA", 1000),
+          prediction: base_truth("Exemplum SA", 1000)
+        )
+      ]
+
+      assert {:error, {:invalid_prompt_template, :missing_ocr_markdown_placeholder}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 prompt_file: prompt_path,
+                 eval_fun: eval_fun
+               )
+
+      assert :atomics.get(called, 1) == 0
+
+      canonical_path = Path.join(tmp_dir, "canonical.jsonl")
+      write_jsonl(canonical_path, records)
+
+      assert_raise Mix.Error, ~r/\{\{ocr_markdown\}\}/, fn ->
+        EvalExtractor.run([
+          "--input",
+          canonical_path,
+          "--replay",
+          "--prompt-file",
+          prompt_path,
+          "--backend",
+          "ollama",
+          "--model",
+          "extractor"
+        ])
+      end
+    end
+
+    @tag :tmp_dir
+    test "finding 3: preflight rejects unwritable --save-replay and --output-json with 0 calls, keeps overwrite guard, and prints report on post-run write failure",
+         %{tmp_dir: tmp_dir} do
+      regular_file = Path.join(tmp_dir, "not_a_dir")
+      File.write!(regular_file, "file")
+      existing_dir = Path.join(tmp_dir, "existing_dir")
+      File.mkdir_p!(existing_dir)
+      existing_replay = Path.join(tmp_dir, "existing_replay.jsonl")
+      File.write!(existing_replay, "{}\n")
+
+      called = :atomics.new(1, [])
+
+      eval_fun = fn _md, _hint, _tpl ->
+        :atomics.add(called, 1, 1)
+        {:error, :should_not_run}
+      end
+
+      records = [
+        canonical_record(1, "train",
+          truth: base_truth("Exemplum SA", 1000),
+          prediction: base_truth("Exemplum SA", 1000)
+        )
+      ]
+
+      # Parent is a file (:enotdir)
+      assert {:error, {:unwritable_path, _, :enotdir}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: eval_fun,
+                 save_replay: Path.join(regular_file, "out.jsonl")
+               )
+
+      # Empty --save-replay ""
+      assert {:error, {:invalid_output_path, ""}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: eval_fun,
+                 save_replay: ""
+               )
+
+      # --save-replay DIR --overwrite
+      assert {:error, {:path_is_directory, ^existing_dir}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 overwrite: true,
+                 eval_fun: eval_fun,
+                 save_replay: existing_dir
+               )
+
+      # --output-json DIR
+      assert {:error, {:path_is_directory, ^existing_dir}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: eval_fun,
+                 output_json: existing_dir
+               )
+
+      # Existing replay file without --overwrite still refused with 0 calls
+      assert {:error, {:file_already_exists, ^existing_replay}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: eval_fun,
+                 save_replay: existing_replay
+               )
+
+      assert :atomics.get(called, 1) == 0
+
+      # If a write still fails after the run, report is preserved and CLI prints it anyway.
+      midflight_save = Path.join(tmp_dir, "becomes_dir.jsonl")
+
+      midflight_fun = fn _md, _hint, _tpl ->
+        File.mkdir_p!(midflight_save)
+
+        {:ok,
+         struct!(ExtractedData,
+           amount_to_pay_cents: 1000,
+           currency: "CHF",
+           invoice_date: "2026-09-01",
+           invoice_number: "INV-1",
+           issuer: "Exemplum SA",
+           reason_for_payment: "Monthly service"
+         ), %{"extractor_backend" => "flm", "extractor_model" => "m1"}}
+      end
+
+      assert {:error, {:post_eval_write_failed, ^midflight_save, :eisdir, preserved_report}} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: midflight_fun,
+                 save_replay: midflight_save
+               )
+
+      assert preserved_report.overall.core_5_exact_count == 1
+    end
+
+    @tag :tmp_dir
+    test "finding 4: failed replay rows preserve billed usage, cost, and finish_reason without leaking PII",
+         %{tmp_dir: tmp_dir} do
+      replay_path = Path.join(tmp_dir, "failed_usage.jsonl")
+
+      records = [
+        canonical_record(1, "train",
+          truth: base_truth("Exemplum Secret AG", 1000),
+          prediction: base_truth("Exemplum Secret AG", 1000)
+        ),
+        canonical_record(2, "train",
+          truth: base_truth("Other Secret SA", 2000),
+          prediction: base_truth("Other Secret SA", 2000)
+        ),
+        canonical_record(3, "train",
+          truth: base_truth("Third Secret GmbH", 3000),
+          prediction: base_truth("Third Secret GmbH", 3000)
+        )
+      ]
+
+      eval_fun = fn md, _hint, _tpl ->
+        cond do
+          md =~ "doc-1" ->
+            {:error, :missing_structured_output,
+             %{
+               "extractor_backend" => "nousresearch",
+               "extractor_model" => "qwen/qwen4-35b-a3b",
+               "usage" => %{
+                 "input_tokens" => 1000,
+                 "output_tokens" => 8192,
+                 "total_cost" => 0.015
+               },
+               "finish_reason" => "length"
+             }}
+
+          md =~ "doc-2" ->
+            {:error, {:validation_failed, %{currency: ["must be a supported ISO 4217 code"]}},
+             %{
+               "extractor_backend" => "nousresearch",
+               "extractor_model" => "qwen/qwen4-35b-a3b",
+               "usage" => %{"input_tokens" => 500, "output_tokens" => 50, "total_cost" => 0.002},
+               "finish_reason" => "stop"
+             }}
+
+          true ->
+            {:error, {:llm_request_failed, %{status: 400, reason: "bad request"}}}
+        end
+      end
+
+      assert {:ok, report} =
+               ExtractorEval.evaluate_records(records,
+                 replay: true,
+                 eval_fun: eval_fun,
+                 save_replay: replay_path
+               )
+
+      assert report.overall.failed == 3
+      assert report.overall.core_5_exact_rate == 0.0
+      assert report.operational.total_input_tokens == 1500
+      assert report.operational.total_output_tokens == 8242
+      assert_in_delta report.operational.total_cost, 0.017, 1.0e-6
+
+      saved_rows =
+        replay_path
+        |> File.read!()
+        |> String.split("\n", trim: true)
+        |> Enum.map(&Jason.decode!/1)
+
+      [row1, row2, row3] = saved_rows
+
+      assert row1["meta"]["usage"] == %{
+               "input_tokens" => 1000,
+               "output_tokens" => 8192,
+               "total_cost" => 0.015
+             }
+
+      assert row1["meta"]["finish_reason"] == "length"
+
+      assert row2["meta"]["usage"] == %{
+               "input_tokens" => 500,
+               "output_tokens" => 50,
+               "total_cost" => 0.002
+             }
+
+      assert row2["meta"]["finish_reason"] == "stop"
+      assert row3["meta"]["usage"] == nil
+      assert row3["meta"]["finish_reason"] == nil
+
+      formatted = ExtractorEval.format_report(report)
+      assert formatted =~ "in=1500"
+      assert formatted =~ "out=8242"
+      assert formatted =~ "$0.0170"
+      assert formatted =~ "finish_reason=length"
+
+      for secret <- ["Exemplum Secret", "Other Secret", "Third Secret", "Invoice OCR markdown"] do
+        refute formatted =~ secret
+        refute report |> ExtractorEval.to_json_map() |> Jason.encode!() =~ secret
+      end
+    end
+  end
+
   defp base_truth(issuer, amount_cents, opts \\ []) do
     %{
       "amount_to_pay_cents" => amount_cents,
