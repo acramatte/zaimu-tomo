@@ -325,7 +325,8 @@ defmodule ZaimuTomo.Langfuse do
       - amount_to_pay_cents: the invoice grand total including VAT, in cents (e.g. the "Total de tous les services et livraisons" line). Ignore subtotals, VAT lines, payment lines ("Paiement effectué") and the "Montant dû" balance, even if the balance is 0.00. Use 0 for a zero-total invoice and a negative integer for a credit note or refund.
       - If the total line has no amount, use the sum of the line items' incl.-VAT amounts.
       - currency: ISO 4217 code. If several currencies appear, choose {{currency_hint}} when present, otherwise the currency of the grand total.
-      - invoice_date: ISO 8601 YYYY-MM-DD.
+      - invoice_date: the invoice issue/document date in ISO 8601 YYYY-MM-DD (not the payment due date, delivery date, or billing period).
+      - invoice_number: the printed invoice, bill, receipt, order, or document reference number verbatim (strip only the field label such as "Invoice #", "Facture n°", "Rechnungsnummer", or "Ref.", keeping prefixes, letters, and hyphens). Ignore customer/member/policy/account numbers and 27-digit Swiss QR-bill/ISR bank payment references when a shorter invoice, bill, receipt, order, or transaction ID is present. Do not return null when a receipt, ticket, or bill prints an order, transaction, or reference ID; return null only if no document or transaction identifier appears at all.
       - issuer: the issuing company or merchant name only, as printed (e.g. "Swisscom (Suisse) SA", "Anthropic, PBC"). Exclude street address, postal code, city, country, VAT/UID, phone, email, and IBAN.
       - reason_for_payment: a short phrase copied or condensed from the item descriptions. Use null if there is none. Never invent one.
 
