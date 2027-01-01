@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.10.0](https://github.com/acramatte/zaimu-tomo/compare/v0.9.0...v0.10.0) (2027-01-01)
+
+
+### Features
+
+* add PR Gate outcome telemetry, funnel report, and PR scoping guidance ([66bd709](https://github.com/acramatte/zaimu-tomo/commit/66bd709184f5e1c9f8d3733741bb20b84cdd7951))
+* **datasets:** add --runs multi-run stability evaluation to extractor eval ([2e062cb](https://github.com/acramatte/zaimu-tomo/commit/2e062cb1455c539f9bafdbbdb01156c6cafa4dfa))
+* **datasets:** add multi-run decision stability sweeps and OpenRouter cost coverage ([1b34ca1](https://github.com/acramatte/zaimu-tomo/commit/1b34ca17c689616d3a0ce35f9c3d6fbf5bee42f1))
+* upgrade DecisionSpec to v3 and switch default decision backend to TypeSafe jev-1.16.0 @ 0.80 ([6970499](https://github.com/acramatte/zaimu-tomo/commit/697049904bccfa86c6cb994efeafc22b442a86f9))
+
+
+### Bug Fixes
+
+* **datasets:** keep local dataset builds outside temporary storage ([8c5e8cc](https://github.com/acramatte/zaimu-tomo/commit/8c5e8cc42d8d2614aba19aecd5687ab7ec4b9c67))
+* **datasets:** validate run cohorts before eval and run replay passes sequentially ([50b0e56](https://github.com/acramatte/zaimu-tomo/commit/50b0e56dba82dd77162e21667a4b934dce6d681f))
+* **prompts:** add invoice_number rule and clarify invoice_date in extract-invoice ([e5ab042](https://github.com/acramatte/zaimu-tomo/commit/e5ab0423f1b628ed289108d57a5e5aa79f00e42b))
+* resolve all 13 PR Gate telemetry and outcome-report interrogation findings ([d90eda5](https://github.com/acramatte/zaimu-tomo/commit/d90eda5f88e7a2d91d7eb94f41230ed1b7e12de1))
+* tighten PR Gate outcome signal windows, revert parsing, and stale SHA filtering ([0945d9c](https://github.com/acramatte/zaimu-tomo/commit/0945d9c5ddeb0209c28ebede9eec26cb5512e55a))
+
 ## [0.9.0](https://github.com/acramatte/zaimu-tomo/compare/v0.8.3...v0.9.0) (2026-12-31)
 
 
