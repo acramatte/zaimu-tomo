@@ -346,6 +346,11 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
                   "name" => "github-actions[bot]",
                   "email" => "bot@example.com",
                   "user" => nil
+                },
+                "committer" => %{
+                  "name" => "GitHub",
+                  "email" => "noreply@github.com",
+                  "user" => nil
                 }
               }
             }
@@ -360,48 +365,113 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       assert entry.outcome == :merged_clean
     end
 
-    test "ignores custom GitHub App bot refresh commits with GraphQL user.login while counting human commits" do
-      base = %{
-        author: %{"login" => "zaimu-tomo-release", "__typename" => "Bot"},
-        comment_body:
-          gate_comment(
-            :auto_merge,
-            :tier0_fast_path,
-            ["fast_path:release_please_only"],
-            @sha_b
-          ),
-        comment_created_at: "2027-01-01T10:00:00Z",
-        head_sha: @sha_b,
-        merged_at: "2027-01-01T14:00:00Z"
+    test "ignores custom GitHub App bot refresh commits only when author matches PR bot and committer is GitHub or same bot" do
+      app_actor = %{
+        "name" => "zaimu-tomo-release[bot]",
+        "email" => "123456+zaimu-tomo-release[bot]@users.noreply.github.com",
+        "user" => %{"login" => "zaimu-tomo-release[bot]"}
       }
 
-      bot_refresh =
-        pr_fixture(
-          220,
-          Map.put(base, :commits, [
+      base = fn author ->
+        %{
+          author: author,
+          comment_body:
+            gate_comment(
+              :auto_merge,
+              :tier0_fast_path,
+              ["fast_path:release_please_only"],
+              @sha_b
+            ),
+          comment_created_at: "2027-01-01T10:00:00Z",
+          head_sha: @sha_b,
+          merged_at: "2027-01-01T14:00:00Z"
+        }
+      end
+
+      classify_commit = fn pr_num, pr_author, author, committer ->
+        commit_node =
+          %{
+            "oid" => @sha_b,
+            "committedDate" => "2027-01-01T12:00:00Z",
+            "messageHeadline" => "chore(main): release 0.10.0",
+            "author" => author
+          }
+          |> then(fn c ->
+            if committer == :omit, do: c, else: Map.put(c, "committer", committer)
+          end)
+
+        pr_fixture(pr_num, Map.put(base.(pr_author), :commits, [%{"commit" => commit_node}]))
+        |> OutcomeReport.classify_pr()
+      end
+
+      rp_pr = %{"login" => "zaimu-tomo-release", "__typename" => "Bot"}
+      dep_pr = %{"login" => "dependabot", "__typename" => "Bot"}
+
+      # Allowed: same bot author with GitHub API/web-flow committer or same bot committer.
+      for committer <- [
+            %{"name" => "GitHub", "email" => "noreply@github.com", "user" => nil},
             %{
-              "commit" => %{
-                "oid" => @sha_b,
-                "committedDate" => "2027-01-01T12:00:00Z",
-                "messageHeadline" => "chore(main): release 0.10.0",
-                "author" => %{
-                  "name" => "zaimu-tomo-release[bot]",
-                  "email" => "123456+zaimu-tomo-release[bot]@users.noreply.github.com",
-                  "user" => %{"login" => "zaimu-tomo-release[bot]"}
-                }
-              }
-            }
-          ])
-        )
+              "name" => "GitHub",
+              "email" => "noreply@github.com",
+              "user" => %{"login" => "web-flow"}
+            },
+            app_actor
+          ] do
+        entry = classify_commit.(220, rp_pr, app_actor, committer)
+        assert entry.post_gate_commits == 0
+        assert entry.outcome == :merged_clean
+      end
 
-      clean_entry = OutcomeReport.classify_pr(bot_refresh)
-      assert clean_entry.post_gate_commits == 0
-      assert clean_entry.outcome == :merged_clean
+      # Finding 1: human amend keeps bot as author but sets human as committer (linked, unlinked, or missing).
+      for committer <- [
+            %{
+              "name" => "acramatte",
+              "email" => "acramatte@users.noreply.github.com",
+              "user" => %{"login" => "acramatte"}
+            },
+            %{"name" => "acramatte", "email" => "alexis@example.com", "user" => nil},
+            %{
+              "name" => "GitHub",
+              "email" => "noreply@github.com",
+              "user" => %{"login" => "acramatte"}
+            },
+            :omit
+          ] do
+        entry = classify_commit.(221, rp_pr, app_actor, committer)
+        assert entry.post_gate_commits == 1
+        assert entry.outcome == :merged_with_changes
+      end
 
+      # Finding 2: a different bot's commit (or committer) on a bot PR must still count.
+      claude = %{
+        "name" => "claude[bot]",
+        "email" => "1+claude[bot]@users.noreply.github.com",
+        "user" => %{"login" => "claude[bot]"}
+      }
+
+      copilot = %{
+        "name" => "copilot-swe-agent[bot]",
+        "email" => "2+copilot-swe-agent[bot]@users.noreply.github.com",
+        "user" => %{"login" => "copilot-swe-agent[bot]"}
+      }
+
+      gh = %{"name" => "GitHub", "email" => "noreply@github.com", "user" => nil}
+
+      for {pr_author, c_author, c_committer} <- [
+            {dep_pr, claude, gh},
+            {rp_pr, copilot, gh},
+            {rp_pr, app_actor, copilot}
+          ] do
+        entry = classify_commit.(222, pr_author, c_author, c_committer)
+        assert entry.post_gate_commits == 1
+        assert entry.outcome == :merged_with_changes
+      end
+
+      # Human commit on bot PR still counts.
       human_edit =
         pr_fixture(
-          221,
-          Map.put(base, :commits, [commit(@sha_b, "2027-01-01T12:00:00Z", "acramatte")])
+          223,
+          Map.put(base.(rp_pr), :commits, [commit(@sha_b, "2027-01-01T12:00:00Z", "acramatte")])
         )
 
       changed_entry = OutcomeReport.classify_pr(human_edit)

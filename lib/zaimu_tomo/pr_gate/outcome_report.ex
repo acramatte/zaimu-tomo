@@ -120,6 +120,11 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
                   email
                   user { login }
                 }
+                committer {
+                  name
+                  email
+                  user { login }
+                }
               }
             }
           }
@@ -871,7 +876,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
       post_commits:
         count_post_gate_commits(
           commits,
-          bot_author?(author),
+          pr_bot_slug(author),
           anchor_at,
           closed_dt,
           timeline,
@@ -909,7 +914,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end)
   end
 
-  defp count_post_gate_commits(commits, bot_pr?, anchor_at, closed_dt, timeline, opts) do
+  defp count_post_gate_commits(commits, pr_bot_slug, anchor_at, closed_dt, timeline, opts) do
     if pure_rebase_only?(commits, timeline, anchor_at, closed_dt, opts[:patch_id]) do
       0
     else
@@ -917,7 +922,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
         commit = node["commit"] || %{}
 
         in_review_window?(commit["committedDate"], anchor_at, closed_dt) and
-          not (bot_pr? and bot_commit?(commit))
+          not bot_commit?(commit, pr_bot_slug)
       end)
     end
   end
@@ -1060,21 +1065,66 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   defp bot_author?(%{"login" => login}), do: bot_login?(login)
   defp bot_author?(_), do: false
 
-  defp bot_commit?(commit) do
-    author = commit["author"] || %{}
-    user_login = get_in(author, ["user", "login"])
+  defp pr_bot_slug(author) do
+    if bot_author?(author), do: normalize_bot_slug(author["login"])
+  end
+
+  # Exempt a post-gate commit only when its author is the PR's own bot and its
+  # committer is either GitHub (API/web-flow commit) or that same bot. Missing
+  # committer metadata fails closed so human amends can never look clean.
+  defp bot_commit?(commit, pr_bot_slug) when is_binary(pr_bot_slug) do
+    actor_matches_bot?(commit["author"], pr_bot_slug) and
+      committer_matches_bot_or_github?(commit["committer"], pr_bot_slug)
+  end
+
+  defp bot_commit?(_commit, _pr_bot_slug), do: false
+
+  defp committer_matches_bot_or_github?(committer, pr_bot_slug) do
+    github_web_flow_committer?(committer) or actor_matches_bot?(committer, pr_bot_slug)
+  end
+
+  defp github_web_flow_committer?(%{} = committer) do
+    name = committer["name"] |> to_string() |> String.trim() |> String.downcase()
+    email = committer["email"] |> to_string() |> String.trim() |> String.downcase()
+    user_login = get_in(committer, ["user", "login"])
+
+    name == "github" and email == "noreply@github.com" and user_login in [nil, "web-flow"]
+  end
+
+  defp github_web_flow_committer?(_), do: false
+
+  defp actor_matches_bot?(%{} = actor, pr_bot_slug) when is_binary(pr_bot_slug) do
+    user_login = get_in(actor, ["user", "login"])
 
     cond do
-      is_binary(user_login) and bot_login?(user_login) ->
-        true
+      is_binary(user_login) ->
+        bot_login?(user_login) and normalize_bot_slug(user_login) == pr_bot_slug
 
       is_nil(user_login) ->
-        identity = "#{author["name"]} #{author["email"]}" |> String.downcase()
-        String.contains?(identity, ["[bot]", "dependabot", "github-actions"])
+        bot_identity_matches?(actor["name"], actor["email"], pr_bot_slug)
 
       true ->
         false
     end
+  end
+
+  defp actor_matches_bot?(_, _), do: false
+
+  defp bot_identity_matches?(name, email, pr_bot_slug) do
+    norm_name = name |> to_string() |> String.trim() |> String.downcase()
+    norm_email = email |> to_string() |> String.trim() |> String.downcase()
+    escaped = Regex.escape(pr_bot_slug)
+
+    name_matches? = norm_name in [pr_bot_slug, "#{pr_bot_slug}[bot]"]
+    noreply_email? = String.ends_with?(norm_email, "@users.noreply.github.com")
+
+    email_matches? =
+      Regex.match?(
+        ~r/(?:\A|\+)#{escaped}(?:\[bot\])?@users\.noreply\.github\.com\z/,
+        norm_email
+      )
+
+    name_matches? and (not noreply_email? or email_matches?)
   end
 
   defp bot_login?(login) when is_binary(login) do
@@ -1084,6 +1134,20 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   end
 
   defp bot_login?(_), do: false
+
+  defp normalize_bot_slug(login) when is_binary(login) do
+    login
+    |> String.trim()
+    |> String.downcase()
+    |> String.trim_leading("app/")
+    |> String.trim_trailing("[bot]")
+    |> case do
+      "" -> nil
+      slug -> slug
+    end
+  end
+
+  defp normalize_bot_slug(_), do: nil
 
   defp author_login(%{"login" => login}) when is_binary(login), do: login
   defp author_login(_), do: "unknown"
