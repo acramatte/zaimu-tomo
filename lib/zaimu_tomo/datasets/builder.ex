@@ -27,7 +27,7 @@ defmodule ZaimuTomo.Datasets.Builder do
   alias ZaimuTomo.{Fingerprint, Repo, Storage}
 
   @version_regex ~r/\A[a-zA-Z0-9][a-zA-Z0-9._-]*\z/
-  @default_output_dir "tmp/datasets"
+  @default_output_dir "datasets"
   @default_seed "zaimu-tomo-v1"
 
   @type summary :: %{
@@ -53,7 +53,7 @@ defmodule ZaimuTomo.Datasets.Builder do
   ## Options
 
     * `:version` (required) — version tag such as `"v001"`.
-    * `:output_dir` — base directory for local output (default `"tmp/datasets"`).
+    * `:output_dir` — base directory for local output (default `"datasets"`).
       Pass `nil` with `upload_s3: true` to upload directly without writing local
       files.
     * `:upload_s3` — when `true`, uploads artifacts under `datasets/<version>/`

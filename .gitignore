@@ -22,6 +22,9 @@ erl_crash.dump
 # Temporary files, for example, from tests.
 /tmp/
 
+# Private invoice datasets and derived exports.
+/datasets/
+
 # Ignore package tarball (built via "mix hex.build").
 zaimu_tomo-*.tar
 

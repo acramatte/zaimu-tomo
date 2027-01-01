@@ -337,6 +337,23 @@ defmodule ZaimuTomo.Datasets.BuilderTest do
     assert Builder.format_summary(summary) =~ "Dataset v001 built (5 records, 1 skipped)"
   end
 
+  test "defaults to datasets and refuses to overwrite an existing version" do
+    user = user_fixture()
+    version = "default-output-#{System.unique_integer([:positive])}"
+    version_dir = Path.join("datasets", version)
+    on_exit(fn -> File.rm_rf!(version_dir) end)
+
+    assert {:ok, summary} = Builder.build(version: version, user_id: user.id)
+    assert summary.output_dir == version_dir
+
+    for filename <- ~w(canonical.jsonl splits.json manifest.json) do
+      assert File.regular?(Path.join(version_dir, filename))
+    end
+
+    assert {:error, {:version_already_exists, ^version}} =
+             Builder.build(version: version, user_id: user.id)
+  end
+
   @tag :tmp_dir
   test "rejects missing or unsafe version names (including dot-only), missing destinations, and silent overwrites",
        %{tmp_dir: tmp_dir} do
