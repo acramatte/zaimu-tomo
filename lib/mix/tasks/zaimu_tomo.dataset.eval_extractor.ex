@@ -88,13 +88,13 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
              ## Examples
 
                  # Historical baseline (zero LLM calls)
-                 #{@task_name} --input tmp/datasets/v003/canonical.jsonl
+                 #{@task_name} --input datasets/v003/canonical.jsonl
 
                  # Dump the built-in prompt template to edit a candidate
                  #{@task_name} --dump-prompt tmp/prompts/extract_invoice_v4.txt
 
                  # Offline replay with a candidate prompt or model
-                 #{@task_name} --input tmp/datasets/v003/canonical.jsonl \\
+                 #{@task_name} --input datasets/v003/canonical.jsonl \\
                    --splits train,validation --replay \\
                    --backend nousresearch --model qwen/qwen4-35b-a3b \\
                    --prompt-file tmp/prompts/extract_invoice_v4.txt \\

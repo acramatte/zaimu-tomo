@@ -5,8 +5,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
   with an optional `--replay` mode to re-evaluate records live across TypeSafe
   Jev, Cloudflare Clef-2, Google Gemini Decision, OpenRouter, or OpenAI.
 
-      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl
-      mix zaimu_tomo.dataset.sweep_jev --input tmp/datasets/v001/canonical.jsonl --splits train,validation
+      mix zaimu_tomo.dataset.sweep_jev --input datasets/v001/canonical.jsonl
+      mix zaimu_tomo.dataset.sweep_jev --input datasets/v001/canonical.jsonl --splits train,validation
       mix zaimu_tomo.dataset.sweep_jev --input tmp/canonical.jsonl --replay --provider google --model gemini-decision-2 --input-mode pdf --documents-dir tmp/docs --save-replay tmp/rep_gemini_pdf.jsonl
       mix zaimu_tomo.dataset.sweep_jev --from-s3 --version v001 --thresholds 0.2,0.25,0.3,0.35,0.4,0.7
 

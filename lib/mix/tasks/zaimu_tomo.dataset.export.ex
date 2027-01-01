@@ -3,8 +3,8 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.Export do
   Derives task-specific JSONL datasets (`extractor_sft`, `verifier_sft`,
   `vlm_sft`, and `eval/{representative,challenge}`) from a `canonical.jsonl`.
 
-      mix zaimu_tomo.dataset.export --input tmp/datasets/v001/canonical.jsonl
-      mix zaimu_tomo.dataset.export --input tmp/datasets/v001/canonical.jsonl --upload-s3 --version v001
+      mix zaimu_tomo.dataset.export --input datasets/v001/canonical.jsonl
+      mix zaimu_tomo.dataset.export --input datasets/v001/canonical.jsonl --upload-s3 --version v001
       mix zaimu_tomo.dataset.export --from-s3 --version v001 --upload-s3
 
   ## Options

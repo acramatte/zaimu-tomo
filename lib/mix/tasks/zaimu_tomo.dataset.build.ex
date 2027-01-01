@@ -5,13 +5,15 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.Build do
   enrichment.
 
       mix zaimu_tomo.dataset.build --version v001
-      mix zaimu_tomo.dataset.build --version v001 --output-dir tmp/datasets --enrich-langfuse
+      mix zaimu_tomo.dataset.build --version v001 --enrich-langfuse
       mix zaimu_tomo.dataset.build --version v001 --upload-s3 --audit-overlay audit_overlay.jsonl
 
   ## Options
 
     * `--version` (required) — version tag such as `v001`.
-    * `--output-dir` — local output root (default `tmp/datasets`).
+    * `--output-dir` — local output root (default `datasets`).
+      Use `--output-dir tmp/datasets` for disposable builds. Local datasets contain
+      private invoice data and are Git-ignored.
     * `--upload-s3` — also upload artifacts under `datasets/<version>/` in S3.
     * `--enrich-langfuse` — enrich runs with Langfuse v3 scores and v2 observations.
     * `--no-verify-storage` — skip `HEAD` existence checks on S3 object keys.

@@ -4,7 +4,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.PublishLangfuse do
   `eval/challenge.jsonl`) into a Langfuse Dataset with deterministic item IDs.
 
       mix zaimu_tomo.dataset.publish_langfuse \\
-        --input tmp/datasets/v001/exports/eval/challenge.jsonl \\
+        --input datasets/v001/exports/eval/challenge.jsonl \\
         --dataset invoice-extraction-challenge-v001 \\
         --task extraction
 
