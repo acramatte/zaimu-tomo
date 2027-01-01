@@ -11,9 +11,9 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate.Report do
 
     * `--repo` — GitHub repository in `owner/name` format (default: inferred from `origin`).
     * `--repo-root` — git repository root for remote inference and revert detection (default `.`).
-    * `--limit` — maximum closed/merged PRs to fetch from GitHub (default `50`).
+    * `--limit` — maximum closed/merged PRs to fetch from GitHub (default `50`, or `500` when `--since` is set without `--limit`).
     * `--since` — include only PRs merged/closed on or after `YYYY-MM-DD`.
-    * `--min-sample` — evaluated PR count before reporting calibration readiness (default `30`).
+    * `--min-sample` — fresh policy PR count before reporting calibration readiness (default `30`).
     * `--input-json` — read a GraphQL-shaped JSON array of PRs instead of calling `gh`.
     * `--output-json` — write the structured report JSON to a file.
     * `--output-md` — write the rendered Markdown report to a file (suppresses stdout output).
@@ -49,15 +49,16 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate.Report do
   defp execute(opts) do
     repo_root = Keyword.get(opts, :repo_root, ".")
 
-    case load_prs(opts, repo_root) do
-      {:ok, prs, target_repo} ->
-        reverts = OutcomeReport.detect_reverts_for_repo(repo_root, target_repo)
-
+    case load_data(opts, repo_root) do
+      {:ok, data} ->
         report =
-          OutcomeReport.analyze(prs,
-            reverts: reverts,
+          OutcomeReport.analyze(data.prs,
+            reverts: data.reverts,
             since: opts[:since],
-            min_sample_size: Keyword.get(opts, :min_sample, 30)
+            min_sample_size: Keyword.get(opts, :min_sample, 30),
+            window_truncated?: data.truncated?,
+            fetch_limit: data.limit,
+            patch_id: data.patch_id
           )
 
         markdown = OutcomeReport.render_markdown(report)
@@ -73,21 +74,44 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate.Report do
     end
   end
 
-  defp load_prs(opts, repo_root) do
+  defp load_data(opts, repo_root) do
     if present?(opts[:input_json]) do
       with {:ok, raw} <- File.read(opts[:input_json]),
-           {:ok, data} when is_list(data) <- Jason.decode(raw) do
-        {:ok, data, opts[:repo]}
+           {:ok, prs} when is_list(prs) <- Jason.decode(raw) do
+        reverts = OutcomeReport.detect_reverts_for_repo(repo_root, opts[:repo])
+        {:ok, %{prs: prs, reverts: reverts, truncated?: false, limit: nil, patch_id: nil}}
       else
         {:ok, _other} -> {:error, :input_json_must_be_array}
         {:error, reason} -> {:error, reason}
       end
     else
-      with {:ok, repo} <- resolve_repo(opts[:repo], repo_root),
-           {:ok, prs} <-
-             OutcomeReport.fetch_github_prs(repo, limit: Keyword.get(opts, :limit, 50)) do
-        {:ok, prs, repo}
-      end
+      load_live_data(opts, repo_root)
+    end
+  end
+
+  defp load_live_data(opts, repo_root) do
+    with {:ok, repo} <- resolve_repo(opts[:repo], repo_root),
+         {:ok, page} <-
+           OutcomeReport.fetch_github_prs_with_meta(repo,
+             limit: opts[:limit],
+             since: opts[:since]
+           ) do
+      local_reverts = OutcomeReport.detect_reverts_for_repo(repo_root, repo)
+
+      reverts =
+        case OutcomeReport.fetch_github_reverts(repo) do
+          {:ok, gh_reverts} -> OutcomeReport.merge_reverts(local_reverts, gh_reverts)
+          {:error, _} -> local_reverts
+        end
+
+      {:ok,
+       %{
+         prs: page.prs,
+         reverts: reverts,
+         truncated?: page.truncated?,
+         limit: page.limit,
+         patch_id: OutcomeReport.github_patch_id_resolver(repo)
+       }}
     end
   end
 
