@@ -270,6 +270,166 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmarkTest do
       assert {:ok, offline} = DecisionBenchmark.compare(saved, thresholds: [0.40, 0.70])
       assert offline.entries == report.entries
     end
+
+    @tag :tmp_dir
+    test "parses OpenRouter provider_cost.cost and aggregates multi-run stability", %{
+      tmp_dir: tmp_dir
+    } do
+      save_dir = Path.join(tmp_dir, "multi_runs")
+
+      rows = [
+        eval_row("tr-1", "train", true, 0.10, "verified", 10, {50, 0, nil}),
+        eval_row("va-1", "validation", false, 0.10, "verified", 10, {50, 0, nil}),
+        eval_row("te-1", "test", true, 0.10, "verified", 10, {50, 0, nil}),
+        eval_row("te-2", "test", false, 0.10, "verified", 10, {50, 0, nil})
+      ]
+
+      counter = :atomics.new(1, signed: false)
+
+      replay_fun = fn spec, text, _candidate, _currency ->
+        call = :atomics.add_get(counter, 1, 1)
+        pass = div(call - 1, length(rows)) + 1
+
+        prob =
+          cond do
+            text =~ "tr-1" -> 0.90
+            text =~ "te-1" -> 0.85
+            text =~ "va-1" -> 0.10
+            # te-2 flips across passes at 0.50 (0.45 -> 0.55 -> 0.45)
+            text =~ "te-2" and pass == 2 -> 0.55
+            true -> 0.45
+          end
+
+        {:ok,
+         DecisionSpec.compose_shadow_result(
+           spec.model,
+           %{"amount_to_pay_cents" => prob},
+           0.5,
+           %{"input_tokens" => 60, "output_tokens" => 0, "provider_cost" => %{"cost" => 0.001}},
+           prompt_version: DecisionSpec.prompt_version(:ocr),
+           provider: to_string(spec.provider),
+           input_mode: "ocr",
+           latency_ms: 20
+         )}
+      end
+
+      assert {:ok, report} =
+               DecisionBenchmark.run_specs(
+                 ["openrouter:google/gemini-decision-2"],
+                 records: rows,
+                 runs: 3,
+                 thresholds: [0.50, 0.70],
+                 focus_threshold: 0.50,
+                 save_dir: save_dir,
+                 replay_fun: replay_fun
+               )
+
+      [entry] = report.entries
+      assert entry.run_count == 3
+      assert entry.test.evaluated_count == 2
+      assert entry.operational.evaluated_count == 12
+      assert_in_delta entry.operational.total_cost, 0.012, 1.0e-6
+      assert entry.stability.runs == 3
+      assert entry.stability.unstable_docs == 1
+      assert entry.stability.unstable_doc_ids == ["te-2"]
+      assert_in_delta entry.stability.max_prob_spread, 0.10, 1.0e-6
+
+      markdown = DecisionBenchmark.format_report(report)
+      assert markdown =~ "## Run Stability"
+      assert markdown =~ "$0.0120"
+
+      assert {:ok, offline} =
+               DecisionBenchmark.compare(["#{entry.label}@0.50=#{entry.path}"],
+                 thresholds: [0.50, 0.70]
+               )
+
+      assert hd(offline.entries).stability == entry.stability
+    end
+
+    @tag :tmp_dir
+    test "preserves exact integer cohort counts in JSON and computes F2=0.0 on zero-flagged runs",
+         %{tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "four_runs.jsonl")
+
+      rows =
+        for {run, prob} <- [{1, 0.90}, {2, 0.10}, {3, 0.10}, {4, 0.10}] do
+          eval_row("d1", "test", true, prob, "verified", 10, {50, 0, 0.001})
+          |> Map.put("run", run)
+        end
+
+      write_jsonl(path, rows)
+
+      assert {:ok, report} =
+               DecisionBenchmark.compare(["Model@0.50=#{path}"], thresholds: [0.50])
+
+      [entry] = report.entries
+      assert entry.test.evaluated_count == 1
+      assert entry.test.positive_count == 1
+      assert entry.test.negative_count == 0
+      assert_in_delta entry.test.tp, 0.25, 1.0e-6
+      assert_in_delta entry.test.fn_count, 0.75, 1.0e-6
+      assert_in_delta entry.test.recall, 0.25, 1.0e-6
+      assert_in_delta entry.test.f2, 0.25, 1.0e-6
+      assert_in_delta entry.stability.f2_min, 0.0, 1.0e-6
+      assert_in_delta entry.stability.f2_max, 1.0, 1.0e-6
+
+      json = DecisionBenchmark.to_json_map(report)
+      [json_entry] = json["entries"]
+      assert json_entry["test"]["evaluated_count"] == 1
+      assert json_entry["test"]["positive_count"] == 1
+      assert json_entry["test"]["negative_count"] == 0
+      assert_in_delta json_entry["test"]["tp"], 0.25, 1.0e-6
+      assert_in_delta json_entry["test"]["fn"], 0.75, 1.0e-6
+    end
+
+    @tag :tmp_dir
+    test "does not silently downgrade a 3-run benchmark when an entire pass fails", %{
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "failed_pass.jsonl")
+
+      ok_row = eval_row("d1", "test", true, 0.90, "verified", 10, {50, 0, 0.001})
+
+      failed_row =
+        put_in(ok_row, ["baseline_jev"], %{
+          "status" => "verification_failed",
+          "model" => "jev-1.16.0",
+          "prompt_version" => DecisionSpec.prompt_version(:ocr),
+          "error_class" => "timeout"
+        })
+        |> Map.put("run", 2)
+
+      write_jsonl(path, [Map.put(ok_row, "run", 1), failed_row, Map.put(ok_row, "run", 3)])
+
+      assert {:error, {:no_common_samples, %{"Model" => ops}}} =
+               DecisionBenchmark.compare(["Model@0.50=#{path}"], thresholds: [0.50])
+
+      assert ops.failures == 1
+    end
+
+    @tag :tmp_dir
+    test "reports unavailable total_cost with pricing coverage when cost data is incomplete", %{
+      tmp_dir: tmp_dir
+    } do
+      path = Path.join(tmp_dir, "partial_cost.jsonl")
+
+      rows = [
+        eval_row("d1", "test", true, 0.90, "verified", 10, {50, 0, 0.01}),
+        eval_row("d2", "test", false, 0.10, "verified", 10, {50, 0, nil})
+      ]
+
+      write_jsonl(path, rows)
+
+      assert {:ok, report} =
+               DecisionBenchmark.compare(["Partial@0.50=#{path}"], thresholds: [0.50])
+
+      [entry] = report.entries
+      assert entry.operational.priced_count == 1
+      assert entry.operational.cost_complete? == false
+      assert entry.operational.total_cost == nil
+      assert_in_delta entry.operational.partial_cost, 0.01, 1.0e-6
+      assert DecisionBenchmark.format_report(report) =~ "n/a (1/2 priced)"
+    end
   end
 
   defp eval_row(
