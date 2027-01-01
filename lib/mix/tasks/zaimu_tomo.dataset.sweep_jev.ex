@@ -56,6 +56,9 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--total-timeout` — optional overall request budget in milliseconds.
     * `--max-retries` — optional HTTP retry count during replay.
     * `--concurrency` — parallel replay workers (`1..16`, default `4`).
+    * `--runs` — repeated sequential replay passes per document (`1..10`,
+      default `1`; requires `--replay` or `--specs`) to measure probability
+      jitter and decision stability across runs.
     * `--save-replay` — optional path to save the replayed JSONL records so
       follow-up sweeps can run offline.
     * `--output-json` — optional path to write the full sweep report as JSON.
@@ -74,11 +77,11 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
   @usage """
   usage: mix zaimu_tomo.dataset.sweep_decision --compare LABEL[@THRESH]=PATH ...
-  mix zaimu_tomo.dataset.sweep_decision --input PATH --specs SPEC,... [--save-dir DIR]
+  mix zaimu_tomo.dataset.sweep_decision --input PATH --specs SPEC,... [--runs N] [--save-dir DIR]
   usage: mix zaimu_tomo.dataset.sweep_jev \
   (--input PATH | --from-s3 --version VERSION | --s3-key KEY) \
   [--splits LIST] [--prompt-version LIST] [--thresholds LIST] \
-  [--focus-threshold FLOAT] [--case-limit N] [--replay] \
+  [--focus-threshold FLOAT] [--case-limit N] [--replay] [--runs N] \
   [--provider typesafe|cloudflare|google|openrouter|openai] [--model MODEL] \
   [--input-mode ocr|pdf|pdf_ocr|image|image_ocr] \
   [--documents-dir PATH | --documents-from-s3] \
@@ -104,6 +107,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     focus_threshold: :string,
     case_limit: :integer,
     replay: :boolean,
+    runs: :integer,
     provider: :string,
     model: :string,
     input_mode: :string,
@@ -150,6 +154,10 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
       _ ->
         if opts[:replay], do: Mix.raise("--compare cannot be combined with --replay")
+
+        if is_integer(opts[:runs]) and opts[:runs] > 1,
+          do: Mix.raise("--compare cannot be combined with --runs")
+
         print_result(DecisionBenchmark.compare(compares, opts), DecisionBenchmark)
     end
   end
@@ -221,6 +229,22 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
 
   defp format_error_message({:incompatible_replay_prompt_version, requested, current}) do
     "--replay produces prompt version #{current}, which is excluded by --prompt-version #{Enum.join(requested, ",")}"
+  end
+
+  defp format_error_message({:invalid_runs, value}) do
+    "invalid --runs #{inspect(value)} (expected integer in 1..#{JevThresholdSweep.max_runs()})"
+  end
+
+  defp format_error_message(:runs_requires_replay) do
+    "--runs > 1 requires --replay or --specs"
+  end
+
+  defp format_error_message(:multi_run_replay_input) do
+    "cannot replay an existing multi-run JSONL file; pass the original single-pass canonical or eval dataset"
+  end
+
+  defp format_error_message(:duplicate_replay_document_ids) do
+    "cannot replay an input containing duplicate document_id rows; deduplicate the dataset first"
   end
 
   defp format_error_message(reason) do

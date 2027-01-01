@@ -48,11 +48,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   @default_case_limit 15
   @default_replay_concurrency 4
   @max_replay_concurrency 16
+  @default_runs 1
+  @max_runs 10
   @replay_task_timeout_ms 60_000
   @unversioned_prompt_label "unversioned"
 
   @type sample :: %{
           document_id: term(),
+          run: pos_integer(),
           split: String.t(),
           expected_issues: [String.t()],
           has_error?: boolean(),
@@ -85,6 +88,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           required(:failed) => non_neg_integer(),
           required(:error_counts) => %{String.t() => non_neg_integer()},
           required(:saved_path) => String.t() | nil,
+          optional(:runs) => pos_integer(),
           optional(:document_skips) => %{atom() => non_neg_integer()}
         }
 
@@ -102,6 +106,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
           recorded_thresholds: [float()],
           skipped: %{atom() => non_neg_integer()},
           replay: replay_summary() | nil,
+          runs: pos_integer(),
+          stability: map() | nil,
           thresholds: [map()],
           verifier_baseline: map() | nil,
           recommended_threshold: float() | nil,
@@ -116,6 +122,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   """
   @spec default_thresholds() :: [float()]
   def default_thresholds, do: @default_thresholds
+
+  @doc false
+  @spec default_runs() :: pos_integer()
+  def default_runs, do: @default_runs
+
+  @doc false
+  @spec max_runs() :: pos_integer()
+  def max_runs, do: @max_runs
 
   @doc """
   Loads a canonical or eval JSONL dataset and runs a Jev threshold sweep.
@@ -191,6 +205,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
            normalize_case_limit(Keyword.get(opts, :case_limit, @default_case_limit)),
          {:ok, concurrency} <-
            normalize_concurrency(Keyword.get(opts, :concurrency, @default_replay_concurrency)),
+         {:ok, runs} <- normalize_runs(Keyword.get(opts, :runs, @default_runs), opts[:replay]),
          {:ok, replay} <- prepare_replay(prompt_version_filter, input_mode, opts) do
       {:ok,
        %{
@@ -203,6 +218,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          focus_override: focus_override,
          case_limit: case_limit,
          concurrency: concurrency,
+         runs: runs,
          replay: replay,
          opts: Keyword.put(opts, :input_mode, input_mode)
        }}
@@ -221,6 +237,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
            ),
          :ok <-
            check_prompt_version_matches(samples, skipped, plan.prompt_version_filter, versions) do
+      {attempted_runs, attempted_doc_ids} = attempted_cohort(rows, plan)
+
       {:ok,
        %{
          source: plan.source,
@@ -228,6 +246,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          prompt_version_filter: plan.prompt_version_filter,
          total_records: length(rows),
          samples: samples,
+         attempted_runs: attempted_runs,
+         attempted_doc_ids: attempted_doc_ids,
          skipped: skipped,
          replay_summary: summary,
          document_skips:
@@ -253,6 +273,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         format_replay_line(report.replay),
         format_skip_line(report.skipped),
         format_sweep_table(report),
+        format_stability_section(report.stability),
         format_per_field_table(report),
         format_diagnostics(report),
         format_recommendation(report)
@@ -273,6 +294,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "prompt_version_filter" => serialize_filter(report.prompt_version_filter),
       "total_records" => report.total_records,
       "evaluated_count" => report.evaluated_count,
+      "observation_count" => report.observation_count,
       "positive_count" => report.positive_count,
       "negative_count" => report.negative_count,
       "split_counts" => report.split_counts,
@@ -281,6 +303,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "recorded_thresholds" => report.recorded_thresholds,
       "skipped" => Map.new(report.skipped, fn {k, v} -> {Atom.to_string(k), v} end),
       "replay" => serialize_replay(report.replay),
+      "runs" => report.runs,
+      "stability" => serialize_stability(report.stability),
       "recommended_threshold" => report.recommended_threshold,
       "focus_threshold" => report.focus_threshold,
       "verifier_baseline" => serialize_verifier_baseline(report.verifier_baseline),
@@ -296,23 +320,118 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   defp maybe_replay_records(records, %{replay: nil}), do: {:ok, records, nil}
 
   defp maybe_replay_records(records, plan) do
-    results =
-      records
-      |> Task.async_stream(&replay_record(&1, plan),
-        max_concurrency: plan.concurrency,
-        timeout: replay_task_timeout(plan.opts),
-        ordered: true,
-        on_timeout: :kill_task
-      )
-      |> Enum.zip(records)
-      |> Enum.map(&unpack_replay_result/1)
+    with :ok <- validate_replay_inputs(records) do
+      results =
+        if plan.runs == 1 do
+          replay_pass(records, plan, nil)
+        else
+          Enum.flat_map(1..plan.runs, &replay_pass(records, plan, &1))
+        end
 
-    updated_records = Enum.map(results, &elem(&1, 0))
-    summary = summarize_replay(results, plan.opts[:save_replay])
+      updated_records = Enum.map(results, &elem(&1, 0))
+      summary = summarize_replay(results, plan.opts[:save_replay], plan.runs)
 
-    with :ok <- maybe_write_replayed_jsonl(summary.saved_path, updated_records) do
-      {:ok, updated_records, summary}
+      with :ok <- maybe_write_replayed_jsonl(summary.saved_path, updated_records) do
+        {:ok, updated_records, summary}
+      end
     end
+  end
+
+  defp validate_replay_inputs(records) do
+    has_run_tag? =
+      Enum.any?(records, fn r -> is_map(r) and not is_nil(Map.get(r, "run")) end)
+
+    doc_ids =
+      for r <- records,
+          is_map(r),
+          id = Map.get(r, "document_id"),
+          not is_nil(id),
+          do: id
+
+    duplicate_ids? = length(doc_ids) != length(Enum.uniq(doc_ids))
+
+    cond do
+      has_run_tag? -> {:error, :multi_run_replay_input}
+      duplicate_ids? -> {:error, :duplicate_replay_document_ids}
+      true -> :ok
+    end
+  end
+
+  defp attempted_cohort(rows, plan) do
+    in_scope =
+      Enum.filter(rows, fn record ->
+        split = record_split(record)
+
+        check_split(split, plan.splits_filter) == :ok and
+          record_has_ground_truth?(record) and
+          check_ocr_faithful(record_ocr_faithful(record), plan.include_unfaithful) == :ok
+      end)
+
+    runs =
+      cond do
+        plan.replay != nil and plan.runs > 1 ->
+          Enum.to_list(1..plan.runs)
+
+        in_scope != [] ->
+          in_scope
+          |> Enum.map(&normalize_run_tag(&1["run"]))
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        rows != [] ->
+          rows
+          |> Enum.map(&normalize_run_tag(&1["run"]))
+          |> Enum.uniq()
+          |> Enum.sort()
+
+        true ->
+          [1]
+      end
+
+    doc_ids =
+      in_scope
+      |> Enum.map(& &1["document_id"])
+      |> Enum.reject(&is_nil/1)
+      |> MapSet.new()
+
+    {runs, doc_ids}
+  end
+
+  defp record_split(record) do
+    if eval_record?(record),
+      do: record["split"] || "unknown",
+      else: get_in(record, ["grouping", "split"]) || "unknown"
+  end
+
+  defp record_ocr_faithful(record) do
+    if eval_record?(record),
+      do: record["ocr_faithful"],
+      else: get_in(record, ["label", "ocr_faithful"])
+  end
+
+  defp record_has_ground_truth?(record) do
+    if eval_record?(record) do
+      match?({:ok, _}, eval_expected_issues(record))
+    else
+      check_canonical_ground_truth(record) == :ok and
+        match?({:ok, _, _}, latest_candidate(record))
+    end
+  end
+
+  defp replay_pass(records, plan, run_idx) do
+    records
+    |> Task.async_stream(&replay_record(&1, plan),
+      max_concurrency: plan.concurrency,
+      timeout: replay_task_timeout(plan.opts),
+      ordered: true,
+      on_timeout: :kill_task
+    )
+    |> Enum.zip(records)
+    |> Enum.map(fn item ->
+      {updated, outcome} = unpack_replay_result(item)
+      tagged = if is_integer(run_idx), do: Map.put(updated, "run", run_idx), else: updated
+      {tagged, outcome}
+    end)
   end
 
   defp replay_task_timeout(opts) do
@@ -433,7 +552,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     {put_record_shadow(original, failed), {:failed, error}}
   end
 
-  defp summarize_replay(results, save_path) do
+  defp summarize_replay(results, save_path, runs) do
     succeeded = Enum.count(results, &(elem(&1, 1) == :ok))
 
     error_counts =
@@ -457,6 +576,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       error_counts: error_counts,
       saved_path: save_path
     }
+
+    summary = if runs > 1, do: Map.put(summary, :runs, runs), else: summary
 
     if map_size(doc_skips) > 0 do
       Map.put(summary, :document_skips, doc_skips)
@@ -579,9 +700,10 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
   # --- Report assembly ---
 
   @doc false
-  def calibrate(samples, thresholds) do
-    rows = Enum.map(thresholds, &evaluate_threshold(samples, &1))
-    choose_recommended_threshold(rows, Enum.count(samples, & &1.has_error?))
+  def calibrate(samples, thresholds, attempted_runs \\ nil) do
+    runs = attempted_runs || infer_runs(samples)
+    rows = Enum.map(thresholds, &evaluate_threshold_runs(samples, &1, runs))
+    choose_recommended_threshold(rows, positive_count_for_runs(samples, runs))
   end
 
   @doc false
@@ -598,22 +720,196 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
     })
   end
 
-  defp build_report(%{
-         source: source,
-         splits_filter: splits_filter,
-         prompt_version_filter: prompt_version_filter,
-         total_records: total_records,
-         samples: samples,
-         skipped: skipped,
-         replay_summary: replay_summary,
-         thresholds: thresholds,
-         focus_override: focus_override,
-         case_limit: case_limit
-       }) do
-    positive_count = Enum.count(samples, & &1.has_error?)
-    negative_count = length(samples) - positive_count
-    threshold_rows = Enum.map(thresholds, &evaluate_threshold(samples, &1))
-    verifier_baseline = evaluate_verifier_baseline(samples)
+  @doc false
+  def score_runs(samples, threshold, attempted_runs \\ nil) do
+    runs = attempted_runs || infer_runs(samples)
+
+    if length(runs) <= 1 do
+      score(samples, threshold)
+    else
+      by_run = Enum.group_by(samples, & &1.run)
+
+      per_run =
+        for run_id <- runs do
+          score(Map.get(by_run, run_id, []), threshold)
+        end
+
+      first = hd(per_run)
+
+      %{
+        evaluated_count: first.evaluated_count,
+        positive_count: first.positive_count,
+        negative_count: first.negative_count,
+        tp: mean_metric(per_run, :tp),
+        fn_count: mean_metric(per_run, :fn_count),
+        fp: mean_metric(per_run, :fp),
+        tn: mean_metric(per_run, :tn),
+        recall: mean_metric(per_run, :recall),
+        precision: mean_metric(per_run, :precision),
+        fpr: mean_metric(per_run, :fpr),
+        f1: mean_metric(per_run, :f1),
+        f2: mean_metric(per_run, :f2),
+        review_rate: mean_metric(per_run, :review_rate),
+        verifier_baseline: first.verifier_baseline
+      }
+    end
+  end
+
+  @doc false
+  def stability(samples, threshold, attempted_runs \\ nil, incomplete_docs \\ nil)
+  def stability(_samples, nil, _attempted_runs, _incomplete_docs), do: nil
+
+  def stability(samples, threshold, attempted_runs, incomplete_docs) do
+    runs = attempted_runs || infer_runs(samples)
+
+    if length(runs) <= 1 do
+      nil
+    else
+      expected_runs = MapSet.new(runs)
+      {complete_groups, partial_count} = partition_complete_docs(samples, expected_runs)
+      incomplete = if is_integer(incomplete_docs), do: incomplete_docs, else: partial_count
+      complete_samples = Enum.flat_map(complete_groups, &elem(&1, 1))
+      docs_compared = length(complete_groups)
+
+      {unstable_ids, spreads, per_run} =
+        stability_run_stats(complete_groups, complete_samples, runs, threshold)
+
+      unstable_count = length(unstable_ids)
+
+      %{
+        runs: length(runs),
+        threshold: threshold,
+        docs_compared: docs_compared,
+        incomplete_docs: incomplete,
+        unstable_docs: unstable_count,
+        unstable_doc_ids: unstable_ids,
+        decision_agreement_rate: safe_div(docs_compared - unstable_count, docs_compared),
+        mean_prob_spread: mean_numbers(spreads),
+        max_prob_spread: if(spreads == [], do: nil, else: Enum.max(spreads)),
+        f2_min: min_metric(per_run, :f2),
+        f2_max: max_metric(per_run, :f2),
+        recall_min: min_metric(per_run, :recall),
+        recall_max: max_metric(per_run, :recall),
+        fp_min: min_metric(per_run, :fp),
+        fp_max: max_metric(per_run, :fp)
+      }
+    end
+  end
+
+  defp stability_run_stats([], _complete_samples, _runs, _threshold), do: {[], [], []}
+
+  defp stability_run_stats(complete_groups, complete_samples, runs, threshold) do
+    by_run = Enum.group_by(complete_samples, & &1.run)
+
+    runs_eval =
+      for run_id <- runs do
+        evaluate_threshold(Map.get(by_run, run_id, []), threshold)
+      end
+
+    {u_ids, sp} = doc_group_variance(complete_groups, threshold)
+    {u_ids, sp, runs_eval}
+  end
+
+  defp infer_runs(samples) do
+    case samples |> Enum.map(& &1.run) |> Enum.uniq() |> Enum.sort() do
+      [] -> [1]
+      runs -> runs
+    end
+  end
+
+  defp positive_count_for_runs(samples, runs) when length(runs) <= 1 do
+    Enum.count(samples, & &1.has_error?)
+  end
+
+  defp positive_count_for_runs(samples, [first_run | _rest]) do
+    samples
+    |> Enum.filter(&(&1.run == first_run))
+    |> Enum.count(& &1.has_error?)
+  end
+
+  defp partition_complete_docs(samples, expected_runs) do
+    expected_size = MapSet.size(expected_runs)
+
+    grouped =
+      samples
+      |> Enum.group_by(& &1.document_id)
+      |> Enum.sort_by(&elem(&1, 0))
+
+    {complete, incomplete} =
+      Enum.split_with(grouped, fn {doc_id, rows} ->
+        not is_nil(doc_id) and
+          length(rows) == expected_size and
+          MapSet.equal?(MapSet.new(Enum.map(rows, & &1.run)), expected_runs)
+      end)
+
+    {complete, length(incomplete)}
+  end
+
+  defp doc_group_variance(complete_groups, threshold) do
+    unstable_ids =
+      for {id, rows} <- complete_groups,
+          decisions = Enum.map(rows, &jev_flagged?(&1.field_probabilities, threshold)),
+          length(Enum.uniq(decisions)) > 1,
+          do: id
+
+    spreads =
+      for {_id, rows} <- complete_groups do
+        probs = Enum.map(rows, & &1.max_error_probability)
+        Enum.max(probs) - Enum.min(probs)
+      end
+
+    {unstable_ids, spreads}
+  end
+
+  defp mean_metric(rows, key), do: rows |> Enum.map(&Map.get(&1, key)) |> mean_numbers()
+
+  defp min_metric(rows, key) do
+    case Enum.filter(Enum.map(rows, &Map.get(&1, key)), &is_number/1) do
+      [] -> nil
+      vals -> Enum.min(vals)
+    end
+  end
+
+  defp max_metric(rows, key) do
+    case Enum.filter(Enum.map(rows, &Map.get(&1, key)), &is_number/1) do
+      [] -> nil
+      vals -> Enum.max(vals)
+    end
+  end
+
+  defp mean_numbers(values) do
+    nums = Enum.filter(values, &is_number/1)
+    if nums == [], do: nil, else: Enum.sum(nums) / length(nums)
+  end
+
+  defp build_report(
+         %{
+           source: source,
+           splits_filter: splits_filter,
+           prompt_version_filter: prompt_version_filter,
+           total_records: total_records,
+           samples: samples,
+           skipped: skipped,
+           replay_summary: replay_summary,
+           thresholds: thresholds,
+           focus_override: focus_override,
+           case_limit: case_limit
+         } = data
+       ) do
+    attempted_runs = Map.get(data, :attempted_runs, infer_runs(samples))
+    attempted_doc_ids = Map.get(data, :attempted_doc_ids, sample_doc_ids(samples))
+    run_count = length(attempted_runs)
+
+    {cohort_samples, unique_docs, incomplete_docs} =
+      select_report_cohort(samples, attempted_runs, attempted_doc_ids)
+
+    positive_count = Enum.count(unique_docs, & &1.has_error?)
+    negative_count = length(unique_docs) - positive_count
+
+    threshold_rows =
+      Enum.map(thresholds, &evaluate_threshold_runs(cohort_samples, &1, attempted_runs))
+
+    verifier_baseline = evaluate_verifier_baseline(unique_docs)
     recommended = choose_recommended_threshold(threshold_rows, positive_count)
     focus = focus_override || recommended || default_focus_threshold(thresholds)
 
@@ -622,10 +918,11 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       splits_filter: splits_filter,
       prompt_version_filter: prompt_version_filter,
       total_records: total_records,
-      evaluated_count: length(samples),
+      evaluated_count: length(unique_docs),
+      observation_count: length(samples),
       positive_count: positive_count,
       negative_count: negative_count,
-      split_counts: count_splits(samples),
+      split_counts: count_splits(unique_docs),
       models:
         samples
         |> Enum.map(& &1.jev_model)
@@ -645,13 +942,65 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
         |> Enum.sort(),
       skipped: skipped,
       replay: replay_summary,
+      runs: run_count,
+      stability: stability(cohort_samples, focus, attempted_runs, incomplete_docs),
       thresholds: threshold_rows,
       verifier_baseline: verifier_baseline,
       recommended_threshold: recommended,
       focus_threshold: focus,
-      per_field: evaluate_per_field(samples, focus),
-      missed_errors: diagnostic_missed_errors(samples, focus, case_limit),
-      false_positives: diagnostic_false_positives(samples, focus, case_limit)
+      per_field: evaluate_per_field(cohort_samples, focus),
+      missed_errors: diagnostic_missed_errors(cohort_samples, focus, case_limit),
+      false_positives: diagnostic_false_positives(cohort_samples, focus, case_limit)
+    }
+  end
+
+  defp sample_doc_ids(samples) do
+    samples |> Enum.map(& &1.document_id) |> Enum.reject(&is_nil/1) |> MapSet.new()
+  end
+
+  defp select_report_cohort(samples, runs, _attempted_doc_ids) when length(runs) <= 1 do
+    {samples, samples, 0}
+  end
+
+  defp select_report_cohort(samples, [first_run | _rest] = runs, attempted_doc_ids) do
+    expected_runs = MapSet.new(runs)
+    {complete_groups, _partial} = partition_complete_docs(samples, expected_runs)
+    complete_ids = MapSet.new(Enum.map(complete_groups, &elem(&1, 0)))
+    complete_samples = Enum.flat_map(complete_groups, &elem(&1, 1))
+    unique_docs = Enum.filter(complete_samples, &(&1.run == first_run))
+    all_seen_ids = MapSet.union(attempted_doc_ids, sample_doc_ids(samples))
+    incomplete_docs = MapSet.size(MapSet.difference(all_seen_ids, complete_ids))
+    {complete_samples, unique_docs, incomplete_docs}
+  end
+
+  defp evaluate_threshold_runs(samples, threshold, runs) when length(runs) <= 1 do
+    evaluate_threshold(samples, threshold)
+  end
+
+  defp evaluate_threshold_runs(samples, threshold, runs) do
+    by_run = Enum.group_by(samples, & &1.run)
+
+    per_run =
+      for run_id <- runs do
+        evaluate_threshold(Map.get(by_run, run_id, []), threshold)
+      end
+
+    first = hd(per_run)
+
+    %{
+      threshold: threshold,
+      tp: mean_metric(per_run, :tp),
+      fn_count: mean_metric(per_run, :fn_count),
+      fp: mean_metric(per_run, :fp),
+      tn: mean_metric(per_run, :tn),
+      recall: mean_metric(per_run, :recall),
+      precision: mean_metric(per_run, :precision),
+      fpr: mean_metric(per_run, :fpr),
+      f1: mean_metric(per_run, :f1),
+      f2: mean_metric(per_run, :f2),
+      review_rate: mean_metric(per_run, :review_rate),
+      verifier_agreement: mean_metric(per_run, :verifier_agreement),
+      verifier_compared: first.verifier_compared
     }
   end
 
@@ -719,19 +1068,23 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       recall: recall,
       precision: precision,
       fpr: fpr,
-      f1: f_beta(precision, recall, 1.0),
-      f2: f_beta(precision, recall, 2.0),
+      f1: f_beta_counts(tp, fn_count, fp, 1.0),
+      f2: f_beta_counts(tp, fn_count, fp, 2.0),
       review_rate: safe_div(tp + fp, total)
     }
   end
 
-  defp f_beta(nil, _recall, _beta), do: nil
-  defp f_beta(_precision, nil, _beta), do: nil
-
-  defp f_beta(precision, recall, beta) do
-    beta_sq = beta * beta
-    denom = beta_sq * precision + recall
-    if denom == 0.0, do: 0.0, else: (1.0 + beta_sq) * precision * recall / denom
+  # Compute F-beta directly from confusion counts so a run with positives that
+  # flags zero documents yields 0.0 instead of nil (which would be silently
+  # dropped by multi-run averaging), while preserving nil when positives == 0.
+  defp f_beta_counts(tp, fn_count, fp, beta) do
+    if tp + fn_count == 0 do
+      nil
+    else
+      beta_sq = beta * beta
+      denom = (1.0 + beta_sq) * tp + beta_sq * fn_count + fp
+      if denom == 0.0, do: 0.0, else: (1.0 + beta_sq) * tp / denom
+    end
   end
 
   defp choose_recommended_threshold(_rows, 0), do: nil
@@ -949,7 +1302,8 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          split,
          expected_issues,
          shadow_info,
-         verifier
+         verifier,
+         record["run"]
        )}
     end
   end
@@ -981,16 +1335,18 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
          split,
          expected_issues,
          shadow_info,
-         latest_run["verification"]
+         latest_run["verification"],
+         record["run"]
        )}
     end
   end
 
-  defp build_sample(document_id, split, expected_issues, shadow_info, verifier) do
+  defp build_sample(document_id, split, expected_issues, shadow_info, verifier, run) do
     verifier_status = is_map(verifier) && verifier["status"]
 
     %{
       document_id: document_id,
+      run: normalize_run_tag(run),
       split: split,
       expected_issues: expected_issues,
       has_error?: expected_issues != [],
@@ -1004,6 +1360,9 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       verifier_flagged?: verifier_flagged(verifier_status)
     }
   end
+
+  defp normalize_run_tag(run) when is_integer(run) and run >= 1, do: run
+  defp normalize_run_tag(_other), do: 1
 
   defp verifier_flagged(status) when is_binary(status) and status != "", do: status != "verified"
   defp verifier_flagged(_other), do: nil
@@ -1287,6 +1646,14 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp normalize_concurrency(other), do: {:error, {:invalid_concurrency, other}}
 
+  defp normalize_runs(nil, _replay?), do: {:ok, @default_runs}
+
+  defp normalize_runs(n, replay?) when is_integer(n) and n >= 1 and n <= @max_runs do
+    if n > 1 and replay? != true, do: {:error, :runs_requires_replay}, else: {:ok, n}
+  end
+
+  defp normalize_runs(other, _replay?), do: {:error, {:invalid_runs, other}}
+
   defp parse_probability(raw) when is_binary(raw) do
     case Float.parse(String.trim(raw)) do
       {val, ""} when val >= 0 and val <= 1 -> {:ok, val}
@@ -1459,10 +1826,10 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp format_metric_columns(row) do
     [
-      pad_int(row.tp, 3),
-      pad_int(row.fn_count, 3),
-      pad_int(row.fp, 3),
-      pad_int(row.tn, 3),
+      pad_count(row.tp, 3),
+      pad_count(row.fn_count, 3),
+      pad_count(row.fp, 3),
+      pad_count(row.tn, 3),
       pad_left(format_pct(row.recall), 7),
       pad_left(format_pct(row.precision), 7),
       pad_left(format_pct(row.fpr), 7),
@@ -1596,6 +1963,27 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp mixed_prompt_version_tip(_report), do: nil
 
+  defp format_stability_section(nil), do: nil
+
+  defp format_stability_section(s) do
+    flips =
+      if s.unstable_docs == 0,
+        do: "0/#{s.docs_compared} docs flipped",
+        else:
+          "#{s.unstable_docs}/#{s.docs_compared} docs flipped (#{Enum.join(s.unstable_doc_ids, ", ")})"
+
+    incomplete_part =
+      if s.incomplete_docs > 0, do: " | incomplete: #{s.incomplete_docs} docs", else: ""
+
+    [
+      "Run stability (#{s.runs} runs at threshold #{format_prob(s.threshold)}):",
+      "  decision stability: #{flips} (agreement #{format_pct(s.decision_agreement_rate)})#{incomplete_part}",
+      "  probability jitter: mean spread #{format_prob_or_na(s.mean_prob_spread)} | max spread #{format_prob_or_na(s.max_prob_spread)}",
+      "  metric ranges: F2 #{format_pct(s.f2_min)}..#{format_pct(s.f2_max)} | Recall #{format_pct(s.recall_min)}..#{format_pct(s.recall_max)} | FP #{format_int_or_na(s.fp_min)}..#{format_int_or_na(s.fp_max)}"
+    ]
+    |> Enum.join("\n")
+  end
+
   # --- Serialization & math helpers ---
 
   defp serialize_filter(:all), do: "all"
@@ -1612,6 +2000,12 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       "saved_path" => replay.saved_path
     }
 
+    base =
+      case Map.get(replay, :runs) do
+        runs when is_integer(runs) and runs > 1 -> Map.put(base, "runs", runs)
+        _other -> base
+      end
+
     case Map.get(replay, :document_skips) do
       skips when is_map(skips) and map_size(skips) > 0 ->
         Map.put(base, "document_skips", Map.new(skips, fn {k, v} -> {to_string(k), v} end))
@@ -1619,6 +2013,28 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
       _other ->
         base
     end
+  end
+
+  defp serialize_stability(nil), do: nil
+
+  defp serialize_stability(s) do
+    %{
+      "runs" => s.runs,
+      "threshold" => s.threshold,
+      "docs_compared" => s.docs_compared,
+      "incomplete_docs" => s.incomplete_docs,
+      "unstable_docs" => s.unstable_docs,
+      "unstable_doc_ids" => s.unstable_doc_ids,
+      "decision_agreement_rate" => s.decision_agreement_rate,
+      "mean_prob_spread" => s.mean_prob_spread,
+      "max_prob_spread" => s.max_prob_spread,
+      "f2_min" => s.f2_min,
+      "f2_max" => s.f2_max,
+      "recall_min" => s.recall_min,
+      "recall_max" => s.recall_max,
+      "fp_min" => s.fp_min,
+      "fp_max" => s.fp_max
+    }
   end
 
   defp serialize_verifier_baseline(nil), do: nil
@@ -1710,6 +2126,16 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweep do
 
   defp format_pct(nil), do: "n/a"
   defp format_pct(val), do: :erlang.float_to_binary(val * 100.0, decimals: 1) <> "%"
+
+  defp format_int_or_na(nil), do: "n/a"
+  defp format_int_or_na(val) when is_integer(val), do: Integer.to_string(val)
+  defp format_int_or_na(val) when is_float(val), do: :erlang.float_to_binary(val, decimals: 1)
+
+  defp pad_count(nil, width), do: pad_left("n/a", width)
+  defp pad_count(val, width) when is_integer(val), do: pad_int(val, width)
+
+  defp pad_count(val, width) when is_float(val),
+    do: val |> :erlang.float_to_binary(decimals: 1) |> pad_left(width)
 
   defp pad_int(val, width), do: val |> Integer.to_string() |> pad_left(width)
   defp pad_left(str, width), do: String.pad_leading(str, width)

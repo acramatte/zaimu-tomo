@@ -202,13 +202,31 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
 
   defp collect(entry, records, plan) do
     with {:ok, data} <- Sweep.collect(records, plan) do
-      samples = Map.new(data.samples, &{&1.document_id, &1})
+      grouped = Enum.group_by(data.samples, & &1.run)
+
+      runs_map =
+        Map.new(data.attempted_runs, fn run_idx ->
+          list = Map.get(grouped, run_idx, [])
+          {run_idx, Map.new(list, &{&1.document_id, &1})}
+        end)
+
+      invalid_ids? =
+        Enum.any?(grouped, fn {run_idx, list} ->
+          run_samples = Map.get(runs_map, run_idx, %{})
+          Map.has_key?(run_samples, nil) or map_size(run_samples) != length(list)
+        end)
+
+      common_ids = entry_common_ids(%{runs: runs_map})
+      incomplete_docs = MapSet.size(MapSet.difference(data.attempted_doc_ids, common_ids))
       shadows = Enum.map(data.samples, & &1.shadow)
 
       run = %{
         label: entry.label,
         path: entry.path,
-        samples: samples,
+        runs: runs_map,
+        attempted_runs: data.attempted_runs,
+        run_count: length(data.attempted_runs),
+        incomplete_docs: incomplete_docs,
         models: values(shadows, "model", entry[:model]),
         providers: values(shadows, "provider", entry[:provider]),
         input_modes: values(shadows, "input_mode", entry[:input_mode]),
@@ -219,7 +237,7 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
       }
 
       cond do
-        Map.has_key?(samples, nil) or map_size(samples) != length(data.samples) ->
+        invalid_ids? ->
           {:error, {:invalid_document_ids, entry.label}}
 
         Enum.any?(
@@ -243,7 +261,9 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
 
   defp compare_runs(runs, policy, opts) do
     ids =
-      runs |> Enum.map(&MapSet.new(Map.keys(&1.samples))) |> Enum.reduce(&MapSet.intersection/2)
+      runs
+      |> Enum.map(&entry_common_ids/1)
+      |> Enum.reduce(&MapSet.intersection/2)
 
     with :ok <- check_cohort(runs, ids),
          {:ok, entries} <- map_ok(runs, &score_run(&1, ids, policy)) do
@@ -252,12 +272,22 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
     end
   end
 
+  defp entry_common_ids(%{runs: runs_map}) when map_size(runs_map) == 0, do: MapSet.new()
+
+  defp entry_common_ids(%{runs: runs_map}) do
+    runs_map
+    |> Map.values()
+    |> Enum.map(&MapSet.new(Map.keys(&1)))
+    |> Enum.reduce(&MapSet.intersection/2)
+  end
+
   defp check_cohort(runs, ids) do
     mismatch =
       Enum.any?(ids, fn id ->
         keys =
           for run <- runs,
-              do: Map.take(run.samples[id], [:split, :expected_issues, :verifier_status])
+              {_r, run_map} <- run.runs,
+              do: Map.take(run_map[id], [:split, :expected_issues, :verifier_status])
 
         length(Enum.uniq(keys)) != 1
       end)
@@ -275,21 +305,27 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
   end
 
   defp score_run(run, ids, policy) do
-    all = Enum.map(ids, &Map.fetch!(run.samples, &1))
+    all =
+      for r <- run.attempted_runs,
+          run_map = Map.fetch!(run.runs, r),
+          id <- ids,
+          do: Map.fetch!(run_map, id)
+
     tune = Enum.filter(all, &(&1.split in policy.tune))
     test = Enum.filter(all, &(&1.split in policy.test))
-    threshold = run.pin || Sweep.calibrate(tune, run.thresholds)
+    threshold = run.pin || Sweep.calibrate(tune, run.thresholds, run.attempted_runs)
 
     if threshold do
-      entry = Map.drop(run, [:samples, :pin, :thresholds])
+      entry = Map.drop(run, [:runs, :attempted_runs, :incomplete_docs, :pin, :thresholds])
 
       {:ok,
        Map.merge(entry, %{
          locked_threshold: threshold,
          threshold_source: if(run.pin, do: :pinned, else: policy.source),
-         tune: Sweep.score(tune, threshold),
-         test: Sweep.score(test, threshold),
-         combined: Sweep.score(all, threshold)
+         tune: Sweep.score_runs(tune, threshold, run.attempted_runs),
+         test: Sweep.score_runs(test, threshold, run.attempted_runs),
+         combined: Sweep.score_runs(all, threshold, run.attempted_runs),
+         stability: Sweep.stability(all, threshold, run.attempted_runs, run.incomplete_docs)
        })}
     else
       {:error, {:pin_threshold_required, run.label}}
@@ -314,25 +350,44 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
   defp operational(shadows, data) do
     latencies = Enum.sort(for s <- shadows, is_number(s["latency_ms"]), do: s["latency_ms"])
     usage = for %{"usage" => %{} = u} <- shadows, do: u
+    eval_count = length(shadows)
+
+    Map.merge(
+      %{
+        evaluated_count: eval_count,
+        total_records: data.total_records,
+        failures: data.skipped.jev_failed,
+        document_skips: data.document_skips,
+        latency_p50_ms: Sweep.percentile(latencies, 0.50),
+        latency_p95_ms: Sweep.percentile(latencies, 0.95),
+        latency_mean_ms: mean(latencies),
+        avg_input_tokens: mean(Enum.map(usage, &(&1["input_tokens"] || &1["prompt_tokens"]))),
+        avg_output_tokens:
+          mean(Enum.map(usage, &(&1["output_tokens"] || &1["completion_tokens"])))
+      },
+      cost_summary(usage, eval_count)
+    )
+  end
+
+  defp cost_summary(usage, eval_count) do
     costs = for u <- usage, cost = cost(u), is_number(cost), do: cost
+    priced_count = length(costs)
+    complete? = eval_count > 0 and priced_count == eval_count
+    sum = if priced_count > 0, do: Enum.sum(costs)
 
     %{
-      evaluated_count: length(shadows),
-      total_records: data.total_records,
-      failures: data.skipped.jev_failed,
-      document_skips: data.document_skips,
-      latency_p50_ms: Sweep.percentile(latencies, 0.50),
-      latency_p95_ms: Sweep.percentile(latencies, 0.95),
-      latency_mean_ms: mean(latencies),
-      avg_input_tokens: mean(Enum.map(usage, &(&1["input_tokens"] || &1["prompt_tokens"]))),
-      avg_output_tokens: mean(Enum.map(usage, &(&1["output_tokens"] || &1["completion_tokens"]))),
-      total_cost: if(costs != [], do: Enum.sum(costs))
+      priced_count: priced_count,
+      cost_complete?: complete?,
+      total_cost: if(complete?, do: sum),
+      partial_cost: if(not complete?, do: sum)
     }
   end
 
   defp cost(%{"total_cost" => cost}) when is_number(cost), do: cost
-  defp cost(%{"cost" => %{"total" => cost}}), do: cost
-  defp cost(usage), do: usage["cost"]
+  defp cost(%{"cost" => %{"total" => cost}}) when is_number(cost), do: cost
+  defp cost(%{"provider_cost" => %{"cost" => cost}}) when is_number(cost), do: cost
+  defp cost(%{"cost" => cost}) when is_number(cost), do: cost
+  defp cost(_usage), do: nil
 
   defp mean(values) do
     numbers = Enum.filter(values, &is_number/1)
@@ -355,6 +410,7 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
         :combined,
         report.combined_verifier_baseline
       ),
+      format_stability_section(report.entries),
       format_operational_section(report.entries)
     ]
 
@@ -389,12 +445,55 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
   end
 
   defp row(prefix, m) do
-    counts = [m.evaluated_count, m.tp + m.fn_count, m.tp, m.fn_count, m.fp, m.tn]
+    counts = [
+      m.evaluated_count,
+      m[:positive_count] || m.tp + m.fn_count,
+      format_count(m.tp),
+      format_count(m.fn_count),
+      format_count(m.fp),
+      format_count(m.tn)
+    ]
 
     percentages =
       Enum.map([m.recall, m.precision, m.fpr, m.f1, m.f2, m.review_rate], &format_pct/1)
 
     "| " <> Enum.join(prefix ++ counts ++ percentages, " | ") <> " |"
+  end
+
+  defp format_stability_section(entries) do
+    multi = Enum.filter(entries, &(is_map(&1.stability) and &1.stability.runs > 1))
+
+    if multi != [] do
+      header =
+        "| Model | Runs | Thresh | Flips | Incomplete | Agreement | Mean Jitter | Max Jitter | F2 Range | Recall Range | FP Range |"
+
+      sep =
+        "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- | --- |"
+
+      rows =
+        Enum.map(multi, fn entry ->
+          s = entry.stability
+
+          cols = [
+            entry.label,
+            Integer.to_string(s.runs),
+            format_prob(s.threshold),
+            "#{s.unstable_docs}/#{s.docs_compared}",
+            Integer.to_string(s.incomplete_docs),
+            format_pct(s.decision_agreement_rate),
+            format_prob_or_na(s.mean_prob_spread),
+            format_prob_or_na(s.max_prob_spread),
+            "#{format_pct(s.f2_min)}..#{format_pct(s.f2_max)}",
+            "#{format_pct(s.recall_min)}..#{format_pct(s.recall_max)}",
+            "#{format_int_or_na(s.fp_min)}..#{format_int_or_na(s.fp_max)}"
+          ]
+
+          "| " <> Enum.join(cols, " | ") <> " |"
+        end)
+
+      (["## Run Stability", "", header, sep] ++ rows)
+      |> Enum.join("\n")
+    end
   end
 
   defp format_operational_section(entries) do
@@ -421,7 +520,7 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
           format_ms(ops.latency_p95_ms),
           format_float_or_na(ops.avg_input_tokens),
           format_float_or_na(ops.avg_output_tokens),
-          format_cost(ops.total_cost)
+          format_cost(ops)
         ]
 
         "| " <> Enum.join(cols, " | ") <> " |"
@@ -437,8 +536,8 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
     |> Map.drop([:fn_count, :verifier_baseline])
     |> Map.merge(%{
       fn: missed,
-      positive_count: metrics.tp + missed,
-      negative_count: metrics.fp + metrics.tn
+      positive_count: Map.get(metrics, :positive_count, metrics.tp + missed),
+      negative_count: Map.get(metrics, :negative_count, metrics.fp + metrics.tn)
     })
     |> to_json_map()
   end
@@ -479,14 +578,29 @@ defmodule ZaimuTomo.Datasets.DecisionBenchmark do
   end
 
   defp format_prob(val) when is_number(val), do: :erlang.float_to_binary(val / 1, decimals: 2)
+  defp format_prob_or_na(nil), do: "n/a"
+  defp format_prob_or_na(val), do: format_prob(val)
+  defp format_count(val) when is_integer(val), do: Integer.to_string(val)
+  defp format_count(val) when is_float(val), do: :erlang.float_to_binary(val, decimals: 1)
+  defp format_int_or_na(nil), do: "n/a"
+  defp format_int_or_na(val) when is_integer(val), do: Integer.to_string(val)
+  defp format_int_or_na(val) when is_float(val), do: :erlang.float_to_binary(val, decimals: 1)
   defp format_pct(nil), do: "n/a"
   defp format_pct(val), do: :erlang.float_to_binary(val * 100.0, decimals: 1) <> "%"
   defp format_ms(nil), do: "n/a"
   defp format_ms(val), do: Integer.to_string(round(val))
   defp format_float_or_na(nil), do: "n/a"
   defp format_float_or_na(val), do: :erlang.float_to_binary(val / 1, decimals: 1)
-  defp format_cost(nil), do: "n/a"
-  defp format_cost(val), do: "$" <> :erlang.float_to_binary(val / 1, decimals: 4)
+
+  defp format_cost(%{total_cost: val}) when is_number(val),
+    do: "$" <> :erlang.float_to_binary(val / 1, decimals: 4)
+
+  defp format_cost(%{priced_count: priced, evaluated_count: eval})
+       when is_integer(priced) and priced > 0,
+       do: "n/a (#{priced}/#{eval} priced)"
+
+  defp format_cost(_ops), do: "n/a"
+
   defp join_or_na([]), do: "n/a"
   defp join_or_na(values), do: Enum.join(values, ",")
 

@@ -1009,6 +1009,269 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
     end
   end
 
+  describe "multi-run replay stability (--runs)" do
+    test "validates --runs bounds and requires --replay" do
+      assert {:error, {:invalid_runs, 0}} =
+               JevThresholdSweep.evaluate_records([], replay: true, runs: 0)
+
+      assert {:error, {:invalid_runs, 11}} =
+               JevThresholdSweep.evaluate_records([], replay: true, runs: 11)
+
+      assert {:error, :runs_requires_replay} =
+               JevThresholdSweep.evaluate_records([], runs: 3)
+    end
+
+    @tag :tmp_dir
+    test "replays multiple sequential passes with --runs and reports stability", %{
+      tmp_dir: tmp_dir
+    } do
+      saved_path = Path.join(tmp_dir, "multi_run.jsonl")
+      gt = invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+      bad = invoice(9999, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+
+      records = [
+        canonical_record(1, "train",
+          ground_truth: gt,
+          run_output: bad,
+          field_probabilities: %{"amount_to_pay_cents" => 0.1}
+        ),
+        canonical_record(2, "test",
+          ground_truth: gt,
+          run_output: gt,
+          field_probabilities: %{"amount_to_pay_cents" => 0.1}
+        )
+      ]
+
+      counter = :atomics.new(1, signed: false)
+
+      replay_fun = fn text, _candidate, _hint ->
+        call = :atomics.add_get(counter, 1, 1)
+        pass = div(call - 1, 2) + 1
+
+        prob =
+          cond do
+            text =~ "for 1" -> 0.90
+            pass == 2 -> 0.60
+            true -> 0.40
+          end
+
+        {:ok,
+         %{
+           "status" => if(prob >= 0.5, do: "needs_review", else: "verified"),
+           "model" => "jev-1.16.0",
+           "prompt_version" => DecisionSpec.prompt_version(:ocr),
+           "review_threshold" => 0.5,
+           "max_error_probability" => prob,
+           "field_probabilities" => %{"amount_to_pay_cents" => prob},
+           "field_issues" => if(prob >= 0.5, do: ["amount_to_pay_cents"], else: [])
+         }}
+      end
+
+      assert {:ok, report} =
+               JevThresholdSweep.evaluate_records(records,
+                 replay: true,
+                 runs: 3,
+                 thresholds: [0.50],
+                 focus_threshold: 0.50,
+                 save_replay: saved_path,
+                 replay_fun: replay_fun
+               )
+
+      assert report.runs == 3
+      assert report.replay.runs == 3
+      assert report.replay.attempted == 6
+      assert report.stability.runs == 3
+      assert report.stability.unstable_docs == 1
+      assert report.stability.unstable_doc_ids == [2]
+      assert_in_delta report.stability.max_prob_spread, 0.20, 1.0e-6
+      assert JevThresholdSweep.format_report(report) =~ "Run stability (3 runs"
+
+      assert {:ok, offline} =
+               JevThresholdSweep.sweep(
+                 input: saved_path,
+                 thresholds: [0.50],
+                 focus_threshold: 0.50
+               )
+
+      assert offline.runs == 3
+      assert offline.stability == report.stability
+    end
+
+    test "computes F2=0.0 on zero-flagged runs with positives and preserves exact cohort counts" do
+      gt = invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+      bad = invoice(9999, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+
+      rows =
+        for {run, prob} <- [{1, 0.90}, {2, 0.10}, {3, 0.10}, {4, 0.10}] do
+          canonical_record(1, "test",
+            ground_truth: gt,
+            run_output: bad,
+            field_probabilities: %{"amount_to_pay_cents" => prob}
+          )
+          |> Map.put("run", run)
+        end
+
+      assert {:ok, report} =
+               JevThresholdSweep.evaluate_records(rows,
+                 thresholds: [0.50],
+                 focus_threshold: 0.50
+               )
+
+      assert report.runs == 4
+      assert report.evaluated_count == 1
+      assert report.observation_count == 4
+      assert report.positive_count == 1
+      assert report.negative_count == 0
+
+      [row] = report.thresholds
+      assert_in_delta row.tp, 0.25, 1.0e-6
+      assert_in_delta row.fn_count, 0.75, 1.0e-6
+      assert_in_delta row.recall, 0.25, 1.0e-6
+      assert_in_delta row.f2, 0.25, 1.0e-6
+      assert_in_delta report.stability.f2_min, 0.0, 1.0e-6
+      assert_in_delta report.stability.f2_max, 1.0, 1.0e-6
+    end
+
+    test "preserves attempted runs when an entire pass fails and reports incomplete documents" do
+      gt = invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+      bad = invoice(9999, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+
+      failed_shadow = %{
+        "status" => "verification_failed",
+        "model" => "jev-1.16.0",
+        "prompt_version" => DecisionSpec.prompt_version(:ocr),
+        "error_class" => "timeout"
+      }
+
+      base =
+        canonical_record(1, "test",
+          ground_truth: gt,
+          run_output: bad,
+          field_probabilities: %{"amount_to_pay_cents" => 0.90}
+        )
+
+      failed_pass2 =
+        update_in(base, ["processing_runs"], fn [run] ->
+          [Map.put(run, "typesafe_shadow", failed_shadow)]
+        end)
+        |> Map.put("run", 2)
+
+      rows = [Map.put(base, "run", 1), failed_pass2, Map.put(base, "run", 3)]
+
+      assert {:ok, report} =
+               JevThresholdSweep.evaluate_records(rows,
+                 thresholds: [0.50],
+                 focus_threshold: 0.50
+               )
+
+      assert report.runs == 3
+      assert report.evaluated_count == 0
+      assert report.skipped.jev_failed == 1
+      assert report.stability.runs == 3
+      assert report.stability.docs_compared == 0
+      assert report.stability.incomplete_docs == 1
+      assert report.stability.decision_agreement_rate == nil
+    end
+
+    @tag :tmp_dir
+    test "calibrates multi-run sweeps using mean per-run F2 rather than pooled F2", %{
+      tmp_dir: tmp_dir
+    } do
+      gt = invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+      bad = invoice(9999, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+
+      # Counterexample where pooled F2 favors 0.50 (45.45% vs 43.48%) while
+      # mean per-run F2 favors 0.80 (50.00% vs 44.17%):
+      #   Run 1 (P=2, N=9): @0.50 TP=1,FP=5 (F2=5/14); @0.80 TP=0,FP=5 (F2=0.0)
+      #   Run 2 (P=2, N=9): @0.50 TP=2,FP=9 (F2=10/19); @0.80 TP=2,FP=0 (F2=1.0)
+      rows =
+        for run <- [1, 2],
+            idx <- 1..11 do
+          is_err = idx <= 2
+
+          prob =
+            cond do
+              run == 1 and idx == 1 -> 0.60
+              run == 1 and idx == 2 -> 0.10
+              run == 1 and idx <= 7 -> 0.90
+              run == 1 -> 0.10
+              run == 2 and is_err -> 0.90
+              run == 2 -> 0.60
+            end
+
+          canonical_record(idx, "train",
+            ground_truth: gt,
+            run_output: if(is_err, do: bad, else: gt),
+            field_probabilities: %{"amount_to_pay_cents" => prob}
+          )
+          |> Map.put("run", run)
+        end
+
+      assert {:ok, report} =
+               JevThresholdSweep.evaluate_records(rows,
+                 thresholds: [0.50, 0.80]
+               )
+
+      assert report.evaluated_count == 11
+      assert report.observation_count == 22
+      assert report.recommended_threshold == 0.80
+
+      row_50 = Enum.find(report.thresholds, &(&1.threshold == 0.50))
+      row_80 = Enum.find(report.thresholds, &(&1.threshold == 0.80))
+      assert_in_delta row_50.f2, (5 / 14 + 10 / 19) / 2, 1.0e-6
+      assert_in_delta row_80.f2, 0.5, 1.0e-6
+
+      path = Path.join(tmp_dir, "calibration_parity.jsonl")
+      File.write!(path, Enum.map_join(rows, "\n", &Jason.encode!/1) <> "\n")
+
+      assert {:ok, bench} =
+               DecisionBenchmark.compare(["Model=#{path}"], thresholds: [0.50, 0.80])
+
+      [entry] = bench.entries
+      assert entry.locked_threshold == 0.80
+      assert_in_delta entry.tune.f2, row_80.f2, 1.0e-6
+    end
+
+    test "rejects replaying an existing multi-run or duplicate-document input before calling providers" do
+      gt = invoice(1200, "CHF", "2026-04-01", "INV-1", "Shop", "Food")
+
+      base =
+        canonical_record(1, "test",
+          ground_truth: gt,
+          run_output: gt,
+          field_probabilities: %{"amount_to_pay_cents" => 0.1}
+        )
+
+      calls = :atomics.new(1, signed: false)
+
+      replay_fun = fn _md, _cand, _hint ->
+        :atomics.add(calls, 1, 1)
+        {:ok, %{"status" => "verified", "field_probabilities" => %{"amount_to_pay_cents" => 0.1}}}
+      end
+
+      multi_run_rows = [Map.put(base, "run", 1), Map.put(base, "run", 2)]
+
+      assert {:error, :multi_run_replay_input} =
+               JevThresholdSweep.evaluate_records(multi_run_rows,
+                 replay: true,
+                 runs: 3,
+                 replay_fun: replay_fun
+               )
+
+      assert :atomics.get(calls, 1) == 0
+
+      dup_rows = [base, base]
+
+      assert {:error, :duplicate_replay_document_ids} =
+               JevThresholdSweep.evaluate_records(dup_rows,
+                 replay: true,
+                 replay_fun: replay_fun
+               )
+
+      assert :atomics.get(calls, 1) == 0
+    end
+  end
+
   defp pdf_row(id) do
     %{
       "document_id" => id,
