@@ -97,6 +97,55 @@ defmodule ZaimuTomo.PrGate.BlastRadiusTest do
       assert :core_domain in sneaky.zones
     end
 
+    test "authorizes configured release-please GitHub App bot slug without ever matching human users",
+         %{graph: g} do
+      valid = "@@ -4,7 +4,7 @@\n-      version: \"0.9.0\",\n+      version: \"0.10.0\",\n"
+
+      rp_files = [
+        f(".release-please-manifest.json", 1, 1, patch: ~s(-  ".": "0.9.0"\n+  ".": "0.10.0")),
+        f("CHANGELOG.md", 1, 0, patch: "+release"),
+        f("mix.exs", 1, 1, patch: valid)
+      ]
+
+      title = "chore(main): release 0.10.0"
+
+      # Unconfigured custom App bot stays off the fast path.
+      refute analyze(g, title, rp_files, author: "zaimu-tomo-release[bot]").fast_path_eligible?
+
+      for {slug, author} <- [
+            {"zaimu-tomo-release", "zaimu-tomo-release[bot]"},
+            {"zaimu-tomo-release", "app/zaimu-tomo-release"},
+            {"Zaimu-Tomo-Release[bot]", "zaimu-tomo-release[bot]"},
+            {"app/zaimu-tomo-release", "zaimu-tomo-release[bot]"}
+          ] do
+        facts =
+          BlastRadius.analyze(%{title: title, files: rp_files, author: author},
+            graph: g,
+            release_please_app_slug: slug
+          )
+
+        assert facts.release_please_only? and facts.fast_path_eligible? and
+                 facts.fast_path_reason == :release_please_only
+      end
+
+      # Other bots, invalid slugs, and human logins (even matching the slug) never fast-path.
+      for {slug, author} <- [
+            {"zaimu-tomo-release", "dependabot[bot]"},
+            {"zaimu-tomo-release", "other-app[bot]"},
+            {"contributor", "contributor"},
+            {"bad slug!", "bad slug![bot]"},
+            {"", "zaimu-tomo-release[bot]"}
+          ] do
+        facts =
+          BlastRadius.analyze(%{title: title, files: rp_files, author: author},
+            graph: g,
+            release_please_app_slug: slug
+          )
+
+        refute facts.release_please_only? or facts.fast_path_eligible?
+      end
+    end
+
     test "catches major security bumps (PR #159) and dependabot migration slips (PR #175)", %{
       graph: g
     } do

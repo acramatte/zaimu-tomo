@@ -44,6 +44,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
 
   @rp_files MapSet.new([".release-please-manifest.json", "CHANGELOG.md", "mix.exs"])
   @rp_authors MapSet.new(["app/github-actions", "github-actions[bot]"])
+  @app_slug_regex ~r/\A[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?\z/
 
   @prod_line_limit 400
   @prod_file_limit 10
@@ -119,7 +120,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     paths = Enum.map(files, & &1.path)
     zmap = Map.new(files, &{&1.path, classify_zone(&1.path)})
     zones = zmap |> Map.values() |> Enum.uniq() |> Enum.sort()
-    m = compute_metrics(files, zmap, title, author, graph)
+    m = compute_metrics(files, zmap, title, author, graph, rp_authors(opts))
     hard_z = Enum.filter(zones, &(&1 in @hard_hitl_zones))
     diff = diff_completeness(pr_input, files, zmap, opts)
     hard_r = build_hard_reasons(Map.merge(m, %{hard_zones: hard_z, fork_pr?: fork?}))
@@ -213,7 +214,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     end
   end
 
-  defp compute_metrics(files, zmap, title, author, graph) do
+  defp compute_metrics(files, zmap, title, author, graph, rp_authors) do
     paths = Enum.map(files, & &1.path)
     prod = Enum.filter(files, &prod_file?(&1.path, zmap[&1.path]))
     tests = Enum.filter(files, &(zmap[&1.path] == :tests_only))
@@ -228,7 +229,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     rev = reverse_dependents(graph, paths)
 
     %{
-      rp_only?: release_please_only?(files, title, author),
+      rp_only?: release_please_only?(files, title, author, rp_authors),
       sec_bump?: DependencyDiff.major_or_security_dep_bump?(files, title),
       prod_files: length(prod),
       prod_lines: Enum.reduce(prod, 0, &(&1.additions + &1.deletions + &2)),
@@ -244,10 +245,32 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
     }
   end
 
-  defp release_please_only?(files, "chore(main): release " <> version, author) do
+  # Only bot identities (`<slug>[bot]` and `app/<slug>`) are ever derived from
+  # the configured App slug, so a misconfigured value can never match a human user.
+  defp rp_authors(opts) do
+    case normalize_app_slug(opts[:release_please_app_slug]) do
+      nil -> @rp_authors
+      slug -> MapSet.union(@rp_authors, MapSet.new(["#{slug}[bot]", "app/#{slug}"]))
+    end
+  end
+
+  defp normalize_app_slug(slug) when is_binary(slug) do
+    normalized =
+      slug
+      |> String.trim()
+      |> String.downcase()
+      |> String.trim_leading("app/")
+      |> String.trim_trailing("[bot]")
+
+    if Regex.match?(@app_slug_regex, normalized), do: normalized, else: nil
+  end
+
+  defp normalize_app_slug(_), do: nil
+
+  defp release_please_only?(files, "chore(main): release " <> version, author, rp_authors) do
     patches = Map.new(files, &{&1.path, &1.patch})
 
-    MapSet.member?(@rp_authors, author) and MapSet.new(Map.keys(patches)) == @rp_files and
+    MapSet.member?(rp_authors, author) and MapSet.new(Map.keys(patches)) == @rp_files and
       match?({:ok, %Version{pre: [], build: nil}}, Version.parse(version)) and
       version_change(patches["mix.exs"], ~r/\Aversion: "(\d+\.\d+\.\d+)",\z/, version) and
       version_change(
@@ -257,7 +280,7 @@ defmodule ZaimuTomo.PrGate.BlastRadius do
       )
   end
 
-  defp release_please_only?(_, _, _), do: false
+  defp release_please_only?(_, _, _, _), do: false
 
   defp version_change(patch, pattern, version) do
     with true <- is_binary(patch),

@@ -118,7 +118,7 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
 
     test "PR Gate self-protects every safety-net and test-infra file and enforces trusted workflow_run security" do
       safety_net = ~w(
-        .github/workflows/ci.yml .github/workflows/pr-gate.yml .credo.exs .gitignore .formatter.exs .dialyzer_ignore.exs
+        .github/workflows/ci.yml .github/workflows/pr-gate.yml .github/workflows/release-please.yml .credo.exs .gitignore .formatter.exs .dialyzer_ignore.exs
         credo/checks/single_status_writer.ex credo/checks/no_datetime_term_sort.ex credo/checks/no_sensitive_log_data.ex
         test/zaimu_tomo/repo_invariants_test.exs test/zaimu_tomo/statements/invariants_test.exs test/zaimu_tomo/pr_gate/invariants_test.exs
         lib/zaimu_tomo/pr_gate/policy.ex lib/zaimu_tomo/pr_gate/blast_radius.ex lib/zaimu_tomo/pr_gate/dependency_diff.ex
@@ -168,6 +168,13 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       # Comments carry mode-specific next steps, so every render and cached copy is per mode.
       gate_runs = Regex.scan(~r/^\s*mix zaimu_tomo\.pr_gate /m, stripped)
       assert length(gate_runs) == length(Regex.scan(~r/--gate-mode "\$GATE_MODE"/, stripped))
+
+      assert length(gate_runs) ==
+               length(
+                 Regex.scan(~r/--release-please-app-slug "\$RELEASE_PLEASE_APP_SLUG"/, stripped)
+               )
+
+      assert stripped =~ ~r/MODEL_HASH=\$\(printf [^\n]*"\$RELEASE_PLEASE_APP_SLUG"/
       assert stripped =~ ~r/PREFIX="pr-gate-verdict-v\d+-[^"\n]*-\$\{GATE_MODE\}-"/
 
       stripped_ci =
@@ -186,6 +193,20 @@ defmodule ZaimuTomo.PrGate.InvariantsTest do
       for job <- ~w(lint test e2e) do
         assert stripped_ci =~ ~r/^  #{job}:\n    name: [^\n]+\n    if: [*&]full-ci/m
       end
+
+      stripped_rp =
+        @repo_root
+        |> Path.join(".github/workflows/release-please.yml")
+        |> File.read!()
+        |> strip_comments()
+
+      assert stripped_rp =~ "if: github.ref == 'refs/heads/main'"
+      assert stripped_rp =~ ~r/uses: actions\/create-github-app-token@[0-9a-f]{40}/
+      assert stripped_rp =~ ~r/uses: googleapis\/release-please-action@[0-9a-f]{40}/
+      assert stripped_rp =~ "permission-contents: write"
+      assert stripped_rp =~ "permission-issues: write"
+      assert stripped_rp =~ "permission-pull-requests: write"
+      refute stripped_rp =~ ~r/permission-(?:actions|workflows|administration|secrets):/
     end
   end
 

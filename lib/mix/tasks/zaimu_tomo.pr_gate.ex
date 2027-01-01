@@ -29,7 +29,8 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     output_json: :string,
     output_md: :string,
     github_output: :string,
-    gate_mode: :string
+    gate_mode: :string,
+    release_please_app_slug: :string
   ]
 
   @fact_keys ~w(
@@ -83,8 +84,11 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
     corpus = path |> File.read!() |> Jason.decode!()
 
     replay_opts =
-      [repo_root: opts[:repo_root] || ".", dry_run: not (opts[:live_jev] == true)] ++
-        typesafe_opts(opts)
+      [
+        repo_root: opts[:repo_root] || ".",
+        dry_run: not (opts[:live_jev] == true),
+        release_please_app_slug: opts[:release_please_app_slug]
+      ] ++ typesafe_opts(opts)
 
     report = PrGate.replay_corpus(corpus, replay_opts)
 
@@ -134,7 +138,8 @@ defmodule Mix.Tasks.ZaimuTomo.PrGate do
       dry_run: opts[:dry_run] == true,
       jev_outcome: read_optional_jev_json(opts[:jev_json]),
       rubric_outcome: resolve_rubric_outcome(opts),
-      gate_mode: parse_gate_mode(opts[:gate_mode])
+      gate_mode: parse_gate_mode(opts[:gate_mode]),
+      release_please_app_slug: opts[:release_please_app_slug]
     ] ++ typesafe_opts(opts)
   end
 

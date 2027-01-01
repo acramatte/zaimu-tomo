@@ -475,6 +475,56 @@ defmodule ZaimuTomo.PrGate.PolicyTest do
         Mix.Tasks.ZaimuTomo.PrGate.run(["--dry-run", "--gate-mode", "enforced"])
       end
     end
+
+    @tag :tmp_dir
+    test "the Mix task forwards --release-please-app-slug to auto-clear App-authored release PRs",
+         %{tmp_dir: dir} do
+      git = fn args -> {_, 0} = System.cmd("git", args, cd: dir, stderr_to_stdout: true) end
+      git.(["init"])
+      git.(["config", "user.name", "Test"])
+      git.(["config", "user.email", "test@example.com"])
+
+      File.write!(Path.join(dir, ".release-please-manifest.json"), "{\n  \".\": \"0.9.0\"\n}\n")
+      File.write!(Path.join(dir, "CHANGELOG.md"), "# Changelog\n")
+      File.write!(Path.join(dir, "mix.exs"), "defmodule M do\n  version: \"0.9.0\",\nend\n")
+      git.(["add", "."])
+      git.(["commit", "-m", "init"])
+
+      File.write!(Path.join(dir, ".release-please-manifest.json"), "{\n  \".\": \"0.10.0\"\n}\n")
+      File.write!(Path.join(dir, "CHANGELOG.md"), "# Changelog\n\n## 0.10.0\n")
+      File.write!(Path.join(dir, "mix.exs"), "defmodule M do\n  version: \"0.10.0\",\nend\n")
+      git.(["add", "."])
+      git.(["commit", "-m", "chore(main): release 0.10.0"])
+
+      out_json = Path.join(dir, "verdict.json")
+      out_md = Path.join(dir, "verdict.md")
+
+      Mix.Tasks.ZaimuTomo.PrGate.run([
+        "--repo-root",
+        dir,
+        "--base",
+        "HEAD~1",
+        "--head",
+        "HEAD",
+        "--title",
+        "chore(main): release 0.10.0",
+        "--author",
+        "zaimu-tomo-release[bot]",
+        "--release-please-app-slug",
+        "zaimu-tomo-release",
+        "--gate-mode",
+        "enforce",
+        "--output-json",
+        out_json,
+        "--output-md",
+        out_md
+      ])
+
+      verdict = out_json |> File.read!() |> Jason.decode!()
+      assert verdict["decision"] == "auto_merge"
+      assert verdict["tier"] == "tier0_fast_path"
+      assert verdict["reasons"] == ["fast_path:release_please_only"]
+    end
   end
 
   defp pr201_files, do: for({path, add, del} <- @pr201, do: f(path, add, del))

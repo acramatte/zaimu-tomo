@@ -1057,10 +1057,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   defp sha_reverted?(_, _), do: false
 
   defp bot_author?(%{"__typename" => "Bot"}), do: true
-
-  defp bot_author?(%{"login" => login}) when is_binary(login),
-    do: MapSet.member?(@bot_logins, login)
-
+  defp bot_author?(%{"login" => login}), do: bot_login?(login)
   defp bot_author?(_), do: false
 
   defp bot_commit?(commit) do
@@ -1068,7 +1065,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     user_login = get_in(author, ["user", "login"])
 
     cond do
-      is_binary(user_login) and MapSet.member?(@bot_logins, user_login) ->
+      is_binary(user_login) and bot_login?(user_login) ->
         true
 
       is_nil(user_login) ->
@@ -1079,6 +1076,14 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
         false
     end
   end
+
+  defp bot_login?(login) when is_binary(login) do
+    MapSet.member?(@bot_logins, login) or
+      String.ends_with?(login, "[bot]") or
+      String.starts_with?(login, "app/")
+  end
+
+  defp bot_login?(_), do: false
 
   defp author_login(%{"login" => login}) when is_binary(login), do: login
   defp author_login(_), do: "unknown"

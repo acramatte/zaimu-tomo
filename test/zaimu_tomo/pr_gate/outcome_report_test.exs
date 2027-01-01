@@ -360,6 +360,55 @@ defmodule ZaimuTomo.PrGate.OutcomeReportTest do
       assert entry.outcome == :merged_clean
     end
 
+    test "ignores custom GitHub App bot refresh commits with GraphQL user.login while counting human commits" do
+      base = %{
+        author: %{"login" => "zaimu-tomo-release", "__typename" => "Bot"},
+        comment_body:
+          gate_comment(
+            :auto_merge,
+            :tier0_fast_path,
+            ["fast_path:release_please_only"],
+            @sha_b
+          ),
+        comment_created_at: "2027-01-01T10:00:00Z",
+        head_sha: @sha_b,
+        merged_at: "2027-01-01T14:00:00Z"
+      }
+
+      bot_refresh =
+        pr_fixture(
+          220,
+          Map.put(base, :commits, [
+            %{
+              "commit" => %{
+                "oid" => @sha_b,
+                "committedDate" => "2027-01-01T12:00:00Z",
+                "messageHeadline" => "chore(main): release 0.10.0",
+                "author" => %{
+                  "name" => "zaimu-tomo-release[bot]",
+                  "email" => "123456+zaimu-tomo-release[bot]@users.noreply.github.com",
+                  "user" => %{"login" => "zaimu-tomo-release[bot]"}
+                }
+              }
+            }
+          ])
+        )
+
+      clean_entry = OutcomeReport.classify_pr(bot_refresh)
+      assert clean_entry.post_gate_commits == 0
+      assert clean_entry.outcome == :merged_clean
+
+      human_edit =
+        pr_fixture(
+          221,
+          Map.put(base, :commits, [commit(@sha_b, "2027-01-01T12:00:00Z", "acramatte")])
+        )
+
+      changed_entry = OutcomeReport.classify_pr(human_edit)
+      assert changed_entry.post_gate_commits == 1
+      assert changed_entry.outcome == :merged_with_changes
+    end
+
     test "classifies closed_unmerged, reverted_post_merge (PR number and SHA), and not_evaluated" do
       closed =
         pr_fixture(20, %{

@@ -4,10 +4,11 @@ name: Release Please
 # the last release and keeps one release PR open that bumps `mix.exs`, the
 # manifest and CHANGELOG.md. Merging that PR tags `vX.Y.Z` and publishes the
 # GitHub Release with the same notes. Configuration lives in
-# release-please-config.json; see docs/deployment.md "Releases".
+# release-please-config.json; see ARCHITECTURE.md "Release automation".
 on:
   push:
     branches: [main]
+  workflow_dispatch:
 
 # One run at a time, so two quick pushes can't race on the release PR.
 concurrency:
@@ -22,10 +23,34 @@ permissions:
 jobs:
   release-please:
     name: Release PR and GitHub Release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
 
     steps:
+      # Mint a short-lived, single-repo GitHub App token when configured so
+      # release PRs trigger pull_request CI automatically instead of being held
+      # at action_required under GITHUB_TOKEN.
+      - name: Mint release-please GitHub App token
+        id: app_token
+        if: ${{ vars.RELEASE_PLEASE_APP_CLIENT_ID != '' }}
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_PLEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PLEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-issues: write
+          permission-pull-requests: write
+
+      - name: Warn if PR Gate release-please App slug variable does not match
+        if: ${{ steps.app_token.outputs.app-slug != '' && steps.app_token.outputs.app-slug != vars.RELEASE_PLEASE_APP_SLUG }}
+        env:
+          APP_SLUG: ${{ steps.app_token.outputs.app-slug }}
+          CONFIGURED_SLUG: ${{ vars.RELEASE_PLEASE_APP_SLUG }}
+        run: |
+          echo "::warning::Set repository variable RELEASE_PLEASE_APP_SLUG=${APP_SLUG} (currently '${CONFIGURED_SLUG}') so PR Gate recognizes this App's release PRs on tier0_fast_path."
+
       - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5.0.0
         with:
+          token: ${{ steps.app_token.outputs.token || secrets.GITHUB_TOKEN }}
           config-file: release-please-config.json
           manifest-file: .release-please-manifest.json
