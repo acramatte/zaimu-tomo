@@ -721,7 +721,7 @@ defmodule ZaimuTomo.Datasets.JevThresholdSweepTest do
 
     on_exit(fn -> Application.put_env(:zaimu_tomo, :typesafe, original) end)
 
-    assert {:error, {:incompatible_replay_prompt_version, ["unversioned"], "v2"}} =
+    assert {:error, {:incompatible_replay_prompt_version, ["unversioned"], "v3"}} =
              JevThresholdSweep.evaluate_records(records,
                replay: true,
                prompt_version: "unversioned"

@@ -72,7 +72,7 @@ defmodule ZaimuTomo.DecisionClientTest do
     assert shadow["status"] == "needs_review"
     assert shadow["field_issues"] == "amount_to_pay_cents"
     assert shadow["field_probabilities"]["amount_to_pay_cents"] == 0.75
-    assert shadow["prompt_version"] == "v2"
+    assert shadow["prompt_version"] == "v3"
     assert shadow["provider"] == "google"
     assert shadow["input_mode"] == "ocr"
     assert is_integer(shadow["latency_ms"])
@@ -111,7 +111,7 @@ defmodule ZaimuTomo.DecisionClientTest do
                req_http_options: [plug: {Req.Test, pdf_stub}]
              )
 
-    assert shadow["prompt_version"] == "v2-doc"
+    assert shadow["prompt_version"] == "v3-doc"
     assert shadow["input_mode"] == "pdf"
     assert shadow["provider"] == "google"
 
@@ -147,7 +147,7 @@ defmodule ZaimuTomo.DecisionClientTest do
                req_http_options: [plug: {Req.Test, img_stub}]
              )
 
-    assert img_shadow["prompt_version"] == "v2-doc-ocr"
+    assert img_shadow["prompt_version"] == "v3-doc-ocr"
     assert img_shadow["input_mode"] == "image_ocr"
   end
 
@@ -300,7 +300,7 @@ defmodule ZaimuTomo.DecisionClientTest do
       assert Plug.Conn.get_req_header(conn, "authorization") == ["Bearer ts-key"]
 
       body = conn |> Req.Test.raw_body() |> Jason.decode!()
-      assert body["model"] == "jev-1.14.0"
+      assert body["model"] == "jev-1.16.0"
 
       answers =
         Map.new(body["questions"], fn {id, _q} ->
@@ -308,7 +308,7 @@ defmodule ZaimuTomo.DecisionClientTest do
         end)
 
       json_response(conn, %{
-        "model" => "jev-1.14.0-20261201",
+        "model" => "jev-1.16.0-20261216",
         "answers" => answers,
         "usage" => %{"input_tokens" => 40, "output_tokens" => 6, "total_tokens" => 46}
       })
@@ -317,7 +317,7 @@ defmodule ZaimuTomo.DecisionClientTest do
     assert {:ok, shadow} = verify(:typesafe, ts_stub, "ts-key")
 
     assert shadow["provider"] == "typesafe"
-    assert shadow["model"] == "jev-1.14.0-20261201"
+    assert shadow["model"] == "jev-1.16.0-20261216"
     assert shadow["field_probabilities"]["amount_to_pay_cents"] == 0.09
   end
 

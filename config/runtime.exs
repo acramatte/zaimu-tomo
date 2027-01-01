@@ -73,7 +73,9 @@ if config_env() != :test do
   # The decision role reads AI_DECISION_* only outside :test, so ambient shell
   # vars cannot change the backend, model, or timeouts the test suite relies
   # on. Tests use the config.exs defaults (TypeSafe, disabled).
-  default_decision_backend = "cloudflare"
+  # Default to TypeSafe jev-1.16.0 (24-month LTSafe) @ 0.80; see ARCHITECTURE.md
+  # for rationale. Set AI_DECISION_BACKEND=cloudflare to fall back to Clef-2.
+  default_decision_backend = "typesafe"
 
   decision_backend =
     case System.get_env("AI_DECISION_BACKEND", default_decision_backend)
@@ -92,7 +94,7 @@ if config_env() != :test do
   decision_defaults =
     case decision_backend do
       "cloudflare" -> [model: "clef-2", review_threshold: 0.55, max_retries: 1]
-      "typesafe" -> [model: "jev-1.14.0", review_threshold: 0.5, max_retries: 0]
+      "typesafe" -> [model: "jev-1.16.0", review_threshold: 0.8, max_retries: 0]
     end
 
   decision_model =
@@ -169,9 +171,9 @@ if config_env() != :test do
     enabled: is_binary(typesafe_api_key) and typesafe_api_key != "",
     api_key: typesafe_api_key,
     base_url: System.get_env("TYPESAFE_URL", "https://api.typesafe.ai"),
-    model: if(decision_backend == "typesafe", do: decision_model, else: "jev-1.14.0"),
+    model: if(decision_backend == "typesafe", do: decision_model, else: "jev-1.16.0"),
     review_threshold:
-      if(decision_backend == "typesafe", do: decision_review_threshold, else: 0.5),
+      if(decision_backend == "typesafe", do: decision_review_threshold, else: 0.8),
     receive_timeout: decision_receive_timeout,
     total_timeout: decision_total_timeout,
     max_retries: if(decision_backend == "typesafe", do: decision_max_retries, else: 0)

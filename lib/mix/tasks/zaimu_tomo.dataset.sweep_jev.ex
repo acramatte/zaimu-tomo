@@ -37,7 +37,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepJev do
     * `--provider` — decision provider when `--replay` is set (`typesafe`,
       `cloudflare`, `google`, `openrouter`, or `openai`; default `typesafe`).
     * `--model` — optional model override when `--replay` is set (for example
-      `jev-1.14.0`, `jev-latest`, `clef-2`, `@cf/cloudflare/clef-2`,
+      `jev-1.16.0`, `jev-latest`, `clef-2`, `@cf/cloudflare/clef-2`,
       `gemini-decision-2`, `google/gemini-decision-2`, `gpt-6-luna`).
     * `--input-mode` — input mode (`ocr`, `pdf`, `pdf_ocr`, `image`,
       `image_ocr`, `document`, or `document_ocr`; default `ocr`).

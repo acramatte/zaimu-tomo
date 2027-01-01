@@ -52,7 +52,7 @@ defmodule ZaimuTomo.RuntimeConfigTest do
   test "keeps TypeSafe disabled for a blank API key and accepts threshold boundaries" do
     System.put_env("AI_DECISION_BACKEND", "typesafe")
     System.put_env("TYPESAFE_API_KEY", "")
-    assert read_typesafe_config()[:review_threshold] == 0.5
+    assert read_typesafe_config()[:review_threshold] == 0.8
 
     for threshold <- ["0", "1"] do
       System.put_env("AI_DECISION_REVIEW_THRESHOLD", threshold)
@@ -114,8 +114,8 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert decision[:backend] == "typesafe"
 
     assert ts[:enabled]
-    assert ts[:model] == "jev-1.14.0"
-    assert ts[:review_threshold] == 0.5
+    assert ts[:model] == "jev-1.16.0"
+    assert ts[:review_threshold] == 0.8
     assert ts[:total_timeout] == 10_000
     assert ts[:max_retries] == 0
   end
@@ -140,24 +140,37 @@ defmodule ZaimuTomo.RuntimeConfigTest do
                  &read_runtime_config/0
   end
 
+  test "rejects legacy model-only Cloudflare override under the typesafe default until backend is set" do
+    System.put_env("AI_DECISION_MODEL", "@cf/cloudflare/clef-2")
+
+    assert_raise ArgumentError,
+                 ~r/AI_DECISION_MODEL "@cf\/cloudflare\/clef-2" is not valid for typesafe backend/,
+                 &read_runtime_config/0
+
+    System.put_env("AI_DECISION_BACKEND", "cloudflare")
+    config = read_runtime_config()
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :decision, :backend]) == "cloudflare"
+    assert get_in(config, [:zaimu_tomo, :cloudflare, :model]) == "@cf/cloudflare/clef-2"
+  end
+
   test "accepts versioned and catalog Jev models and recommends a callable one" do
     System.put_env("AI_DECISION_BACKEND", "typesafe")
 
-    for model <- ["jev-1.14.0", "jev-latest", "jev-1.13.0", "typesafe:jev-preview"] do
+    for model <- ["jev-1.16.0", "jev-1.14.0", "jev-latest", "jev-1.13.0", "typesafe:jev-preview"] do
       System.put_env("AI_DECISION_MODEL", model)
       assert get_in(read_runtime_config(), [:zaimu_tomo, :typesafe, :model]) == model
     end
 
     # Looks like Jev, but is neither versioned nor in ReqLLM's catalog, so
     # every shadow would fail locally before any request reached TypeSafe.
-    for model <- ["jev-1.14", "jev-nightly"] do
+    for model <- ["jev-1.16", "jev-nightly"] do
       System.put_env("AI_DECISION_MODEL", model)
 
       error = assert_raise ArgumentError, &read_runtime_config/0
       assert error.message =~ ~s(AI_DECISION_MODEL "#{model}" is not valid for typesafe backend)
 
       [_, suggested] = Regex.run(~r/such as "([^"]+)"/, error.message)
-      assert suggested == "jev-1.14.0"
+      assert suggested == "jev-1.16.0"
       assert ZaimuTomo.TypeSafeClient.callable_model?(suggested)
     end
   end
@@ -219,21 +232,24 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     end
   end
 
-  test "defaults decision role to Cloudflare Clef-2 at 0.55 and accepts overrides" do
+  test "defaults decision role to TypeSafe Jev 1.16.0 at 0.8 and accepts Cloudflare overrides" do
     config = read_runtime_config()
     decision = get_in(config, [:zaimu_tomo, :ai_workflow, :decision])
+    typesafe = get_in(config, [:zaimu_tomo, :typesafe])
     cloudflare = get_in(config, [:zaimu_tomo, :cloudflare])
 
-    assert decision[:backend] == "cloudflare"
+    assert decision[:backend] == "typesafe"
 
+    refute typesafe[:enabled]
+    assert typesafe[:model] == "jev-1.16.0"
+    assert typesafe[:review_threshold] == 0.8
+    assert typesafe[:total_timeout] == 10_000
+    assert typesafe[:max_retries] == 0
+    # Cloudflare keeps its own defaults when TypeSafe is the active backend.
     refute cloudflare[:enabled]
     assert cloudflare[:model] == "clef-2"
     assert cloudflare[:review_threshold] == 0.55
-    assert cloudflare[:total_timeout] == 10_000
     assert cloudflare[:max_retries] == 1
-    # TypeSafe keeps its own defaults when Cloudflare is the active backend.
-    assert get_in(config, [:zaimu_tomo, :typesafe, :model]) == "jev-1.14.0"
-    assert get_in(config, [:zaimu_tomo, :typesafe, :review_threshold]) == 0.5
 
     System.put_env(%{
       "AI_DECISION_BACKEND" => "cloudflare",
@@ -377,7 +393,9 @@ defmodule ZaimuTomo.RuntimeConfigTest do
     assert verifier[:max_tokens] >= 4096
     assert extractor[:receive_timeout] >= 60_000
     assert verifier[:receive_timeout] >= 60_000
-    assert get_in(config, [:zaimu_tomo, :ai_workflow, :decision, :backend]) == "cloudflare"
+    assert get_in(config, [:zaimu_tomo, :ai_workflow, :decision, :backend]) == "typesafe"
+    assert get_in(config, [:zaimu_tomo, :typesafe, :model]) == "jev-1.16.0"
+    assert get_in(config, [:zaimu_tomo, :typesafe, :review_threshold]) == 0.8
     assert get_in(config, [:zaimu_tomo, :cloudflare, :model]) == "clef-2"
     assert get_in(config, [:zaimu_tomo, :cloudflare, :review_threshold]) == 0.55
     assert get_in(config, [:zaimu_tomo, :nousresearch, :structured_output_mode]) == :json_schema

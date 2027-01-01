@@ -18,7 +18,7 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.SweepDecision do
 
           mix zaimu_tomo.dataset.sweep_decision \\
             --input tmp/canonical.jsonl \\
-            --specs typesafe:jev-1.14.0,cloudflare:clef-2,google:gemini-decision-2@pdf \\
+            --specs typesafe:jev-1.16.0,cloudflare:clef-2,google:gemini-decision-2@pdf \\
             --documents-dir tmp/docs \\
             --save-dir tmp/replays
 

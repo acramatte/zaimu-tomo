@@ -29,14 +29,14 @@ defmodule ZaimuTomo.DecisionSpecTest do
     end
 
     test "maps input modes to canonical prompt versions" do
-      assert DecisionSpec.prompt_version() == "v2"
-      assert DecisionSpec.prompt_version(:ocr) == "v2"
-      assert DecisionSpec.prompt_version(:pdf) == "v2-doc"
-      assert DecisionSpec.prompt_version(:image) == "v2-doc"
-      assert DecisionSpec.prompt_version(:document) == "v2-doc"
-      assert DecisionSpec.prompt_version(:pdf_ocr) == "v2-doc-ocr"
-      assert DecisionSpec.prompt_version(:image_ocr) == "v2-doc-ocr"
-      assert DecisionSpec.prompt_version(:document_ocr) == "v2-doc-ocr"
+      assert DecisionSpec.prompt_version() == "v3"
+      assert DecisionSpec.prompt_version(:ocr) == "v3"
+      assert DecisionSpec.prompt_version(:pdf) == "v3-doc"
+      assert DecisionSpec.prompt_version(:image) == "v3-doc"
+      assert DecisionSpec.prompt_version(:document) == "v3-doc"
+      assert DecisionSpec.prompt_version(:pdf_ocr) == "v3-doc-ocr"
+      assert DecisionSpec.prompt_version(:image_ocr) == "v3-doc-ocr"
+      assert DecisionSpec.prompt_version(:document_ocr) == "v3-doc-ocr"
     end
   end
 
@@ -58,17 +58,41 @@ defmodule ZaimuTomo.DecisionSpecTest do
         TypeSafeClient.verification_payload("Credit note text", extracted, "CHF")
 
       assert spec_payload == ts_payload
-      assert spec_payload.prompt_version == "v2"
+      assert spec_payload.prompt_version == "v3"
       assert spec_payload.state["extracted"]["amount_to_pay"] == "-45.05"
+      assert spec_payload.questions["issuer_supported"].criteria.false =~ "street address"
+      assert spec_payload.questions["issuer_supported"].criteria.false =~ "postal code"
 
       refute Map.has_key?(spec_payload.questions, "invoice_number_supported")
       refute Map.has_key?(spec_payload.questions, "reason_for_payment_supported")
       assert Map.has_key?(spec_payload.questions, "amount_supported")
     end
+
+    test "aligns invoice_number_supported negative criterion with extractor precedence rules" do
+      extracted = %ExtractedData{
+        amount_to_pay_cents: 1200,
+        currency: "CHF",
+        invoice_date: "2026-03-14",
+        invoice_number: "210000000003139471430009017",
+        issuer: "Shop AG",
+        reason_for_payment: nil
+      }
+
+      {:ok, payload} =
+        DecisionSpec.verification_payload(
+          "Order #ORD-991\nReference: 21 00000 00003 13947 14300 09017",
+          extracted,
+          "CHF"
+        )
+
+      false_criterion = payload.questions["invoice_number_supported"].criteria.false
+      assert false_criterion =~ "27-digit Swiss QR-bill/ISR bank reference"
+      assert false_criterion =~ "shorter invoice, bill, receipt, order, or transaction ID"
+    end
   end
 
   describe "document_verification_payload/4" do
-    test "builds PDF Context without resolution metadata and uses v2-doc" do
+    test "builds PDF Context without resolution metadata and uses v3-doc" do
       doc = %{bytes: "%PDF-1.4\n%%EOF", mime_type: "application/pdf", filename: "receipt.pdf"}
 
       assert {:ok, payload} =
@@ -77,7 +101,7 @@ defmodule ZaimuTomo.DecisionSpecTest do
                  image_resolution: :high
                )
 
-      assert payload.prompt_version == "v2-doc"
+      assert payload.prompt_version == "v3-doc"
       assert %Context{messages: [msg]} = payload.state
 
       assert [
@@ -117,7 +141,7 @@ defmodule ZaimuTomo.DecisionSpecTest do
                  ocr_markdown: "Total CHF 12.50"
                )
 
-      assert payload.prompt_version == "v2-doc-ocr"
+      assert payload.prompt_version == "v3-doc-ocr"
       assert %Context{messages: [msg]} = payload.state
       [_file_part, %ContentPart{type: :text, text: json_text}] = msg.content
       decoded = json_text |> String.trim() |> Jason.decode!()
@@ -136,7 +160,7 @@ defmodule ZaimuTomo.DecisionSpecTest do
                  image_resolution: :high
                )
 
-      assert payload.prompt_version == "v2-doc"
+      assert payload.prompt_version == "v3-doc"
       assert %Context{messages: [msg]} = payload.state
       [%ContentPart{type: :image, media_type: "image/png", metadata: meta}, _text] = msg.content
       assert meta == %{resolution: "high"}
@@ -181,7 +205,7 @@ defmodule ZaimuTomo.DecisionSpecTest do
       plain = DecisionSpec.compose_shadow_result("jev-latest", probs, 0.7, %{input_tokens: 10})
       assert plain["status"] == "needs_review"
       assert plain["field_issues"] == "amount_to_pay_cents"
-      assert plain["prompt_version"] == "v2"
+      assert plain["prompt_version"] == "v3"
       refute Map.has_key?(plain, "provider")
       refute Map.has_key?(plain, "input_mode")
       refute Map.has_key?(plain, "latency_ms")

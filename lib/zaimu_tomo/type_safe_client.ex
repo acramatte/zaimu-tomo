@@ -10,12 +10,12 @@ defmodule ZaimuTomo.TypeSafeClient do
   alias ZaimuTomo.DecisionEvaluation
   alias ZaimuTomo.DecisionSpec
 
-  # Pinned rather than `jev-latest`: the alias moves to each new release, and
-  # the review threshold is tuned against one version.
-  @default_model "jev-1.14.0"
+  # Pinned rather than `jev-latest`: jev-1.16.0 is TypeSafe's 24-month LTSafe
+  # release, and the review threshold is tuned against one version.
+  @default_model "jev-1.16.0"
 
   # TypeSafe serves every versioned Jev ID, but ReqLLM's catalog lags its
-  # releases (jev-1.14.0 is not listed) and refuses string specs it does not
+  # releases (jev-1.16.0 is not listed) and refuses string specs it does not
   # know. Versioned IDs outside the catalog go as an inline spec instead.
   @versioned_model ~r/\Ajev-\d+\.\d+\.\d+\z/
 
@@ -148,7 +148,7 @@ defmodule ZaimuTomo.TypeSafeClient do
   end
 
   defp review_threshold(config) do
-    case Keyword.get(config, :review_threshold, 0.5) do
+    case Keyword.get(config, :review_threshold, 0.8) do
       threshold when is_number(threshold) and threshold >= 0 and threshold <= 1 ->
         {:ok, threshold / 1}
 

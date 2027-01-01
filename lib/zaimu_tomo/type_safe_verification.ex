@@ -3,9 +3,9 @@ defmodule ZaimuTomo.TypeSafeVerification do
   Enqueues and dispatches System One shadow-verification jobs on the durable
   Oban `:typesafe` queue.
 
-  Dispatches to Cloudflare Workers AI Clef or TypeSafe Jev according to
+  Dispatches to TypeSafe Jev or Cloudflare Workers AI Clef according to
   `:ai_workflow, :decision, :backend` (`AI_DECISION_BACKEND`, which defaults to
-  `cloudflare` outside `:test`). Both use the shared `v2` verification
+  `typesafe` outside `:test`). Both use the shared `v3` verification
   questions and shadow result schema.
 
   Job args are a self-contained command: `extracted_content_id`, the

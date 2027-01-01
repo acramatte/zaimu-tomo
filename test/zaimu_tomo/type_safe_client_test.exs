@@ -51,26 +51,26 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     assert shadow["field_probabilities"]["invoice_date"] == 0.2
     assert shadow["model"] == "jev-latest"
     assert shadow["prompt_version"] == TypeSafeClient.prompt_version()
-    assert shadow["prompt_version"] == "v2"
+    assert shadow["prompt_version"] == "v3"
     assert shadow["usage"].input_tokens == 120
     assert shadow["usage"].output_tokens == 6
     assert shadow["usage"].total_tokens == 126
   end
 
-  test "defaults to pinned jev-1.14.0 and sends it through ReqLLM although its catalog lacks it" do
-    refute "typesafe:jev-1.14.0" in ReqLLM.evaluation_models()
+  test "defaults to pinned jev-1.16.0 and sends it through ReqLLM although its catalog lacks it" do
+    refute "typesafe:jev-1.16.0" in ReqLLM.evaluation_models()
 
     config = Application.fetch_env!(:zaimu_tomo, :typesafe)
     Application.put_env(:zaimu_tomo, :typesafe, Keyword.delete(config, :model))
 
     Req.Test.expect(@req_stub, fn conn ->
       assert conn.request_path == "/v1/systemone"
-      assert (conn |> Req.Test.raw_body() |> Jason.decode!())["model"] == "jev-1.14.0"
+      assert (conn |> Req.Test.raw_body() |> Jason.decode!())["model"] == "jev-1.16.0"
 
-      json_response(conn, Map.put(answers_response(), "model", "jev-1.14.0"))
+      json_response(conn, Map.put(answers_response(), "model", "jev-1.16.0"))
     end)
 
-    assert {:ok, %{"status" => "verified", "model" => "jev-1.14.0"}} =
+    assert {:ok, %{"status" => "verified", "model" => "jev-1.16.0"}} =
              TypeSafeClient.verify_extraction("OCR markdown", extracted_data(), "CHF")
   end
 
@@ -78,14 +78,15 @@ defmodule ZaimuTomo.TypeSafeClientTest do
     assert TypeSafeClient.model_spec(model: "jev-latest") == "typesafe:jev-latest"
     assert TypeSafeClient.model_spec(model: "typesafe:jev-1.13.0") == "typesafe:jev-1.13.0"
 
-    assert %{provider: :typesafe, id: "jev-1.15.2", execution: %{evaluate: evaluate}} =
-             TypeSafeClient.model_spec(model: "typesafe:jev-1.15.2")
+    assert %{provider: :typesafe, id: "jev-1.16.0", execution: %{evaluate: evaluate}} =
+             TypeSafeClient.model_spec(model: "typesafe:jev-1.16.0")
 
-    assert evaluate.provider_model_id == "jev-1.15.2"
+    assert evaluate.provider_model_id == "jev-1.16.0"
 
+    assert TypeSafeClient.callable_model?("jev-1.16.0")
     assert TypeSafeClient.callable_model?("jev-1.14.0")
     assert TypeSafeClient.callable_model?("typesafe:jev-preview")
-    refute TypeSafeClient.callable_model?("jev-1.14")
+    refute TypeSafeClient.callable_model?("jev-1.16")
     refute TypeSafeClient.callable_model?("jev-nonexistent")
   end
 
