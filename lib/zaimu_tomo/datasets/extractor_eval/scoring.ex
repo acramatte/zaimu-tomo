@@ -164,7 +164,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval.Scoring do
     }
   end
 
-  defp sample_run(%{"run" => run}) when is_integer(run), do: run
+  defp sample_run(%{"run" => run}) when is_integer(run) and run >= 1, do: run
   defp sample_run(_sample), do: 1
 
   defp sample_prediction("ok", sample), do: Map.get(sample, "prediction") || %{}
