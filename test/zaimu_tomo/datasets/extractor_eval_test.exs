@@ -621,6 +621,95 @@ defmodule ZaimuTomo.Datasets.ExtractorEvalTest do
                  %{label: "Broken", records: bad_multi}
                ])
     end
+
+    test "rejects duplicate/missing document_ids, partial offline cohorts, and non-integer run ids" do
+      noop = fn _, _, _ -> flunk("must not invoke extractor") end
+
+      dup_canonical = [
+        canonical(1, "train", @swisscom, 5900),
+        canonical(1, "train", @swisscom, 5900)
+      ]
+
+      assert {:error, {:invalid_document_ids, "in-memory"}} =
+               Eval.evaluate_records(dup_canonical, replay: true, runs: 2, eval_fun: noop)
+
+      assert {:error, {:invalid_document_ids, "in-memory"}} =
+               Eval.evaluate_records(dup_canonical)
+
+      t1 = invoice("Acme AG", 1000)
+      t2 = invoice("Beta SA", 2000)
+
+      partial_offline = [
+        Map.put(replay_row(1, "train", t1), "run", 1),
+        Map.put(replay_row(2, "train", t2), "run", 1),
+        Map.put(replay_row(1, "train", t1), "run", 2)
+      ]
+
+      assert {:error, {:inconsistent_run_cohorts, "in-memory"}} =
+               Eval.evaluate_records(partial_offline)
+
+      for bad_run <- ["1", 0, -1, 1.5, true] do
+        bad_rows = [
+          Map.put(replay_row(1, "train", t1), "run", bad_run),
+          Map.put(replay_row(1, "train", t1), "run", 2)
+        ]
+
+        assert {:error, {:invalid_run_id, ^bad_run}} = Eval.evaluate_records(bad_rows)
+
+        assert {:error, {:invalid_run_id, ^bad_run}} =
+                 Eval.compare([
+                   %{label: "Base", records: [replay_row(1, "train", t1)]},
+                   %{label: "Bad", records: bad_rows}
+                 ])
+      end
+    end
+
+    test "completes each replay pass sequentially before starting the next pass (no overlap)" do
+      records = [canonical(1, "train", @swisscom, 5900)]
+
+      {:ok, tracker} =
+        Agent.start_link(fn ->
+          %{in_flight: 0, max_in_flight: 0, started_before_done: 0, done: 0}
+        end)
+
+      on_exit(fn -> if Process.alive?(tracker), do: Agent.stop(tracker) end)
+
+      eval_fun = fn _md, _hint, _prompt ->
+        Agent.update(tracker, fn s ->
+          in_flight = s.in_flight + 1
+
+          %{
+            s
+            | in_flight: in_flight,
+              max_in_flight: max(s.max_in_flight, in_flight),
+              started_before_done:
+                if(s.done == 0, do: s.started_before_done + 1, else: s.started_before_done)
+          }
+        end)
+
+        Process.sleep(40)
+
+        Agent.update(tracker, fn s ->
+          %{s | in_flight: s.in_flight - 1, done: s.done + 1}
+        end)
+
+        success(extraction(1, @swisscom, 5900), 100, 20, 0.001)
+      end
+
+      assert {:ok, report} =
+               Eval.evaluate_records(records,
+                 replay: true,
+                 runs: 2,
+                 concurrency: 2,
+                 eval_fun: eval_fun
+               )
+
+      assert report.replay.attempted == 2
+      stats = Agent.get(tracker, & &1)
+      assert stats.max_in_flight == 1
+      assert stats.started_before_done == 1
+      assert stats.done == 2
+    end
   end
 
   defp assert_private_report(report, secrets) do

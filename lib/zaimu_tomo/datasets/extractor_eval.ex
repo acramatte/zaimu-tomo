@@ -69,8 +69,11 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   """
   @spec evaluate_records([map()], keyword()) :: {:ok, map()} | {:error, term()}
   def evaluate_records(records, opts \\ []) when is_list(records) and is_list(opts) do
-    with {:ok, plan} <- prepare(opts) do
-      {rows, skipped} = collect_samples(records, plan)
+    source = Keyword.get(opts, :source, "in-memory")
+
+    with {:ok, plan} <- prepare(opts),
+         {rows, skipped} = collect_samples(records, plan),
+         :ok <- validate_evaluated_rows(rows, plan, source) do
       {samples, replay} = run_samples(rows, plan.replay, plan.concurrency)
 
       summary =
@@ -79,7 +82,7 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
       report =
         Map.merge(summary, %{
           kind: :single,
-          source: Keyword.get(opts, :source, "in-memory"),
+          source: source,
           mode: if(replay, do: :replay, else: :offline),
           splits_filter: plan.splits_filter,
           challenge_only: plan.challenge_only?,
@@ -92,6 +95,17 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
         Enum.map(samples, &[Jason.encode_to_iodata!(&1), "\n"])
       end)
     end
+  end
+
+  defp validate_evaluated_rows([], _plan, _source), do: :ok
+
+  defp validate_evaluated_rows(rows, %{replay: nil}, source) do
+    with {:ok, _, _} <- index_compare_samples(rows, source), do: :ok
+  end
+
+  defp validate_evaluated_rows(candidates, _plan, source) do
+    samples = Enum.map(candidates, &elem(&1, 0))
+    with {:ok, _} <- index_single_run_samples({1, samples}, source), do: :ok
   end
 
   @doc """
@@ -389,24 +403,11 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp run_samples(samples, nil, _concurrency), do: {samples, nil}
 
   defp run_samples(candidates, cfg, concurrency) do
-    work_items = expand_run_candidates(candidates, cfg.runs)
-
     samples =
-      work_items
-      |> Task.async_stream(&execute_replay(&1, cfg),
-        max_concurrency: concurrency,
-        timeout: cfg.task_timeout_ms,
-        on_timeout: :kill_task,
-        zip_input_on_exit: true,
-        ordered: true
-      )
-      |> Enum.map(fn
-        {:ok, sample} ->
-          sample
-
-        {:exit, {{sample, _, _}, reason}} ->
-          error = if reason == :timeout, do: "timeout", else: "task_exit"
-          with_result(sample, nil, error, replay_meta(cfg, nil, %{}))
+      Enum.flat_map(1..cfg.runs, fn run ->
+        candidates
+        |> tag_pass(run, cfg.runs)
+        |> run_pass(cfg, concurrency)
       end)
 
     succeeded = Enum.count(samples, &(&1["status"] == "ok"))
@@ -426,12 +427,31 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
     {samples, summary}
   end
 
-  defp expand_run_candidates(candidates, 1), do: candidates
+  defp tag_pass(candidates, _run, 1), do: candidates
 
-  defp expand_run_candidates(candidates, runs) do
-    for run <- 1..runs, {sample, markdown, hint} <- candidates do
+  defp tag_pass(candidates, run, _runs) do
+    Enum.map(candidates, fn {sample, markdown, hint} ->
       {Map.put(sample, "run", run), markdown, hint}
-    end
+    end)
+  end
+
+  defp run_pass(pass_candidates, cfg, concurrency) do
+    pass_candidates
+    |> Task.async_stream(&execute_replay(&1, cfg),
+      max_concurrency: concurrency,
+      timeout: cfg.task_timeout_ms,
+      on_timeout: :kill_task,
+      zip_input_on_exit: true,
+      ordered: true
+    )
+    |> Enum.map(fn
+      {:ok, sample} ->
+        sample
+
+      {:exit, {{sample, _, _}, reason}} ->
+        error = if reason == :timeout, do: "timeout", else: "task_exit"
+        with_result(sample, nil, error, replay_meta(cfg, nil, %{}))
+    end)
   end
 
   defp execute_replay({sample, markdown, hint}, cfg) do
@@ -531,13 +551,24 @@ defmodule ZaimuTomo.Datasets.ExtractorEval do
   defp index_compare_samples([], _label), do: {:ok, %{}, 1}
 
   defp index_compare_samples(samples, label) do
-    by_run = samples |> Enum.group_by(&(&1["run"] || 1)) |> Enum.sort_by(&elem(&1, 0))
-
-    with {:ok, indexed_runs} <- map_ok(by_run, &index_single_run_samples(&1, label)),
+    with :ok <- validate_run_ids(samples),
+         by_run = samples |> Enum.group_by(&(&1["run"] || 1)) |> Enum.sort_by(&elem(&1, 0)),
+         {:ok, indexed_runs} <- map_ok(by_run, &index_single_run_samples(&1, label)),
          :ok <- validate_entry_run_cohorts(indexed_runs, label) do
       {:ok, hd(indexed_runs), length(indexed_runs)}
     end
   end
+
+  defp validate_run_ids(samples) do
+    case Enum.find(samples, &(not valid_run_id?(&1["run"]))) do
+      nil -> :ok
+      sample -> {:error, {:invalid_run_id, sample["run"]}}
+    end
+  end
+
+  defp valid_run_id?(nil), do: true
+  defp valid_run_id?(run) when is_integer(run) and run >= 1, do: true
+  defp valid_run_id?(_other), do: false
 
   defp index_single_run_samples({_run, run_samples}, label) do
     by_id = Map.new(run_samples, &{&1["document_id"], &1})

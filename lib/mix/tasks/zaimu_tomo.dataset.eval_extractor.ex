@@ -209,6 +209,12 @@ defmodule Mix.Tasks.ZaimuTomo.Dataset.EvalExtractor do
   defp format_error({:inconsistent_run_cohorts, label}),
     do: "multi-run entry #{inspect(label)} has mismatched document_ids across runs"
 
+  defp format_error({:invalid_run_id, value}),
+    do: "invalid run identifier #{inspect(value)} (expected positive integer)"
+
+  defp format_error({:invalid_document_ids, label}),
+    do: "duplicate or missing document_id in #{inspect(label)}"
+
   defp format_error({:invalid_prompt_template, :missing_ocr_markdown_placeholder}),
     do: "prompt template must include the {{ocr_markdown}} placeholder"
 
