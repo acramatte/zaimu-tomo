@@ -2,8 +2,8 @@ defmodule ZaimuTomo.DecisionSpec do
   @moduledoc """
   Shared, provider-neutral specification for System One invoice verification.
 
-  Defines the canonical `v2` (OCR text), `v2-doc` (direct PDF or image
-  document), and `v2-doc-ocr` (document plus auxiliary OCR markdown) evaluation
+  Defines the canonical `v3` (OCR text), `v3-doc` (direct PDF or image
+  document), and `v3-doc-ocr` (document plus auxiliary OCR markdown) evaluation
   questions, state/context projections, protocol-specific criteria translations,
   and shadow result composition so Jev, Clef-2, Gemini Decision 2, OpenRouter,
   and OpenAI Decisions benchmark apples-to-apples without prompt drift.
@@ -13,9 +13,9 @@ defmodule ZaimuTomo.DecisionSpec do
   alias ReqLLM.Message.ContentPart
   alias ZaimuTomo.DocumentProcessing.ExtractedData
 
-  @ocr_prompt_version "v2"
-  @document_prompt_version "v2-doc"
-  @document_and_ocr_prompt_version "v2-doc-ocr"
+  @ocr_prompt_version "v3"
+  @document_prompt_version "v3-doc"
+  @document_and_ocr_prompt_version "v3-doc-ocr"
 
   @max_pdf_bytes 50 * 1024 * 1024
   @max_image_bytes 100 * 1024 * 1024
@@ -85,14 +85,16 @@ defmodule ZaimuTomo.DecisionSpec do
     "issuer_supported" => %{
       type: :boolean,
       instructions:
-        "Does `extracted.issuer` identify the merchant, vendor, or organization issuing the invoice in `ocr_markdown`?",
+        "Does `extracted.issuer` contain only the name of the merchant, vendor, or organization issuing the invoice in `ocr_markdown`?",
       criteria: %{
         true:
-          "The name in `extracted.issuer` accurately identifies the seller, provider, or billing " <>
-            "organization shown on the document (minor legal-suffix or spacing differences are acceptable).",
+          "The value in `extracted.issuer` is only the name of the seller, provider, or billing " <>
+            "organization shown on the document (minor legal-suffix or spacing differences are acceptable), " <>
+            "without appended street address, postal code, city, country, or contact/payment details.",
         false:
-          "The name refers to the customer or recipient instead of the seller, names a different " <>
-            "organization, or cannot be identified from the document."
+          "The value appends a street address, postal code, city, country, VAT/UID, phone, email, or IBAN " <>
+            "to the name; refers to the customer or recipient instead of the seller; names a different " <>
+            "organization; or cannot be identified from the document."
       }
     },
     "invoice_number_supported" => %{
@@ -106,9 +108,10 @@ defmodule ZaimuTomo.DecisionSpec do
             "Rechnungsnummer, Order/Bestellnummer, Ticket/Quittungsnummer, or a document reference " <>
             "when no separate invoice number is printed; minor case or spacing differences are acceptable).",
         false:
-          "The value cannot be found in the document, is altered, or copies a customer/member/account " <>
-            "number or payment reference (such as N° de référence) even though the document prints a " <>
-            "different explicit invoice number (such as N° de facture or Invoice Number)."
+          "The value cannot be found in the document, is altered, or copies a customer/member/policy/account " <>
+            "number or payment reference (such as N° de référence or a 27-digit Swiss QR-bill/ISR bank reference) " <>
+            "when the document prints a shorter invoice, bill, receipt, order, or transaction ID " <>
+            "(such as N° de facture, Invoice Number, Rechnungsnummer, or Order/Bestellnummer)."
       }
     }
   }
@@ -186,7 +189,7 @@ defmodule ZaimuTomo.DecisionSpec do
   def field_by_question, do: @field_by_question
   def field_order, do: @field_order
 
-  @doc "Builds the OCR-text state and `v2` verification questions."
+  @doc "Builds the OCR-text state and `v3` verification questions."
   @spec verification_payload(String.t(), extraction_payload(), String.t()) ::
           {:ok,
            %{
