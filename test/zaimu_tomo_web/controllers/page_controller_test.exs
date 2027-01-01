@@ -403,6 +403,51 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     refute has_element?(document, "#trend-chart")
   end
 
+  test "GET / omits #dashboard-budgets until category ceilings exist, then shows plan status and ceilings",
+       %{conn: conn, scope: scope} do
+    document = conn |> get(~p"/") |> html_response(200) |> LazyHTML.from_document()
+    refute has_element?(document, "#dashboard-budgets")
+
+    today = Date.utc_today()
+
+    {:ok, _} =
+      ZaimuTomo.Income.create_income_record(scope, %{
+        "month" => today,
+        "source" => "Acme AG",
+        "currency" => "CHF",
+        "gross" => "5000"
+      })
+
+    {:ok, _} =
+      ZaimuTomo.Budgets.save_spending_plan(scope, %{
+        "savings_target_pct" => "25",
+        "wants_limit_pct" => "20"
+      })
+
+    {:ok, budget} =
+      ZaimuTomo.Budgets.create_category_budget(scope, %{
+        "category" => "Travel",
+        "period" => "annual",
+        "limit" => "1000"
+      })
+
+    journal_entry_fixture(
+      scope,
+      %{invoice_date: Date.to_iso8601(today), amount_to_pay_cents: 25_000},
+      category: "Travel",
+      need_or_want: "want"
+    )
+
+    document = conn |> get(~p"/") |> html_response(200) |> LazyHTML.from_document()
+
+    assert has_element?(document, "#dashboard-plan-status")
+    assert has_element?(document, "#dashboard-plan-savings-target")
+    assert has_element?(document, "#dashboard-plan-wants-limit")
+    assert has_element?(document, "#dashboard-budgets")
+    assert has_element?(document, "#dashboard-budget-#{budget.id}")
+    assert LazyHTML.to_html(document) =~ "CHF 750.00 left"
+  end
+
   defp create_entry(scope, user) do
     document =
       Repo.insert!(%Document{

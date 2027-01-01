@@ -532,6 +532,66 @@ defmodule ZaimuTomo.Accounting do
   end
 
   @doc """
+  Totals of the scoped user's posted ordinary spending (`mandatory_kind IS NULL`)
+  dated in `[first, until)`, broken down into needs, wants, and unclassified
+  entries. Aligns 1:1 with `other_spending_cents` in `Income.disposable_income/3`.
+  """
+  @spec ordinary_spending_by_need_or_want(Scope.t(), Date.t(), Date.t()) :: %{
+          need_cents: integer(),
+          want_cents: integer(),
+          unclassified_cents: integer(),
+          total_cents: integer()
+        }
+  def ordinary_spending_by_need_or_want(%Scope{user: user}, %Date{} = first, %Date{} = until) do
+    totals =
+      from(je in JournalEntry,
+        where:
+          je.user_id == ^user.id and
+            je.status == "posted" and
+            is_nil(je.mandatory_kind) and
+            je.date >= ^first and
+            je.date < ^until,
+        group_by: je.need_or_want,
+        select: {je.need_or_want, sum(je.amount_cents)}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    need = Map.get(totals, "need", 0)
+    want = Map.get(totals, "want", 0)
+    unclassified = Map.get(totals, nil, 0)
+
+    %{
+      need_cents: need,
+      want_cents: want,
+      unclassified_cents: unclassified,
+      total_cents: need + want + unclassified
+    }
+  end
+
+  @doc """
+  Totals of the scoped user's posted categorized entries dated in
+  `[first, until)`, keyed by normalized category name (`lower(btrim(category))`).
+  Uses the same inclusion criteria as `monthly_spending/2`.
+  """
+  @spec category_spending_totals(Scope.t(), Date.t(), Date.t()) :: %{String.t() => integer()}
+  def category_spending_totals(%Scope{user: user}, %Date{} = first, %Date{} = until) do
+    from(je in JournalEntry,
+      where:
+        je.user_id == ^user.id and
+          je.status == "posted" and
+          not is_nil(je.category) and
+          fragment("btrim(?) <> ''", je.category) and
+          je.date >= ^first and
+          je.date < ^until,
+      group_by: fragment("lower(btrim(?))", je.category),
+      select: {fragment("lower(btrim(?))", je.category), sum(je.amount_cents)}
+    )
+    |> Repo.all()
+    |> Map.new()
+  end
+
+  @doc """
   Returns the distinct categories the scoped user has already assigned, sorted
   alphabetically, for autocompleting the posting form.
 

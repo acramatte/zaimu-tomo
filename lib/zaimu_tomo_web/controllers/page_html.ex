@@ -84,6 +84,42 @@ defmodule ZaimuTomoWeb.PageHTML do
   def savings_rate(nil), do: "—"
   def savings_rate(rate), do: "#{round(rate * 100)}%"
 
+  def needs_wants_ratio(%{other_spending_cents: total} = period) when total > 0 do
+    "#{round(period.ordinary_needs_pct || 0)}% / #{round(period.ordinary_wants_pct || 0)}%"
+  end
+
+  def needs_wants_ratio(_period), do: "—"
+
+  def savings_target_summary(%{savings_status: nil}), do: "—"
+
+  def savings_target_summary(%{
+        savings_status: :on_track,
+        remaining_to_spend_cents: remaining,
+        currency: currency
+      }),
+      do: "On track · #{fmt_cents(remaining, currency)} left"
+
+  def savings_target_summary(%{
+        savings_status: :behind,
+        remaining_to_spend_cents: remaining,
+        currency: currency
+      }),
+      do: "Behind · #{fmt_cents(abs(remaining), currency)} over"
+
+  def wants_guardrail_summary(%{wants_status: nil}), do: "—"
+
+  def wants_guardrail_summary(%{wants_status: :over, wants_share: share}),
+    do: "Over limit · #{savings_rate(share)}"
+
+  def wants_guardrail_summary(%{wants_share: share}),
+    do: "Within limit · #{savings_rate(share)}"
+
+  def ceiling_remaining_label(remaining, currency) when remaining < 0,
+    do: "#{fmt_cents(abs(remaining), currency)} over"
+
+  def ceiling_remaining_label(remaining, currency),
+    do: "#{fmt_cents(remaining, currency)} left"
+
   # ── Donut chart SVG ───────────────────────────────────────────────────────
 
   attr :segments, :list, required: true

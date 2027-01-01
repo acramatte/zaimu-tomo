@@ -149,6 +149,71 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
     refute html =~ "ytd-chart"
   end
 
+  test "shows inline ceiling chips and the Needs vs. Wants card with guardrail status", %{
+    conn: conn,
+    scope: scope,
+    user: user
+  } do
+    today = Date.utc_today()
+
+    {:ok, _} =
+      ZaimuTomo.Income.create_income_record(scope, %{
+        "month" => today,
+        "source" => "Acme AG",
+        "currency" => "CHF",
+        "gross" => "1000"
+      })
+
+    {:ok, _} =
+      ZaimuTomo.Budgets.save_spending_plan(scope, %{"wants_limit_pct" => "15"})
+
+    {:ok, _} =
+      ZaimuTomo.Budgets.create_category_budget(scope, %{
+        "category" => "Software",
+        "period" => "monthly",
+        "limit" => "100"
+      })
+
+    create_entry(scope, user, today, 12_000, "CHF", "Software")
+
+    journal_entry_fixture(
+      scope,
+      %{invoice_date: Date.to_iso8601(today), amount_to_pay_cents: 25_000},
+      category: "Outings",
+      need_or_want: "want"
+    )
+
+    {:ok, live, _html} = live(conn, ~p"/spending")
+
+    assert has_element?(live, "[data-category='Software'] .budget-chip.over", "CHF 100.00/mo")
+    assert has_element?(live, "#spending-need-want", "Needs vs. wants")
+    assert has_element?(live, "#spending-need-want", "Over 15% guardrail by CHF 100.00")
+  end
+
+  test "does not attach a real Other category ceiling to the rolled-up synthetic Other row", %{
+    conn: conn,
+    scope: scope,
+    user: user
+  } do
+    today = Date.utc_today()
+
+    {:ok, _} =
+      ZaimuTomo.Budgets.create_category_budget(scope, %{
+        "category" => "Other",
+        "period" => "monthly",
+        "limit" => "50"
+      })
+
+    Enum.each(1..7, fn index ->
+      create_entry(scope, user, today, index * 1_000, "CHF", "Category #{index}")
+    end)
+
+    {:ok, live, _html} = live(conn, ~p"/spending")
+
+    assert has_element?(live, "[data-category='Other'][data-total-cents='3000']")
+    refute has_element?(live, "[data-category='Other'] .budget-chip")
+  end
+
   defp href_for(html, aria_label) do
     tag =
       Regex.run(~r/<a[^>]*aria-label="#{aria_label}"[^>]*>/, html)
