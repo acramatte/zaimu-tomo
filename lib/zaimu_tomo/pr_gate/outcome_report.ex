@@ -1,8 +1,9 @@
 defmodule ZaimuTomo.PrGate.OutcomeReport do
   @moduledoc """
   Collects merged/closed pull request lifecycle data from GitHub and local git
-  history, joins it against PR Gate sticky comments, and aggregates funnel
-  metrics and pre-merge human outcomes for safe threshold calibration.
+  history, joins it against PR Gate sticky comments (including edit history),
+  and aggregates funnel metrics and pre-merge human outcomes for safe threshold
+  calibration.
   """
 
   alias ZaimuTomo.PrGate.Telemetry
@@ -20,8 +21,32 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
                 "app/github-actions",
                 "app/dependabot"
               ])
+  @approval_only_phrases MapSet.new([
+                           "lgtm",
+                           "lg2m",
+                           "looks good",
+                           "looks good to me",
+                           "approved",
+                           "approve",
+                           "ship it",
+                           "shipit",
+                           ":shipit:",
+                           "sgtm",
+                           "gtm",
+                           "ack",
+                           "+1",
+                           ":+1:",
+                           "👍",
+                           "🚀",
+                           "✅",
+                           "nice"
+                         ])
   @repo_regex ~r/\A[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+\z/
+  @revert_subject_regex ~r/\Arevert(?:\([^)]*\))?[:\s]/i
+  @quoted_revert_regex ~r/\Arevert(?:\([^)]*\))?[:\s]+"(.*)"(?:\s+\(#\d+\))?\z/i
   @git_cmd_prefix ["--no-pager", "-c", "core.hooksPath=/dev/null"]
+  @default_limit 50
+  @default_since_limit 500
 
   @graphql_query """
   query($owner: String!, $name: String!, $first: Int!, $after: String) {
@@ -40,6 +65,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
           merged
           mergedAt
           createdAt
+          updatedAt
           closedAt
           author { login __typename }
           additions
@@ -54,6 +80,13 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
               body
               createdAt
               updatedAt
+              userContentEdits(first: 30) {
+                nodes {
+                  createdAt
+                  editedAt
+                  diff
+                }
+              }
             }
           }
           reviews(first: 30) {
@@ -69,6 +102,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
               comments(first: 20) {
                 nodes {
                   author { login __typename }
+                  body
                   createdAt
                 }
               }
@@ -79,6 +113,7 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
               commit {
                 oid
                 committedDate
+                authoredDate
                 messageHeadline
                 author {
                   name
@@ -88,9 +123,37 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
               }
             }
           }
-          timelineItems(itemTypes: [READY_FOR_REVIEW_EVENT], first: 10) {
+          timelineItems(
+            itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, HEAD_REF_FORCE_PUSHED_EVENT]
+            first: 30
+          ) {
             nodes {
+              __typename
               ... on ReadyForReviewEvent { createdAt }
+              ... on ConvertToDraftEvent { createdAt }
+              ... on HeadRefForcePushedEvent {
+                createdAt
+                beforeCommit { oid committedDate authoredDate }
+                afterCommit { oid committedDate authoredDate }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  """
+
+  @default_branch_reverts_query """
+  query($owner: String!, $name: String!) {
+    repository(owner: $owner, name: $name) {
+      defaultBranchRef {
+        name
+        target {
+          oid
+          ... on Commit {
+            history(first: 100) {
+              nodes { oid messageHeadline messageBody }
             }
           }
         }
@@ -124,19 +187,89 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   @doc "Fetches closed and merged pull requests from GitHub via `gh api graphql`."
   @spec fetch_github_prs(String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def fetch_github_prs(repo, opts \\ []) when is_binary(repo) do
-    limit = Keyword.get(opts, :limit, 50)
+    case fetch_github_prs_with_meta(repo, opts) do
+      {:ok, %{prs: prs}} -> {:ok, prs}
+      {:error, reason} -> {:error, reason}
+    end
+  end
+
+  @doc """
+  Fetches closed and merged pull requests from GitHub along with pagination
+  truncation metadata.
+
+  When `:since` is set without an explicit `:limit`, pagination continues past
+  the default 50-PR page until `updatedAt < since` (up to `500` PRs).
+  """
+  @spec fetch_github_prs_with_meta(String.t(), keyword()) :: {:ok, map()} | {:error, term()}
+  def fetch_github_prs_with_meta(repo, opts \\ []) when is_binary(repo) do
+    since = non_blank(opts[:since])
+    explicit_limit = opts[:limit]
+
+    limit =
+      cond do
+        is_integer(explicit_limit) and explicit_limit > 0 -> explicit_limit
+        is_binary(since) -> Keyword.get(opts, :max_since_limit, @default_since_limit)
+        true -> @default_limit
+      end
 
     with true <- Regex.match?(@repo_regex, repo),
          [owner, name] <- String.split(repo, "/", parts: 2) do
-      paginate_prs(owner, name, limit, nil, [])
+      paginate_prs(owner, name, limit, since, nil, [], limit)
     else
       _ -> {:error, {:invalid_repo, repo}}
+    end
+  end
+
+  @doc "Fetches revert evidence from the remote repository's default branch via `gh api graphql`."
+  @spec fetch_github_reverts(String.t()) :: {:ok, reverts()} | {:error, term()}
+  def fetch_github_reverts(repo) when is_binary(repo) do
+    with true <- Regex.match?(@repo_regex, repo),
+         [owner, name] <- String.split(repo, "/", parts: 2) do
+      args = [
+        "api",
+        "graphql",
+        "-f",
+        "query=#{@default_branch_reverts_query}",
+        "-f",
+        "owner=#{owner}",
+        "-f",
+        "name=#{name}"
+      ]
+
+      case System.cmd("gh", args, stderr_to_stdout: true) do
+        {out, 0} -> decode_github_reverts(out)
+        {out, code} -> {:error, {:gh_failed, code, String.trim(out)}}
+      end
+    else
+      _ -> {:error, {:invalid_repo, repo}}
+    end
+  end
+
+  @doc "Builds a commit patch-id resolver backed by GitHub's commit diff API and `git patch-id --stable`."
+  @spec github_patch_id_resolver(String.t()) :: (String.t() -> {:ok, String.t()} | :error)
+  def github_patch_id_resolver(repo) when is_binary(repo) do
+    fn sha ->
+      if Regex.match?(@repo_regex, repo) and is_binary(sha) and
+           Regex.match?(~r/\A[0-9a-f]{7,40}\z/i, sha) do
+        fetch_commit_patch_id(repo, sha)
+      else
+        :error
+      end
     end
   end
 
   @doc "Returns an empty revert-evidence map."
   @spec empty_reverts() :: reverts()
   def empty_reverts, do: %{pr_numbers: MapSet.new(), commit_shas: MapSet.new()}
+
+  @doc "Merges two revert-evidence maps."
+  @spec merge_reverts(reverts(), reverts()) :: reverts()
+  def merge_reverts(a, b) do
+    %{
+      pr_numbers: MapSet.union(a.pr_numbers, b.pr_numbers),
+      commit_shas: MapSet.union(a.commit_shas, b.commit_shas)
+    }
+  end
 
   @doc "Scans git history for revert commits and extracts reverted PR numbers and SHAs."
   @spec detect_reverts(Path.t(), String.t() | nil) :: reverts()
@@ -146,7 +279,13 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     case System.cmd(
            "git",
            @git_cmd_prefix ++
-             ["log", "--grep=Revert", "--format=%H%x1f%s%x1f%b%x1e", target_ref],
+             [
+               "log",
+               "--regexp-ignore-case",
+               "--grep=^revert",
+               "--format=%H%x1f%s%x1f%b%x1e",
+               target_ref
+             ],
            cd: repo_root,
            stderr_to_stdout: true
          ) do
@@ -188,9 +327,34 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end)
   end
 
+  @doc "Parses GraphQL commit history nodes into reverted PR numbers and SHAs."
+  @spec parse_commit_history_reverts([map()]) :: reverts()
+  def parse_commit_history_reverts(nodes) when is_list(nodes) do
+    Enum.reduce(nodes, empty_reverts(), fn node, acc ->
+      subject = (node["messageHeadline"] || "") |> to_string() |> String.trim()
+      body = (node["messageBody"] || "") |> to_string()
+      record_revert(subject, body, acc)
+    end)
+  end
+
+  @doc "Returns true for short, unambiguous approval/ack-only comments like `LGTM` or `+1`."
+  @spec approval_only_comment?(String.t() | nil) :: boolean()
+  def approval_only_comment?(body) when is_binary(body) do
+    normalized =
+      body
+      |> String.trim()
+      |> String.downcase()
+      |> String.replace(~r/[!.,\s]+/u, " ")
+      |> String.trim()
+
+    MapSet.member?(@approval_only_phrases, normalized)
+  end
+
+  def approval_only_comment?(_), do: false
+
   @doc "Classifies a single GitHub PR map against revert evidence and PR Gate metadata."
-  @spec classify_pr(map(), reverts()) :: map()
-  def classify_pr(pr, reverts \\ empty_reverts()) when is_map(pr) do
+  @spec classify_pr(map(), reverts(), keyword()) :: map()
+  def classify_pr(pr, reverts \\ empty_reverts(), opts \\ []) when is_map(pr) do
     number = pr["number"]
     author = pr["author"]
     merged? = pr["merged"] == true or pr["state"] == "MERGED"
@@ -198,33 +362,10 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
 
     case parse_gate_comment(gate_comment) do
       nil ->
-        %{
-          number: number,
-          title: pr["title"] || "",
-          author: author_login(author),
-          closed_or_merged_at: pr["mergedAt"] || pr["closedAt"],
-          evaluated?: false,
-          schema_version: nil,
-          gate_mode: nil,
-          decision: nil,
-          tier: nil,
-          gate_category: :not_evaluated,
-          reasons: [],
-          canonical_rules: [],
-          outcome: :not_evaluated,
-          reverted?: reverted_pr?(number, get_in(pr, ["mergeCommit", "oid"]), reverts),
-          changes_requested?: false,
-          human_review_comments: 0,
-          post_gate_commits: 0,
-          evaluated_sha_stale?: false,
-          head_sha: pr["headRefOid"],
-          evaluated_head_sha: nil,
-          jev: nil,
-          rubric: nil
-        }
+        unevaluated_entry(pr, number, author, reverts)
 
       meta ->
-        classify_evaluated_pr(pr, gate_comment, meta, merged?, reverts)
+        classify_evaluated_pr(pr, gate_comment, meta, merged?, reverts, opts)
     end
   end
 
@@ -232,28 +373,33 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
   @spec analyze([map()], keyword()) :: map()
   def analyze(prs, opts \\ []) when is_list(prs) do
     reverts = Keyword.get(opts, :reverts, empty_reverts())
-    since = Keyword.get(opts, :since)
+    since = non_blank(opts[:since])
     min_sample = Keyword.get(opts, :min_sample_size, 30)
+    classify_opts = Keyword.take(opts, [:patch_id])
 
     entries =
       prs
       |> Enum.filter(&within_since?(&1, since))
-      |> Enum.map(&classify_pr(&1, reverts))
+      |> Enum.map(&classify_pr(&1, reverts, classify_opts))
       |> Enum.sort_by(&(-(&1.number || 0)))
 
     evaluated = Enum.filter(entries, & &1.evaluated?)
     fresh = Enum.reject(evaluated, & &1.evaluated_sha_stale?)
+    fresh_policy = Enum.filter(fresh, &(&1.gate_category in [:auto_clear, :policy_hitl]))
     eval_count = length(evaluated)
-    fresh_count = length(fresh)
+    calibrated_count = length(fresh_policy)
 
     %{
       total_prs: length(entries),
       evaluated_prs: eval_count,
-      calibrated_prs: fresh_count,
+      calibrated_prs: calibrated_count,
       unevaluated_prs: length(entries) - eval_count,
       min_sample_size: min_sample,
-      ready_for_tuning?: fresh_count >= min_sample,
-      stale_sha_count: eval_count - fresh_count,
+      ready_for_tuning?: calibrated_count >= min_sample,
+      stale_sha_count: eval_count - length(fresh),
+      window_truncated?: Keyword.get(opts, :window_truncated?, false),
+      fetch_limit: opts[:fetch_limit],
+      since: since,
       schema_counts: %{
         v0: Enum.count(evaluated, &(&1.schema_version == 0)),
         v1: Enum.count(evaluated, &(&1.schema_version == 1))
@@ -273,10 +419,10 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
 
     status =
       if report.ready_for_tuning? do
-        "**Ready for calibration:** #{calibrated}/#{report.min_sample_size} evaluated PRs collected."
+        "**Ready for calibration:** #{calibrated}/#{report.min_sample_size} fresh policy PRs collected."
       else
         "**Collect more data before relaxing rules:** " <>
-          "#{calibrated}/#{report.min_sample_size} evaluated closed PRs."
+          "#{calibrated}/#{report.min_sample_size} fresh policy PRs (`auto_clear` + `policy_hitl`)."
       end
 
     stale_note =
@@ -284,20 +430,26 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
         do: " (#{report.stale_sha_count} stale excluded from aggregates)",
         else: ""
 
-    sections = [
-      "## PR Gate Outcome Funnel Report",
-      "",
-      status,
-      "",
-      "- **Closed/merged PRs:** #{report.total_prs} " <>
-        "(#{report.evaluated_prs} evaluated, #{report.unevaluated_prs} without PR Gate comment)",
-      "- **Telemetry schema:** v1=#{report.schema_counts.v1}, v0=#{report.schema_counts.v0} · " <>
-        "**Stale evaluated SHA:** #{report.stale_sha_count}#{stale_note}",
-      "",
-      "### Funnel Summary",
-      "| Category | Total | Merged clean | Merged w/ changes | Closed unmerged | Reverted | Clean % |",
-      "|---|---:|---:|---:|---:|---:|---:|"
-    ]
+    truncation_banner = render_truncation_banner(report)
+
+    sections =
+      [
+        "## PR Gate Outcome Funnel Report",
+        "",
+        status
+      ] ++
+        truncation_banner ++
+        [
+          "",
+          "- **Closed/merged PRs:** #{report.total_prs} " <>
+            "(#{report.evaluated_prs} evaluated, #{report.unevaluated_prs} without PR Gate comment)",
+          "- **Telemetry schema:** v1=#{report.schema_counts.v1}, v0=#{report.schema_counts.v0} · " <>
+            "**Stale evaluated SHA:** #{report.stale_sha_count}#{stale_note}",
+          "",
+          "### Funnel Summary",
+          "| Category | Total | Merged clean | Merged w/ changes | Closed unmerged | Reverted | Clean % |",
+          "|---|---:|---:|---:|---:|---:|---:|"
+        ]
 
     cat_rows =
       Enum.map(report.by_category, fn row ->
@@ -328,10 +480,52 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     |> Kernel.<>("\n")
   end
 
-  defp paginate_prs(_owner, _name, remaining, _cursor, acc) when remaining <= 0,
-    do: {:ok, Enum.reverse(acc)}
+  defp render_truncation_banner(%{window_truncated?: true} = report) do
+    limit_str = if report[:fetch_limit], do: " (#{report.fetch_limit} PRs)", else: ""
 
-  defp paginate_prs(owner, name, remaining, cursor, acc) do
+    [
+      "",
+      "> [!WARNING]",
+      "> GitHub pagination hit the fetch limit#{limit_str} before exhausting the requested window; pass a higher `--limit` for complete totals."
+    ]
+  end
+
+  defp render_truncation_banner(_), do: []
+
+  defp unevaluated_entry(pr, number, author, reverts) do
+    %{
+      number: number,
+      title: pr["title"] || "",
+      author: author_login(author),
+      closed_or_merged_at: pr["mergedAt"] || pr["closedAt"],
+      evaluated?: false,
+      had_policy_hitl?: false,
+      schema_version: nil,
+      gate_mode: nil,
+      decision: nil,
+      tier: nil,
+      gate_category: :not_evaluated,
+      reasons: [],
+      canonical_rules: [],
+      historical_hitl_rules: [],
+      outcome: :not_evaluated,
+      reverted?: reverted_pr?(number, get_in(pr, ["mergeCommit", "oid"]), reverts),
+      changes_requested?: false,
+      human_review_comments: 0,
+      post_gate_commits: 0,
+      evaluated_sha_stale?: false,
+      head_sha: pr["headRefOid"],
+      evaluated_head_sha: nil,
+      jev: nil,
+      rubric: nil
+    }
+  end
+
+  defp paginate_prs(_owner, _name, remaining, _since, _cursor, acc, limit) when remaining <= 0 do
+    {:ok, %{prs: Enum.reverse(acc), truncated?: true, limit: limit}}
+  end
+
+  defp paginate_prs(owner, name, remaining, since, cursor, acc, limit) do
     page_size = min(remaining, 50)
 
     base_args = [
@@ -351,32 +545,105 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
 
     case System.cmd("gh", args, stderr_to_stdout: true) do
       {out, 0} ->
-        handle_graphql_page(out, owner, name, remaining, acc)
+        handle_graphql_page(out, owner, name, remaining, since, acc, limit)
 
       {out, code} ->
         {:error, {:gh_failed, code, String.trim(out)}}
     end
   end
 
-  defp handle_graphql_page(out, owner, name, remaining, acc) do
+  defp handle_graphql_page(out, owner, name, remaining, since, acc, limit) do
     case Jason.decode(out) do
       {:ok, %{"data" => %{"repository" => %{"pullRequests" => pr_conn}}}} ->
-        nodes = pr_conn["nodes"] || []
-        page_info = pr_conn["pageInfo"] || %{}
-        next_acc = Enum.reverse(nodes) ++ acc
-        next_rem = remaining - length(nodes)
-
-        if page_info["hasNextPage"] == true and is_binary(page_info["endCursor"]) and next_rem > 0 do
-          paginate_prs(owner, name, next_rem, page_info["endCursor"], next_acc)
-        else
-          {:ok, Enum.reverse(next_acc)}
-        end
+        advance_pagination(pr_conn, owner, name, remaining, since, acc, limit)
 
       {:ok, decoded} ->
         {:error, {:unexpected_graphql_response, decoded}}
 
       {:error, reason} ->
         {:error, {:invalid_graphql_json, reason}}
+    end
+  end
+
+  defp advance_pagination(pr_conn, owner, name, remaining, since, acc, limit) do
+    nodes = pr_conn["nodes"] || []
+    page_info = pr_conn["pageInfo"] || %{}
+    next_acc = Enum.reverse(nodes) ++ acc
+    next_rem = remaining - length(nodes)
+    has_next? = page_info["hasNextPage"] == true and is_binary(page_info["endCursor"])
+    past_since? = reached_before_since?(nodes, since)
+
+    cond do
+      not has_next? or past_since? ->
+        {:ok, %{prs: Enum.reverse(next_acc), truncated?: false, limit: limit}}
+
+      next_rem > 0 ->
+        paginate_prs(owner, name, next_rem, since, page_info["endCursor"], next_acc, limit)
+
+      true ->
+        {:ok, %{prs: Enum.reverse(next_acc), truncated?: is_binary(since), limit: limit}}
+    end
+  end
+
+  defp reached_before_since?([], _since), do: true
+  defp reached_before_since?(_nodes, nil), do: false
+
+  defp reached_before_since?(nodes, since) when is_binary(since) do
+    oldest = List.last(nodes)
+    updated = oldest["updatedAt"] || oldest["mergedAt"] || oldest["closedAt"] || ""
+    updated != "" and String.slice(updated, 0, 10) < since
+  end
+
+  defp decode_github_reverts(out) do
+    case Jason.decode(out) do
+      {:ok, %{"data" => %{"repository" => %{"defaultBranchRef" => %{"target" => target}}}}} ->
+        nodes = get_in(target, ["history", "nodes"]) || []
+        {:ok, parse_commit_history_reverts(nodes)}
+
+      {:ok, decoded} ->
+        {:error, {:unexpected_graphql_response, decoded}}
+
+      {:error, reason} ->
+        {:error, {:invalid_graphql_json, reason}}
+    end
+  end
+
+  defp fetch_commit_patch_id(repo, sha) do
+    case System.cmd(
+           "gh",
+           [
+             "api",
+             "-H",
+             "Accept: application/vnd.github.v3.diff",
+             "repos/#{repo}/commits/#{sha}"
+           ],
+           stderr_to_stdout: true
+         ) do
+      {diff, 0} when diff != "" -> compute_git_patch_id(diff)
+      _ -> :error
+    end
+  end
+
+  defp compute_git_patch_id(diff) do
+    tmp = Path.join(System.tmp_dir!(), "pr_gate_patch_#{System.unique_integer([:positive])}.diff")
+
+    try do
+      File.write!(tmp, diff)
+
+      case System.cmd("bash", ["-c", ~s(exec git patch-id --stable < "$1"), "_", tmp],
+             stderr_to_stdout: true
+           ) do
+        {out, 0} ->
+          case String.split(String.trim(out), ~r/\s+/, parts: 2) do
+            [pid | _] when pid != "" -> {:ok, pid}
+            _ -> :error
+          end
+
+        _ ->
+          :error
+      end
+    after
+      File.rm(tmp)
     end
   end
 
@@ -390,25 +657,33 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end
   end
 
-  defp record_revert("Revert " <> _ = subject, body, acc) do
-    pr_numbers =
-      subject
-      |> extract_reverted_pr_numbers()
-      |> Enum.reduce(acc.pr_numbers, &MapSet.put(&2, &1))
+  defp record_revert(subject, body, acc) do
+    if Regex.match?(@revert_subject_regex, subject) do
+      pr_numbers =
+        subject
+        |> extract_reverted_pr_numbers(body)
+        |> Enum.reduce(acc.pr_numbers, &MapSet.put(&2, &1))
 
-    commit_shas =
-      Regex.scan(~r/This reverts commit ([0-9a-f]{7,40})/i, body)
-      |> Enum.reduce(acc.commit_shas, fn [_, sha], set ->
-        MapSet.put(set, String.downcase(sha))
-      end)
+      commit_shas =
+        Regex.scan(~r/This reverts commit ([0-9a-f]{7,40})/i, body)
+        |> Enum.reduce(acc.commit_shas, fn [_, sha], set ->
+          MapSet.put(set, String.downcase(sha))
+        end)
 
-    %{pr_numbers: pr_numbers, commit_shas: commit_shas}
+      %{pr_numbers: pr_numbers, commit_shas: commit_shas}
+    else
+      acc
+    end
   end
 
-  defp record_revert(_, _, acc), do: acc
+  defp extract_reverted_pr_numbers(subject, body) do
+    subject_nums = extract_subject_pr_numbers(subject)
+    body_nums = extract_body_revert_pr_numbers(body)
+    Enum.uniq(subject_nums ++ body_nums)
+  end
 
-  defp extract_reverted_pr_numbers(subject) do
-    case Regex.run(~r/\ARevert\s+"(.*)"(?:\s+\(#\d+\))?\z/, subject) do
+  defp extract_subject_pr_numbers(subject) do
+    case Regex.run(@quoted_revert_regex, subject) do
       [_, quoted_title] ->
         case Regex.scan(~r/\(#(\d+)\)/, quoted_title) |> List.last() do
           [_, num] -> [String.to_integer(num)]
@@ -416,23 +691,51 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
         end
 
       nil ->
-        case Regex.run(~r/\(#(\d+)\)/, subject) do
-          [_, num] -> [String.to_integer(num)]
-          nil -> []
-        end
+        # Strip a trailing GitHub squash-merge suffix ` (#own)` so the revert
+        # PR's own number is never recorded as a reverted PR.
+        subject
+        |> String.replace(~r/\s+\(#\d+\)\z/, "")
+        |> then(&Regex.scan(~r/(?:^|[\s(])#(\d+)\b/, &1))
+        |> Enum.map(fn [_, num] -> String.to_integer(num) end)
     end
   end
 
-  defp classify_evaluated_pr(pr, gate_comment, meta, merged?, reverts) do
+  defp extract_body_revert_pr_numbers(body) when is_binary(body) do
+    Regex.scan(~r/\breverts?\s+(?:pr\s+)?(?:[a-z0-9._-]+\/[a-z0-9._-]+)?#(\d+)\b/i, body)
+    |> Enum.map(fn [_, num] -> String.to_integer(num) end)
+  end
+
+  defp extract_body_revert_pr_numbers(_), do: []
+
+  defp classify_evaluated_pr(pr, gate_comment, meta, merged?, reverts, opts) do
     number = pr["number"]
     author = pr["author"]
     closed_at = pr["mergedAt"] || pr["closedAt"]
     closed_dt = parse_dt(closed_at)
-    anchor_at = gate_anchor_at(gate_comment, get_nodes(pr, "timelineItems"), closed_at)
-    signals = compute_signals(pr, author, anchor_at, closed_dt, reverts)
-    reasons = meta["reasons"] || []
+    timeline = get_nodes(pr, "timelineItems")
+    revisions = parse_comment_revisions(gate_comment, meta)
+    first_policy_dt = first_policy_timestamp(revisions, gate_comment)
+    latest_eval_dt = latest_eval_timestamp(revisions, gate_comment)
+    anchor_at = compute_anchor_at(first_policy_dt, timeline, closed_dt)
+
+    signals =
+      compute_signals(pr, author, first_policy_dt, anchor_at, closed_dt, timeline, reverts, opts)
+
+    latest_reasons = meta["reasons"] || []
+    historical_hitl = collect_historical_hitl_rules(revisions)
+    latest_rules = latest_reasons |> Enum.flat_map(&Telemetry.normalize_reason/1) |> Enum.uniq()
     head_sha = pr["headRefOid"]
     eval_sha = meta["head_sha"]
+
+    stale? =
+      stale_evaluation?(
+        eval_sha,
+        head_sha,
+        latest_eval_dt,
+        get_nodes(pr, "commits"),
+        timeline,
+        closed_dt
+      )
 
     %{
       number: number,
@@ -440,19 +743,21 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
       author: author_login(author),
       closed_or_merged_at: closed_at,
       evaluated?: true,
+      had_policy_hitl?: historical_hitl != [],
       schema_version: meta["schema_version"],
       gate_mode: meta["gate_mode"],
       decision: meta["decision"],
       tier: meta["tier"],
       gate_category: gate_category(meta["tier"]),
-      reasons: reasons,
-      canonical_rules: reasons |> Enum.flat_map(&Telemetry.normalize_reason/1) |> Enum.uniq(),
+      reasons: latest_reasons,
+      canonical_rules: if(historical_hitl != [], do: historical_hitl, else: latest_rules),
+      historical_hitl_rules: historical_hitl,
       outcome: classify_outcome(signals, merged?),
       reverted?: signals.reverted?,
       changes_requested?: signals.changes_requested?,
       human_review_comments: signals.human_comments,
       post_gate_commits: signals.post_commits,
-      evaluated_sha_stale?: stale_head_sha?(eval_sha, head_sha),
+      evaluated_sha_stale?: stale?,
       head_sha: head_sha,
       evaluated_head_sha: eval_sha,
       jev: meta["jev"],
@@ -460,24 +765,124 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     }
   end
 
-  defp compute_signals(pr, author, anchor_at, closed_dt, reverts) do
+  defp parse_comment_revisions(gate_comment, final_meta) do
+    edits =
+      gate_comment
+      |> get_nodes("userContentEdits")
+      |> Enum.flat_map(&parse_edit_revision/1)
+      |> Enum.sort(&compare_revision_asc/2)
+
+    if edits == [] do
+      [build_revision(parse_dt(gate_comment["createdAt"]), final_meta)]
+    else
+      edits
+    end
+  end
+
+  defp parse_edit_revision(edit) do
+    with body when is_binary(body) <- edit["diff"],
+         {:ok, meta} <- Telemetry.parse_comment(body) do
+      [build_revision(parse_dt(edit["editedAt"] || edit["createdAt"]), meta)]
+    else
+      _ -> []
+    end
+  end
+
+  defp build_revision(dt, meta) do
+    %{at: dt, meta: meta, category: gate_category(meta["tier"])}
+  end
+
+  defp compare_revision_asc(%{at: %DateTime{} = a}, %{at: %DateTime{} = b}),
+    do: DateTime.compare(a, b) != :gt
+
+  defp compare_revision_asc(%{at: nil}, _), do: true
+  defp compare_revision_asc(_, %{at: nil}), do: false
+
+  defp first_policy_timestamp(revisions, gate_comment) do
+    case Enum.find(revisions, &(&1.category in [:auto_clear, :policy_hitl] and not is_nil(&1.at))) do
+      %{at: dt} -> dt
+      nil -> parse_dt(gate_comment["createdAt"])
+    end
+  end
+
+  defp latest_eval_timestamp(revisions, gate_comment) do
+    rev_latest =
+      revisions
+      |> Enum.map(& &1.at)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.reduce(nil, &later_dt/2)
+
+    later_dt(rev_latest, parse_dt(gate_comment["updatedAt"] || gate_comment["createdAt"]))
+  end
+
+  defp compute_anchor_at(first_policy_dt, timeline_nodes, closed_dt) do
+    initial_ready = initial_ready_for_review_dt(timeline_nodes, closed_dt)
+    later_dt(first_policy_dt, initial_ready)
+  end
+
+  # Only an initial exit from draft (before any ConvertToDraftEvent) should
+  # advance the anchor past draft-phase commits; returning to draft later must
+  # never erase earlier change requests or review activity.
+  defp initial_ready_for_review_dt(timeline_nodes, closed_dt) do
+    first_redraft =
+      timeline_nodes
+      |> Enum.filter(&(&1["__typename"] == "ConvertToDraftEvent"))
+      |> Enum.map(&parse_dt(&1["createdAt"]))
+      |> Enum.reject(&is_nil/1)
+      |> Enum.filter(&at_or_before?(&1, closed_dt))
+      |> Enum.reduce(nil, &earlier_dt/2)
+
+    timeline_nodes
+    |> Enum.filter(&ready_event?/1)
+    |> Enum.map(&parse_dt(&1["createdAt"]))
+    |> Enum.reject(&is_nil/1)
+    |> Enum.filter(fn dt ->
+      at_or_before?(dt, closed_dt) and
+        (is_nil(first_redraft) or DateTime.compare(dt, first_redraft) == :lt)
+    end)
+    |> Enum.reduce(nil, &earlier_dt/2)
+  end
+
+  defp ready_event?(%{"__typename" => "ReadyForReviewEvent"}), do: true
+  defp ready_event?(%{"__typename" => _}), do: false
+  defp ready_event?(%{"createdAt" => _}), do: true
+  defp ready_event?(_), do: false
+
+  defp collect_historical_hitl_rules(revisions) do
+    revisions
+    |> Enum.filter(&(&1.category == :policy_hitl))
+    |> Enum.flat_map(fn rev -> rev.meta["reasons"] || [] end)
+    |> Enum.flat_map(&Telemetry.normalize_reason/1)
+    |> Enum.uniq()
+  end
+
+  defp compute_signals(pr, author, first_policy_dt, anchor_at, closed_dt, timeline, reverts, opts) do
     reviews = get_nodes(pr, "reviews")
     comments = get_nodes(pr, "comments")
     commits = get_nodes(pr, "commits")
 
     %{
       reverted?: reverted_pr?(pr["number"], get_in(pr, ["mergeCommit", "oid"]), reverts),
-      changes_requested?: Enum.any?(reviews, &human_changes_requested?(&1, anchor_at, closed_dt)),
+      changes_requested?:
+        Enum.any?(reviews, &human_changes_requested?(&1, first_policy_dt, closed_dt)),
       human_comments:
         count_human_thread_comments(pr, anchor_at, closed_dt) +
           count_human_issue_comments(comments, anchor_at, closed_dt),
-      post_commits: count_post_gate_commits(commits, bot_author?(author), anchor_at, closed_dt)
+      post_commits:
+        count_post_gate_commits(
+          commits,
+          bot_author?(author),
+          anchor_at,
+          closed_dt,
+          timeline,
+          opts
+        )
     }
   end
 
-  defp human_changes_requested?(review, anchor_at, closed_dt) do
+  defp human_changes_requested?(review, first_policy_dt, closed_dt) do
     not bot_author?(review["author"]) and review["state"] == "CHANGES_REQUESTED" and
-      review_timestamp_in_window?(review["submittedAt"], anchor_at, closed_dt)
+      review_timestamp_in_window?(review["submittedAt"], first_policy_dt, closed_dt)
   end
 
   defp review_timestamp_in_window?(nil, _anchor_at, _closed_dt), do: true
@@ -490,23 +895,88 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     |> get_nodes("reviewThreads")
     |> Enum.flat_map(&get_nodes(&1, "comments"))
     |> Enum.count(fn c ->
-      not bot_author?(c["author"]) and in_review_window?(c["createdAt"], anchor_at, closed_dt)
+      not bot_author?(c["author"]) and
+        not approval_only_comment?(c["body"]) and
+        in_review_window?(c["createdAt"], anchor_at, closed_dt)
     end)
   end
 
   defp count_human_issue_comments(comments, anchor_at, closed_dt) do
     Enum.count(comments, fn c ->
-      not bot_author?(c["author"]) and in_review_window?(c["createdAt"], anchor_at, closed_dt)
+      not bot_author?(c["author"]) and
+        not approval_only_comment?(c["body"]) and
+        in_review_window?(c["createdAt"], anchor_at, closed_dt)
     end)
   end
 
-  defp count_post_gate_commits(commits, bot_pr?, anchor_at, closed_dt) do
-    Enum.count(commits, fn node ->
-      commit = node["commit"] || %{}
+  defp count_post_gate_commits(commits, bot_pr?, anchor_at, closed_dt, timeline, opts) do
+    if pure_rebase_only?(commits, timeline, anchor_at, closed_dt, opts[:patch_id]) do
+      0
+    else
+      Enum.count(commits, fn node ->
+        commit = node["commit"] || %{}
 
-      in_review_window?(commit["committedDate"], anchor_at, closed_dt) and
-        not (bot_pr? and bot_commit?(commit))
+        in_review_window?(commit["committedDate"], anchor_at, closed_dt) and
+          not (bot_pr? and bot_commit?(commit))
+      end)
+    end
+  end
+
+  defp pure_rebase_only?([single_node], timeline, anchor_at, closed_dt, patch_id_fn)
+       when is_function(patch_id_fn, 1) do
+    after_oid = get_in(single_node, ["commit", "oid"])
+    force_pushes = post_anchor_force_pushes(timeline, anchor_at, closed_dt)
+
+    with [first_fp | _] <- force_pushes,
+         last_fp = List.last(force_pushes),
+         before_oid when is_binary(before_oid) <- get_in(first_fp, ["beforeCommit", "oid"]),
+         ^after_oid when is_binary(after_oid) <- get_in(last_fp, ["afterCommit", "oid"]),
+         {:ok, before_pid} <- patch_id_fn.(before_oid),
+         {:ok, after_pid} <- patch_id_fn.(after_oid) do
+      before_pid != "" and before_pid == after_pid
+    else
+      _ -> false
+    end
+  end
+
+  defp pure_rebase_only?(_, _, _, _, _), do: false
+
+  defp post_anchor_force_pushes(timeline, anchor_at, closed_dt) do
+    timeline
+    |> Enum.filter(fn item ->
+      item["__typename"] == "HeadRefForcePushedEvent" and
+        in_review_window?(item["createdAt"], anchor_at, closed_dt)
     end)
+    |> Enum.sort(&compare_created_at_asc/2)
+  end
+
+  defp compare_created_at_asc(a, b) do
+    case {parse_dt(a["createdAt"]), parse_dt(b["createdAt"])} do
+      {%DateTime{} = da, %DateTime{} = db} -> DateTime.compare(da, db) != :gt
+      _ -> true
+    end
+  end
+
+  defp stale_evaluation?(eval_sha, head_sha, _latest_eval_dt, _commits, _timeline, _closed_dt)
+       when is_binary(eval_sha) and is_binary(head_sha) do
+    String.downcase(eval_sha) != String.downcase(head_sha)
+  end
+
+  defp stale_evaluation?(_eval_sha, _head_sha, nil, _commits, _timeline, _closed_dt), do: false
+
+  defp stale_evaluation?(_eval_sha, _head_sha, latest_eval_dt, commits, timeline, closed_dt) do
+    commit_after? =
+      Enum.any?(commits, fn node ->
+        in_review_window?(get_in(node, ["commit", "committedDate"]), latest_eval_dt, closed_dt)
+      end)
+
+    force_push_after? =
+      Enum.any?(timeline, fn item ->
+        item["__typename"] == "HeadRefForcePushedEvent" and
+          in_review_window?(item["createdAt"], latest_eval_dt, closed_dt)
+      end)
+
+    commit_after? or force_push_after?
   end
 
   defp classify_outcome(%{reverted?: true}, _merged?), do: :reverted_post_merge
@@ -520,11 +990,6 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
        do: :merged_with_changes
 
   defp classify_outcome(_signals, true), do: :merged_clean
-
-  defp stale_head_sha?(eval_sha, head_sha) when is_binary(eval_sha) and is_binary(head_sha),
-    do: String.downcase(eval_sha) != String.downcase(head_sha)
-
-  defp stale_head_sha?(_, _), do: false
 
   defp find_gate_comment(comments) do
     Enum.find(comments, fn c ->
@@ -550,27 +1015,21 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end
   end
 
-  defp gate_anchor_at(comment, timeline_nodes, closed_at) do
-    comment_dt = parse_dt(comment["createdAt"])
-    closed_dt = parse_dt(closed_at)
-
-    timeline_nodes
-    |> Enum.map(&parse_dt(&1["createdAt"]))
-    |> Enum.reject(&is_nil/1)
-    |> Enum.filter(&(is_nil(closed_dt) or DateTime.compare(&1, closed_dt) != :gt))
-    |> List.insert_at(0, comment_dt)
-    |> Enum.reject(&is_nil/1)
-    |> Enum.reduce(nil, &later_dt/2)
-  end
-
-  defp later_dt(dt, nil), do: dt
+  defp later_dt(nil, b), do: b
+  defp later_dt(a, nil), do: a
   defp later_dt(a, b), do: if(DateTime.compare(a, b) == :gt, do: a, else: b)
+
+  defp earlier_dt(nil, b), do: b
+  defp earlier_dt(a, nil), do: a
+  defp earlier_dt(a, b), do: if(DateTime.compare(a, b) == :lt, do: a, else: b)
+
+  defp at_or_before?(_dt, nil), do: true
+  defp at_or_before?(dt, bound), do: DateTime.compare(dt, bound) != :gt
 
   defp in_review_window?(timestamp, anchor_dt, closed_dt) do
     case {parse_dt(timestamp), anchor_dt} do
       {%DateTime{} = ts, %DateTime{} = anchor} ->
-        DateTime.compare(ts, anchor) == :gt and
-          (is_nil(closed_dt) or DateTime.compare(ts, closed_dt) != :gt)
+        DateTime.compare(ts, anchor) == :gt and at_or_before?(ts, closed_dt)
 
       _ ->
         false
@@ -631,8 +1090,14 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
     end
   end
 
+  defp non_blank(val) when is_binary(val) do
+    trimmed = String.trim(val)
+    if trimmed == "", do: nil, else: trimmed
+  end
+
+  defp non_blank(_), do: nil
+
   defp within_since?(_pr, nil), do: true
-  defp within_since?(_pr, ""), do: true
 
   defp within_since?(pr, since) when is_binary(since) do
     ts = pr["mergedAt"] || pr["closedAt"] || ""
@@ -657,9 +1122,14 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
 
   defp aggregate_hitl_rules(evaluated) do
     evaluated
-    |> Enum.filter(&(&1.gate_category == :policy_hitl))
+    |> Enum.filter(&(&1.gate_category == :policy_hitl or &1.had_policy_hitl?))
     |> Enum.flat_map(fn entry ->
-      Enum.map(entry.canonical_rules, &{&1, entry})
+      rules =
+        if entry.historical_hitl_rules != [],
+          do: entry.historical_hitl_rules,
+          else: entry.canonical_rules
+
+      Enum.map(rules, &{&1, entry})
     end)
     |> Enum.group_by(fn {rule, _} -> rule end, fn {_, entry} -> entry end)
     |> Enum.map(fn {rule, entries} ->
@@ -755,7 +1225,9 @@ defmodule ZaimuTomo.PrGate.OutcomeReport do
         mode = entry.gate_mode || "—"
 
         reasons =
-          if entry.reasons == [], do: "—", else: Enum.map_join(entry.reasons, ", ", &"`#{&1}`")
+          if entry.reasons == [],
+            do: "—",
+            else: Enum.map_join(entry.reasons, ", ", &"`#{&1}`")
 
         signals = format_signals(entry)
         "| ##{entry.number} | #{tier} | #{mode} | `#{entry.outcome}` | #{signals} | #{reasons} |"

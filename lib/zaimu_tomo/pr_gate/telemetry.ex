@@ -123,7 +123,8 @@ defmodule ZaimuTomo.PrGate.Telemetry do
   end
 
   defp parse_meta_footer(body) do
-    case Regex.run(~r/<!-- zaimu-tomo-pr-gate-meta:(\{.*?\}) -->/s, body) do
+    case Regex.scan(~r/^<!-- zaimu-tomo-pr-gate-meta:(\{[^\r\n]*\}) -->\r?$/m, body)
+         |> List.last() do
       [_, json] -> decode_meta_json(json)
       _ -> :error
     end
