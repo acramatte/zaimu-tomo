@@ -1,40 +1,97 @@
-<h1 class="view-title">
+<% base = @current_scope.user.base_currency %>
+<% main_total =
+  Enum.find(@net_worth_by_currency, &(&1.currency == base)) || List.first(@net_worth_by_currency) %>
+<% other_totals = Enum.reject(@net_worth_by_currency, &(&1 == main_total)) %>
+<% spent_diff = @previous_spending.total_cents - @spending.total_cents %>
+<% days_left = Date.days_in_month(@spending.month_start) - Date.utc_today().day %>
+
+<.page_header>
   Good morning, {@current_scope.user.display_name || "there"} <span class="accent">—</span>
   {if @needs_action_count == 0,
     do: "the books are quiet today.",
     else: "here's what needs action."}
-</h1>
-<p :if={@needs_action_count > 0} class="view-sub">
-  <.link id="dashboard-needs-action" navigate={~p"/inbox"}>
-    {@needs_action_count} {if @needs_action_count == 1,
-      do: "document needs",
-      else: "documents need"} action
-  </.link>
-</p>
+  <:subtitle>
+    {Calendar.strftime(Date.utc_today(), "%-d %B %Y")} · balances as last recorded
+  </:subtitle>
+</.page_header>
 
 {live_render(@socket, ZaimuTomoWeb.ProcessingHeroLive, id: "processing-hero")}
+
+<div class="kpi-row" id="dashboard-kpis">
+  <.kpi_card
+    id="dashboard-net-worth"
+    label={"Net worth · #{(main_total && main_total.currency) || base}"}
+    value={if main_total, do: fmt_cents(main_total.total_cents, main_total.currency), else: "—"}
+    navigate={~p"/accounts"}
+  >
+    <%= if main_total do %>
+      <span id={"dashboard-net-worth-#{main_total.currency}"}>
+        {main_total.account_count} {main_total.currency} {if main_total.account_count == 1,
+          do: "account",
+          else: "accounts"}.
+      </span>
+      <span :if={other_totals != []}>
+        Also <.currency_list totals={other_totals} />, not converted.
+      </span>
+    <% else %>
+      <span id="dashboard-net-worth-empty">Add an account and its balance to see net worth.</span>
+    <% end %>
+  </.kpi_card>
+
+  <.kpi_card
+    id="dashboard-month-spending"
+    tone="teal"
+    label={"Spent in #{@spending_month} · #{@spending.currency}"}
+    value={fmt_cents(@spending.total_cents, @spending.currency)}
+    navigate={~p"/spending"}
+  >
+    <%= cond do %>
+      <% @previous_spending.entry_count == 0 -> %>
+        Nothing was booked in {@previous_spending_month} to compare with.
+      <% spent_diff == 0 -> %>
+        The same as all of {@previous_spending_month}, {days_to_go(days_left)}.
+      <% spent_diff >= 0 -> %>
+        You spent <b>{fmt_cents(spent_diff, @spending.currency)}</b>
+        less than all of {@previous_spending_month}, {days_to_go(days_left)}.
+      <% true -> %>
+        You spent <b>{fmt_cents(-spent_diff, @spending.currency)}</b>
+        more than all of {@previous_spending_month}, {days_to_go(days_left)}.
+    <% end %>
+  </.kpi_card>
+
+  <.kpi_card
+    id="dashboard-needs-action"
+    tone={if @needs_action_count > 0, do: "amber", else: "teal"}
+    label="Inbox"
+    value={Integer.to_string(@needs_action_count)}
+    navigate={~p"/inbox"}
+  >
+    {cond do
+      @needs_action_count == 0 -> "All caught up. Nothing is waiting on you."
+      @needs_action_count == 1 -> "1 document needs action."
+      true -> "#{@needs_action_count} documents need action."
+    end}
+  </.kpi_card>
+</div>
+
+<div class="card" id="dashboard-quick-add" style="margin-bottom:var(--gap-grid)">
+  {live_render(@socket, ZaimuTomoWeb.DocumentUploadLive, id: "doc-upload")}
+  <div id="dashboard-posted-count" style="margin-top:12px;font-size:11.5px" class="muted">
+    This month: <span class="mono dim">{@spending.entry_count}</span>
+    {if @spending.entry_count == 1, do: "entry", else: "entries"} posted
+  </div>
+</div>
 
 <div class="grid grid-12">
   <div class="span-12">
     <div class="grid grid-12">
-      <div class="card span-12">
-        <div class="card-head" style="margin-bottom:6px">
-          <div class="label">Net worth</div>
-          <div class="card-meta">Latest account balances, grouped by source currency</div>
-        </div>
-        <div :if={@net_worth_by_currency == []} class="empty-state" id="dashboard-net-worth-empty">
-          <div class="h">No account balances yet</div>
-          <div class="muted">Add an account and its balance to see net worth.</div>
-        </div>
-        <div
-          :for={total <- @net_worth_by_currency}
-          class="hero-num"
-          id={"dashboard-net-worth-#{total.currency}"}
-        >
-          <span>{fmt_cents(total.total_cents, total.currency)}</span>
-          <span class="cents"> · {total.account_count} account{if total.account_count == 1,
-            do: "",
-            else: "s"}</span>
+      <div class="card span-12" id="dashboard-accounts">
+        <div class="card-head">
+          <div class="card-title">Accounts</div>
+          <div class="card-meta">
+            Latest balance of each account, in its own currency ·
+            <.link navigate={~p"/accounts"} class="muted">manage →</.link>
+          </div>
         </div>
         <div class="hero-row">
           <div :if={@current_accounts != []} class="hero-stat">
@@ -52,7 +109,6 @@
                   else: " · no balance"}
               </div>
             </div>
-            <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
           </div>
           <div class="hero-stat">
             <div class="label">Cash</div>
@@ -71,7 +127,6 @@
                   else: " · no balance"}
               </div>
             </div>
-            <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
           </div>
           <div class="hero-stat">
             <div class="label">Investments</div>
@@ -92,7 +147,6 @@
                   else: " · no balance"}
               </div>
             </div>
-            <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
           </div>
           <div class="hero-stat">
             <div class="label">Savings</div>
@@ -111,7 +165,6 @@
                   else: " · no balance"}
               </div>
             </div>
-            <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
           </div>
           <div :if={@credit_card_accounts != []} class="hero-stat">
             <div class="label">Credit cards</div>
@@ -128,7 +181,6 @@
                   else: " · no balance"}
               </div>
             </div>
-            <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
           </div>
         </div>
       </div>
@@ -340,19 +392,6 @@
               </div>
             <% end %>
           </div>
-        </div>
-      </div>
-
-      <%!-- ── Quick add / drop zone ── --%>
-      <div class="card span-12">
-        <div class="card-head" style="margin-bottom:8px">
-          <div class="card-title">Quick add</div>
-          <div class="card-meta">drop · paste · click</div>
-        </div>
-        {live_render(@socket, ZaimuTomoWeb.DocumentUploadLive, id: "doc-upload")}
-        <div id="dashboard-posted-count" style="margin-top:14px;font-size:11.5px" class="muted">
-          This month: <span class="mono dim">{@spending.entry_count}</span>
-          {if @spending.entry_count == 1, do: "entry", else: "entries"} posted
         </div>
       </div>
 

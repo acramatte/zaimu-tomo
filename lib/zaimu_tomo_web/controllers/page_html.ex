@@ -61,6 +61,27 @@ defmodule ZaimuTomoWeb.PageHTML do
     """
   end
 
+  # ── Net worth ─────────────────────────────────────────────────────────────
+
+  @doc "Totals in other currencies, as \"EUR 1.00, GBP 2.00 and USD 3.00\"."
+  attr :totals, :list, required: true
+
+  # One line, so no template whitespace lands before a separator.
+  def currency_list(assigns) do
+    ~H"""
+    <span phx-no-format><%= for {total, index} <- Enum.with_index(@totals) do %>{list_separator(index, length(@totals))}<b id={"dashboard-net-worth-#{total.currency}"}>{fmt_cents(total.total_cents, total.currency)}</b><% end %></span>
+    """
+  end
+
+  defp list_separator(0, _count), do: ""
+  defp list_separator(index, count) when index == count - 1, do: " and "
+  defp list_separator(_index, _count), do: ", "
+
+  @doc "How much of the month is left after today, for the month-so-far card."
+  def days_to_go(0), do: "on the month's last day"
+  def days_to_go(1), do: "with 1 day to go"
+  def days_to_go(days), do: "with #{days} days to go"
+
   # ── Disposable income rows ────────────────────────────────────────────────
 
   attr :id, :string, required: true
