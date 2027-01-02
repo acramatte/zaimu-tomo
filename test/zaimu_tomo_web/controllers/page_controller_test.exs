@@ -327,6 +327,8 @@ defmodule ZaimuTomoWeb.PageControllerTest do
       amount_cents: 5_000
     })
 
+    financial_account_fixture(scope, %{name: "London", currency: "GBP", amount_cents: 100})
+
     document = conn |> get(~p"/") |> html_response(200) |> LazyHTML.from_document()
     html = LazyHTML.to_html(document)
 
@@ -334,6 +336,15 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert has_element?(document, "#dashboard-net-worth-USD")
     assert html =~ "EUR 223.45"
     assert html =~ "USD 50.00"
+
+    card_text =
+      document
+      |> LazyHTML.query("#dashboard-net-worth .kpi-sentence")
+      |> LazyHTML.text()
+      |> String.replace(~r/\s+/, " ")
+
+    assert card_text =~ "2 EUR accounts."
+    assert card_text =~ "Also GBP 1.00 and USD 50.00, not converted."
   end
 
   test "GET / renders a zero-total state instead of a donut for offsetting entries", %{
@@ -357,6 +368,33 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert has_element?(document, "#spending-categories")
     assert has_element?(document, "#spending-chart-zero-total")
     refute has_element?(document, "#spending-chart")
+  end
+
+  test "GET / compares with a previous month whose entries net to zero", %{
+    conn: conn,
+    scope: scope,
+    user: user
+  } do
+    last_month = Date.utc_today() |> Date.beginning_of_month() |> Date.add(-1)
+
+    for {amount_cents, category} <- [{5_000, "Software"}, {-5_000, "Refund"}] do
+      scope
+      |> create_entry(user)
+      |> Ecto.Changeset.change(date: last_month, amount_cents: amount_cents, currency: "CHF")
+      |> Repo.update!()
+      |> Accounting.post_entry(user.id, category, "need")
+    end
+
+    month_card =
+      conn
+      |> get(~p"/")
+      |> html_response(200)
+      |> LazyHTML.from_document()
+      |> LazyHTML.query("#dashboard-month-spending")
+      |> LazyHTML.text()
+
+    refute month_card =~ "Nothing was booked"
+    assert month_card =~ "The same as all of #{Calendar.strftime(last_month, "%B")}"
   end
 
   test "GET / groups categories beyond the visible limit into Other for both spending views", %{

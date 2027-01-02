@@ -2,7 +2,6 @@
 <% main_total =
   Enum.find(@net_worth_by_currency, &(&1.currency == base)) || List.first(@net_worth_by_currency) %>
 <% other_totals = Enum.reject(@net_worth_by_currency, &(&1 == main_total)) %>
-<% account_count = Enum.sum_by(@net_worth_by_currency, & &1.account_count) %>
 <% spent_diff = @previous_spending.total_cents - @spending.total_cents %>
 <% days_left = Date.days_in_month(@spending.month_start) - Date.utc_today().day %>
 
@@ -27,7 +26,9 @@
   >
     <%= if main_total do %>
       <span id={"dashboard-net-worth-#{main_total.currency}"}>
-        {account_count} {if account_count == 1, do: "account", else: "accounts"}.
+        {main_total.account_count} {main_total.currency} {if main_total.account_count == 1,
+          do: "account",
+          else: "accounts"}.
       </span>
       <span :if={other_totals != []}>
         Also <.currency_list totals={other_totals} />, not converted.
@@ -40,13 +41,15 @@
   <.kpi_card
     id="dashboard-month-spending"
     tone="teal"
-    label={"#{@spending_month} so far · #{@spending.currency}"}
+    label={"Spent in #{@spending_month} · #{@spending.currency}"}
     value={fmt_cents(@spending.total_cents, @spending.currency)}
     navigate={~p"/spending"}
   >
     <%= cond do %>
-      <% @previous_spending.total_cents == 0 -> %>
+      <% @previous_spending.entry_count == 0 -> %>
         Nothing was booked in {@previous_spending_month} to compare with.
+      <% spent_diff == 0 -> %>
+        The same as all of {@previous_spending_month}, {days_to_go(days_left)}.
       <% spent_diff >= 0 -> %>
         You spent <b>{fmt_cents(spent_diff, @spending.currency)}</b>
         less than all of {@previous_spending_month}, {days_to_go(days_left)}.

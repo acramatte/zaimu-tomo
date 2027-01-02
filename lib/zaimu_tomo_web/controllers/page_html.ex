@@ -66,28 +66,11 @@ defmodule ZaimuTomoWeb.PageHTML do
   @doc "Totals in other currencies, as \"EUR 1.00, GBP 2.00 and USD 3.00\"."
   attr :totals, :list, required: true
 
+  # One line, so no template whitespace lands before a separator.
   def currency_list(assigns) do
-    ~H"{currency_list_html(@totals)}"
-  end
-
-  # One fragment, so no template whitespace lands before a separator.
-  defp currency_list_html(totals) do
-    count = length(totals)
-
-    totals
-    |> Enum.with_index()
-    |> Enum.map(fn {total, index} ->
-      [
-        list_separator(index, count),
-        ~s(<b id="dashboard-net-worth-),
-        Phoenix.HTML.html_escape(total.currency) |> Phoenix.HTML.safe_to_string(),
-        ~s(">),
-        Phoenix.HTML.html_escape(fmt_cents(total.total_cents, total.currency))
-        |> Phoenix.HTML.safe_to_string(),
-        "</b>"
-      ]
-    end)
-    |> then(&{:safe, &1})
+    ~H"""
+    <span phx-no-format><%= for {total, index} <- Enum.with_index(@totals) do %>{list_separator(index, length(@totals))}<b id={"dashboard-net-worth-#{total.currency}"}>{fmt_cents(total.total_cents, total.currency)}</b><% end %></span>
+    """
   end
 
   defp list_separator(0, _count), do: ""
