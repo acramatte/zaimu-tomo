@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.11.0](https://github.com/acramatte/zaimu-tomo/compare/v0.10.0...v0.11.0) (2027-01-02)
+
+
+### Features
+
+* add personalized Year in Review with admin-controlled notifications ([58f7da4](https://github.com/acramatte/zaimu-tomo/commit/58f7da40f2571f638582a8a462f8f35a445bdfd4))
+* revamp color tokens and display type ([2b0096d](https://github.com/acramatte/zaimu-tomo/commit/2b0096d4fa5d676115df2e2b6886a179b951c9fe))
+
+
+### Bug Fixes
+
+* drop placeholder figures from the dashboard ([9a7ac92](https://github.com/acramatte/zaimu-tomo/commit/9a7ac9298d576b4ee53a1a262f227cca6e62482a))
+* keep revamped headlines and amber labels readable ([1d7aba2](https://github.com/acramatte/zaimu-tomo/commit/1d7aba25a7463a346dab840a0b80de5287be4279))
+
 ## [0.10.0](https://github.com/acramatte/zaimu-tomo/compare/v0.9.0...v0.10.0) (2027-01-01)
 
 
