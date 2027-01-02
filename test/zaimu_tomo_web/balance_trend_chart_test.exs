@@ -68,6 +68,63 @@ defmodule ZaimuTomoWeb.BalanceTrendChartTest do
     refute html =~ "recorded"
   end
 
+  test "labels each line at its end, moving labels apart where lines end close together" do
+    account = fn id, name, value ->
+      %{
+        account_id: id,
+        name: name,
+        color: "var(--ink)",
+        points: [%{date: ~D[2025-10-01], value: 0}, %{date: ~D[2026-09-30], value: value}]
+      }
+    end
+
+    # Ends at y 8.0 (top), 10.52, and 92.0 twice (bottom). Pillar moves down
+    # to keep a 9-point gap below Savings; Loan would fall past the plot's
+    # bottom, so it stops at 100 and Cash moves up to keep the gap.
+    html =
+      render_component(&ZaimuComponents.balance_trend_chart/1,
+        series: [
+          account.(1, "Savings", 1_000),
+          account.(2, "Pillar", 970),
+          account.(3, "Cash", 0),
+          account.(4, "Loan", 0)
+        ],
+        chart_id: "test-chart",
+        currency: "EUR",
+        period: @period
+      )
+
+    assert Regex.scan(~r/class="line-end-label\s*"[^>]*top:([\d.]+)%[^>]*>\s*(\w+)/, html,
+             capture: :all_but_first
+           ) == [["8.0", "Savings"], ["17.0", "Pillar"], ["91.0", "Cash"], ["100.0", "Loan"]]
+  end
+
+  test "goes without end labels when they cannot all fit the chart's height" do
+    series =
+      for id <- 1..13 do
+        %{
+          account_id: id,
+          name: "Account #{id}",
+          color: "var(--ink)",
+          points: [%{date: ~D[2026-09-30], value: 100}]
+        }
+      end
+
+    html =
+      render_component(&ZaimuComponents.balance_trend_chart/1,
+        series: series,
+        chart_id: "test-chart",
+        currency: "EUR",
+        period: @period
+      )
+
+    refute html =~ "line-end-label"
+  end
+
+  test "leaves a single line unlabelled" do
+    refute render_chart([{~D[2025-10-01], 0}, {~D[2026-09-30], 300}]) =~ "line-end-label"
+  end
+
   defp polyline(html) do
     [_, coordinates] = Regex.run(~r/<polyline[^>]*points="([^"]+)"/, html)
     String.split(coordinates)

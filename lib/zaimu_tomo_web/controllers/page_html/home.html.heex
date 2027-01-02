@@ -345,11 +345,14 @@
         </div>
       </div>
 
-      <%!-- ── Where it goes (donut) ── --%>
+      <%!-- ── Where it goes (category bars) ── --%>
       <div class="card span-5">
         <div class="card-head">
           <div class="card-title">Where it goes</div>
-          <div class="card-meta">{@spending_month}, by category</div>
+          <div class="card-meta">
+            {@spending_month} by category · <span class="category-bar-key"></span>
+            {@previous_spending_month}
+          </div>
         </div>
         <div :if={@spending_categories == []} id="spending-chart-empty" class="empty-state">
           <div class="h">Nothing to chart</div>
@@ -363,35 +366,13 @@
           <div class="h">Nothing to chart</div>
           <div class="muted">Categorized entries net to zero or a credit this month.</div>
         </div>
-        <div
-          :if={@spending_categories != [] and @spending.total_cents > 0}
-          id="spending-chart"
-          class="donut-wrap"
-        >
-          <div class="donut">
-            <.donut_chart segments={@donut_segments} size={160} />
-            <div class="donut-center">
-              <div>
-                <div class="v">{fmt_cents(@spending.total_cents, @spending.currency)}</div>
-                <div class="l">this month</div>
-              </div>
-            </div>
-          </div>
-          <div class="cat-list">
-            <%= for cat <- @spending_categories do %>
-              <div class="cat-list-row" data-category={cat.category}>
-                <div class="left">
-                  <span class="cat-dot" style={"background:#{cat.color}"}></span>
-                  <span>{cat.category}</span>
-                  <span class="pct">
-                    {trunc(cat.total_cents / @spending.total_cents * 100)}%
-                  </span>
-                </div>
-                <div></div>
-                <div class="amt">{fmt_cents(cat.total_cents, @spending.currency)}</div>
-              </div>
-            <% end %>
-          </div>
+        <div :if={@spending_categories != [] and @spending.total_cents > 0} id="spending-chart">
+          <.category_bars
+            categories={@spending_categories}
+            currency={@spending.currency}
+            month={@spending_month}
+            previous_month={@previous_spending_month}
+          />
         </div>
       </div>
 
@@ -412,7 +393,7 @@
           <div class="muted">Posted journal entries will build this trend over time.</div>
         </div>
         <div :if={!Enum.all?(@ytd_spending, &(&1.total_cents == 0))} id="trend-chart">
-          <.line_chart months={@ytd_points} currency={@spending.currency} />
+          <.month_bar_chart months={@ytd_points} currency={@spending.currency} partial_last />
         </div>
       </div>
 

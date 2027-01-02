@@ -21,8 +21,6 @@ defmodule ZaimuTomoWeb.PageController do
       |> Spending.merge_categories(previous_spending.categories)
       |> Spending.display_categories()
 
-    donut_segments = Enum.map(spending_categories, &%{value: &1.total_cents, color: &1.color})
-
     needs_action_count = Review.needs_action_count(scope)
     ytd_spending = Spending.monthly_history(scope, today, today.month)
     ytd_points = Spending.ytd_points(ytd_spending)
@@ -44,7 +42,6 @@ defmodule ZaimuTomoWeb.PageController do
       month_pct: Spending.month_pct(spending.total_cents, previous_spending.total_cents),
       month_comparison_class:
         Spending.month_comparison_class(spending.total_cents, previous_spending.total_cents),
-      donut_segments: donut_segments,
       ytd_spending: ytd_spending,
       ytd_points: ytd_points,
       ytd_year: today.year,

@@ -105,49 +105,48 @@ defmodule ZaimuTomoWeb.PageHTML do
   def savings_rate(nil), do: "—"
   def savings_rate(rate), do: "#{round(rate * 100)}%"
 
-  # ── Donut chart SVG ───────────────────────────────────────────────────────
+  # ── Category bars ─────────────────────────────────────────────────────────
 
-  attr :segments, :list, required: true
-  attr :size, :integer, default: 160
+  @doc "This month's spending per category, with a dot at last month's amount."
+  attr :categories, :list, required: true
+  attr :currency, :string, required: true
+  attr :month, :string, required: true
+  attr :previous_month, :string, required: true
 
-  def donut_chart(assigns) do
-    size = assigns.size * 1.0
-    r = size / 2 - 12
-    cx = size / 2
-    cy = size / 2
-    circumference = 2 * :math.pi() * r
-    total = assigns.segments |> Enum.map(& &1.value) |> Enum.sum() |> max(1)
+  def category_bars(assigns) do
+    scale =
+      assigns.categories
+      |> Enum.flat_map(&[&1.total_cents, &1.previous_total_cents])
+      |> Enum.max(fn -> 1 end)
+      |> max(1)
 
-    {arcs, _offset} =
-      Enum.reduce(assigns.segments, {[], 0.0}, fn seg, {acc, off} ->
-        len = Float.round(seg.value / total * circumference, 2)
-
-        arc = %{
-          color: seg.color,
-          len: len,
-          gap: Float.round(circumference - len, 2),
-          offset: Float.round(-off, 2)
-        }
-
-        {acc ++ [arc], off + len}
-      end)
-
-    assigns = assign(assigns, arcs: arcs, r: r, cx: cx, cy: cy, size: size)
+    assigns = assign(assigns, :scale, scale)
 
     ~H"""
-    <svg viewBox={"0 0 #{trunc(@size)} #{trunc(@size)}"}>
-      <circle
-        :for={arc <- @arcs}
-        cx={@cx}
-        cy={@cy}
-        r={@r}
-        fill="none"
-        stroke={arc.color}
-        stroke-width="14"
-        stroke-dasharray={"#{arc.len} #{arc.gap}"}
-        stroke-dashoffset={arc.offset}
-      />
-    </svg>
+    <div class="category-bars">
+      <div
+        :for={cat <- @categories}
+        class="category-bar-row"
+        data-category={cat.category}
+        role="img"
+        aria-label={"#{cat.category}: #{fmt_cents(cat.total_cents, @currency)} in #{@month}, #{fmt_cents(cat.previous_total_cents, @currency)} in #{@previous_month}"}
+      >
+        <div class="name" aria-hidden="true">
+          <span class="cat-dot" style={"background:#{cat.color}"}></span>{cat.category}
+        </div>
+        <div class="amt" aria-hidden="true">{fmt_cents(cat.total_cents, @currency)}</div>
+        <div class="category-bar-track" aria-hidden="true">
+          <span class="category-bar-fill" style={"width:#{bar_pct(cat.total_cents, @scale)}%"}></span>
+          <span
+            :if={cat.previous_total_cents != 0}
+            class="category-bar-previous"
+            style={"left:#{bar_pct(cat.previous_total_cents, @scale)}%"}
+          ></span>
+        </div>
+      </div>
+    </div>
     """
   end
+
+  defp bar_pct(cents, scale), do: Float.round(max(cents, 0) / scale * 100, 2)
 end
