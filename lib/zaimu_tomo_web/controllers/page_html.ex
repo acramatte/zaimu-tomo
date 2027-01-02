@@ -138,7 +138,7 @@ defmodule ZaimuTomoWeb.PageHTML do
         <div class="category-bar-track" aria-hidden="true">
           <span class="category-bar-fill" style={"width:#{bar_pct(cat.total_cents, @scale)}%"}></span>
           <span
-            :if={cat.previous_total_cents > 0}
+            :if={cat.previous_total_cents != 0}
             class="category-bar-previous"
             style={"left:#{bar_pct(cat.previous_total_cents, @scale)}%"}
           ></span>

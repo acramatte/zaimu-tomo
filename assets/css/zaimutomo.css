@@ -746,6 +746,11 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
   border-radius: 2px 2px 0 0;
   outline: none;
 }
+/* A reach area at least 28px tall, so zero and credit months can be hovered. */
+.bar-point::before {
+  content: ""; position: absolute; left: -25%; right: -25%; bottom: 0;
+  height: 100%; min-height: 28px;
+}
 .bar-point.bar-highest { background: var(--accent-rule); }
 /* A month still under way is drawn dashed, so it doesn't read as complete. */
 .bar-point.bar-partial {
@@ -779,12 +784,14 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
 
 /* Direct labels at the right end of each line replace a legend. */
 .balance-trend-chart.has-end-labels { grid-template-columns: 64px minmax(0, 1fr) 112px; }
-.line-end-labels { position: relative; grid-column: 3; grid-row: 1; }
+/* Labels sit just right of each line's last point; the third grid column
+   leaves room for lines that end at the right edge. */
 .line-end-label {
-  position: absolute; left: 0; right: 0;
-  translate: 0 -50%;
+  position: absolute; max-width: 110px;
+  translate: 8px -50%;
   font-size: 11.5px; font-weight: 500; line-height: 1.2;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  pointer-events: none;
 }
 .line-end-label-total { font-weight: 600; }
 
@@ -897,7 +904,7 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
   .line-axis-currency { display: none; }
   /* Too narrow for a label column; the toggles above name each line. */
   .balance-trend-chart.has-end-labels { grid-template-columns: 42px minmax(0, 1fr); }
-  .line-end-labels { display: none; }
+  .line-end-label { display: none; }
   .line-label:nth-child(even):not(:last-child),
   .line-label:nth-child(11) { visibility: hidden; }
   .account-history-card > .card-head {

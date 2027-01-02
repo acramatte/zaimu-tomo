@@ -190,7 +190,16 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
           highest?: callout? and index == highest_index,
           partial?: partial?,
           exact_value: exact_value,
-          accessible_label: "#{month.full_label}: #{exact_value}"
+          accessible_label:
+            Enum.join(
+              [
+                "#{month.full_label}: #{exact_value}",
+                partial? && "so far",
+                (callout? and index == highest_index) && "highest month"
+              ]
+              |> Enum.filter(& &1),
+              ", "
+            )
         })
       end)
 
@@ -330,7 +339,7 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
           total?: total?,
           dots: dots,
           line: line_points(chart_points, total?),
-          last_y: chart_points |> List.last() |> then(&(&1 && &1.y))
+          last_point: List.last(chart_points)
         }
       end)
 
@@ -406,6 +415,14 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
             </span>
           </span>
         <% end %>
+        <span
+          :for={label <- @end_labels}
+          class={["line-end-label", label.total? && "line-end-label-total"]}
+          style={"left:#{label.x}%;top:#{label.y}%;color:#{label.color}"}
+          aria-hidden="true"
+        >
+          {label.name}
+        </span>
       </div>
       <div
         class="line-labels"
@@ -414,15 +431,6 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
       >
         <span :for={label <- @month_labels} class="line-label">{label}</span>
       </div>
-      <div :if={@end_labels != []} class="line-end-labels" aria-hidden="true">
-        <span
-          :for={label <- @end_labels}
-          class={["line-end-label", label.total? && "line-end-label-total"]}
-          style={"top:#{label.y}%;color:#{label.color}"}
-        >
-          {label.name}
-        </span>
-      </div>
     </div>
     """
   end
@@ -430,16 +438,19 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
   # Percent of the plot height between two end labels, so they never overlap.
   @end_label_gap 9.0
 
-  # One label per line when lines share a chart, at the height of its last
-  # point. Labels that would overlap move down, then back up from the bottom.
+  # One label per line when lines share a chart, just right of its last
+  # point. Labels that would overlap move down, then back up from the bottom;
+  # when they cannot all fit the height, the chart goes without them.
   defp end_labels(chart_series) do
     labels =
-      for series <- chart_series, series.last_y do
-        %{name: series.name, color: series.color, total?: series.total?, y: series.last_y}
+      for %{last_point: %{x: x, y: y}} = series <- chart_series do
+        %{name: series.name, color: series.color, total?: series.total?, x: x, y: y}
       end
 
-    if length(labels) < 2, do: [], else: spread_labels(labels)
+    if length(labels) in 2..max_end_labels()//1, do: spread_labels(labels), else: []
   end
+
+  defp max_end_labels, do: trunc(100 / @end_label_gap) + 1
 
   defp spread_labels(labels) do
     labels

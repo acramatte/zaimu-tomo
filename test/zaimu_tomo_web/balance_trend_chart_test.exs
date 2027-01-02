@@ -99,6 +99,28 @@ defmodule ZaimuTomoWeb.BalanceTrendChartTest do
            ) == [["8.0", "Savings"], ["17.0", "Pillar"], ["91.0", "Cash"], ["100.0", "Loan"]]
   end
 
+  test "goes without end labels when they cannot all fit the chart's height" do
+    series =
+      for id <- 1..13 do
+        %{
+          account_id: id,
+          name: "Account #{id}",
+          color: "var(--ink)",
+          points: [%{date: ~D[2026-09-30], value: 100}]
+        }
+      end
+
+    html =
+      render_component(&ZaimuComponents.balance_trend_chart/1,
+        series: series,
+        chart_id: "test-chart",
+        currency: "EUR",
+        period: @period
+      )
+
+    refute html =~ "line-end-label"
+  end
+
   test "leaves a single line unlabelled" do
     refute render_chart([{~D[2025-10-01], 0}, {~D[2026-09-30], 300}]) =~ "line-end-label"
   end

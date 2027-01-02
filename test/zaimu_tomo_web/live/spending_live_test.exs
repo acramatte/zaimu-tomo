@@ -34,7 +34,7 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
 
     assert has_element?(
              live,
-             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 173.45']"
+             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 173.45, so far']"
            )
 
     assert has_element?(
@@ -61,7 +61,7 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
 
     assert has_element?(
              live,
-             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 1,234.56']"
+             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 1,234.56, so far']"
            )
   end
 
@@ -94,7 +94,7 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
     # January is highest even though March is the month being viewed.
     assert has_element?(
              live,
-             "#spending-month-chart .bar-highest[aria-label='January 2026: CHF 300.00'] .bar-callout",
+             "#spending-month-chart .bar-highest[aria-label='January 2026: CHF 300.00, highest month'] .bar-callout",
              "Highest · Jan"
            )
 
