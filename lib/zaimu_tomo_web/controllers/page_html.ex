@@ -61,6 +61,44 @@ defmodule ZaimuTomoWeb.PageHTML do
     """
   end
 
+  # ── Net worth ─────────────────────────────────────────────────────────────
+
+  @doc "Totals in other currencies, as \"EUR 1.00, GBP 2.00 and USD 3.00\"."
+  attr :totals, :list, required: true
+
+  def currency_list(assigns) do
+    ~H"{currency_list_html(@totals)}"
+  end
+
+  # One fragment, so no template whitespace lands before a separator.
+  defp currency_list_html(totals) do
+    count = length(totals)
+
+    totals
+    |> Enum.with_index()
+    |> Enum.map(fn {total, index} ->
+      [
+        list_separator(index, count),
+        ~s(<b id="dashboard-net-worth-),
+        Phoenix.HTML.html_escape(total.currency) |> Phoenix.HTML.safe_to_string(),
+        ~s(">),
+        Phoenix.HTML.html_escape(fmt_cents(total.total_cents, total.currency))
+        |> Phoenix.HTML.safe_to_string(),
+        "</b>"
+      ]
+    end)
+    |> then(&{:safe, &1})
+  end
+
+  defp list_separator(0, _count), do: ""
+  defp list_separator(index, count) when index == count - 1, do: " and "
+  defp list_separator(_index, _count), do: ", "
+
+  @doc "How much of the month is left after today, for the month-so-far card."
+  def days_to_go(0), do: "on the month's last day"
+  def days_to_go(1), do: "with 1 day to go"
+  def days_to_go(days), do: "with #{days} days to go"
+
   # ── Disposable income rows ────────────────────────────────────────────────
 
   attr :id, :string, required: true

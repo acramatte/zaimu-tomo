@@ -48,7 +48,7 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert html =~ "the books are quiet today."
     refute html =~ "needs action"
     refute html =~ "need action"
-    refute html =~ "dashboard-needs-action"
+    assert html =~ "All caught up. Nothing is waiting on you."
   end
 
   test "GET / shows only the authenticated user's pending-review documents", %{
@@ -126,6 +126,12 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert has_element?(document, "#spending-categories")
     assert has_element?(document, ".spending-row-labels")
     assert html =~ "Change"
+
+    # This month's USD 123.45 against last month's 150.00, summed as the
+    # base currency like the rest of the spending view.
+    month_card = document |> LazyHTML.query("#dashboard-month-spending") |> LazyHTML.text()
+    previous_month = Calendar.strftime(Date.add(Date.beginning_of_month(today), -1), "%B")
+    assert month_card =~ ~r/You spent\s+CHF 26.55\s+less than all of #{previous_month}/
 
     # Only this month's posted entry counts, not last month's two.
     posted = document |> LazyHTML.query("#dashboard-posted-count") |> LazyHTML.text()

@@ -296,6 +296,47 @@ body {
 }
 
 /* ============================
+   Page header and KPI cards
+   ============================ */
+.page-header {
+  display: flex; align-items: flex-end; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap; margin-bottom: 20px;
+}
+.page-header .view-sub { margin-bottom: 0; }
+.page-header-text { min-width: 0; }
+.page-header-actions { display: flex; align-items: center; gap: 8px; }
+.kpi-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr));
+  gap: var(--gap-grid);
+  margin-bottom: var(--gap-grid);
+}
+.kpi-card {
+  display: block; min-width: 0;
+  padding: 16px 18px 18px;
+  background: var(--panel);
+  border-top: 3px solid var(--ink);
+  border-radius: var(--radius);
+  color: inherit; text-decoration: none;
+}
+.kpi-card.tone-teal { border-top-color: #008b80; }
+.kpi-card.tone-amber { border-top-color: var(--warn); }
+a.kpi-card:hover { background: var(--panel-2); }
+a.kpi-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.kpi-label { font-size: 12.5px; color: var(--muted); }
+.kpi-value {
+  font-family: var(--font-display); font-weight: 700;
+  font-size: 34px; line-height: 1.1; margin: 8px 0 6px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.kpi-card.tone-teal .kpi-value { color: var(--accent); }
+.kpi-card.tone-amber .kpi-value { color: var(--warn-ink); }
+.kpi-sentence { font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.kpi-sentence b { color: var(--ink); font-weight: 600; }
+a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
+
+/* ============================
    Cards / hairlines
    ============================ */
 .card {
@@ -307,7 +348,8 @@ body {
 .spending-ytd-card { margin-top: var(--gap-grid); }
 
 .card-head {
-  display: flex; align-items: baseline; justify-content: space-between;
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 4px 12px;
   margin-bottom: 16px;
 }
 .card-title {
@@ -345,39 +387,17 @@ body {
 /* ============================
    Hero net worth
    ============================ */
-.hero {
-  padding: 28px var(--pad-card) 24px;
-}
-.hero-num {
-  font-family: var(--font-display);
-  font-style: normal;
-  font-weight: 700;
-  font-size: var(--fs-num-hero);
-  line-height: 1;
-  letter-spacing: -0.02em;
-  color: var(--ink);
-  display: flex; align-items: baseline; gap: 12px;
-}
-.hero-num .cur {
-  font-family: 'Geist Mono', monospace; font-style: normal;
-  font-size: 18px; color: var(--muted);
-  font-weight: 400;
-}
-.hero-num .cents {
-  font-family: 'Geist Mono', monospace; font-style: normal;
-  font-size: 22px; color: var(--muted);
-  position: relative; top: -28px;
-}
 .hero-row {
   display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr);
   gap: 0;
-  margin-top: 24px;
-  border-top: 1px solid var(--hairline);
-  padding-top: 18px;
 }
 @media (max-width: 1180px) {
   .hero-row { grid-auto-flow: row; grid-template-columns: repeat(2, minmax(0, 1fr)); row-gap: 16px; }
   .hero-stat:nth-child(odd) { border-left: 0; padding-left: 0; }
+}
+@media (max-width: 640px) {
+  .hero-row { grid-template-columns: minmax(0, 1fr); }
+  .hero-stat { border-left: 0; padding-left: 0; }
 }
 .hero-stat {
   padding: 0 18px;

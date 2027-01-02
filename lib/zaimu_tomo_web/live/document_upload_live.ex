@@ -30,7 +30,7 @@ defmodule ZaimuTomoWeb.DocumentUploadLive do
           <div class="glyph">+</div>
           <div class="h">Drop an invoice or receipt</div>
           <div class="sub">
-            PDF, JPG, HEIC · sent to OCR · review takes <span class="kbd">~30s</span>
+            PDF, JPG, HEIC · read and checked for you to review
           </div>
           <div class="sub" style="margin-top:10px">
             or paste with <span class="kbd">⌘V</span> · click to <span class="kbd">browse</span>

@@ -649,4 +649,63 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     </section>
     """
   end
+
+  # ── Page header and KPI cards ──────────────────────────────────────────────
+
+  @doc """
+  A screen's condensed headline, with an optional subtitle and controls on
+  the right (such as a segmented filter).
+  """
+  attr :id, :string, default: nil
+  slot :inner_block, required: true, doc: "the headline"
+  slot :subtitle
+  slot :actions
+
+  def page_header(assigns) do
+    ~H"""
+    <header class="page-header" id={@id}>
+      <div class="page-header-text">
+        <h1 class="view-title">{render_slot(@inner_block)}</h1>
+        <p :if={@subtitle != []} class="view-sub">{render_slot(@subtitle)}</p>
+      </div>
+      <div :if={@actions != []} class="page-header-actions">{render_slot(@actions)}</div>
+    </header>
+    """
+  end
+
+  @doc """
+  A summary card: a label, one big value, and one plain sentence about it.
+  The top rule's tone says what the number is: `ink` for a fact, `teal` for
+  booked or backed data, `amber` for work the user has to do. With
+  `navigate`, the whole card is a link.
+  """
+  attr :id, :string, default: nil
+  attr :tone, :string, default: "ink", values: ~w(ink teal amber)
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  attr :navigate, :string, default: nil
+  slot :inner_block, doc: "the sentence under the value"
+
+  def kpi_card(assigns) do
+    ~H"""
+    <.link :if={@navigate} id={@id} navigate={@navigate} class={["kpi-card", "tone-#{@tone}"]}>
+      <.kpi_card_body label={@label} value={@value}>{render_slot(@inner_block)}</.kpi_card_body>
+    </.link>
+    <div :if={!@navigate} id={@id} class={["kpi-card", "tone-#{@tone}"]}>
+      <.kpi_card_body label={@label} value={@value}>{render_slot(@inner_block)}</.kpi_card_body>
+    </div>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  slot :inner_block
+
+  defp kpi_card_body(assigns) do
+    ~H"""
+    <div class="kpi-label">{@label}</div>
+    <div class="kpi-value">{@value}</div>
+    <div :if={@inner_block != []} class="kpi-sentence">{render_slot(@inner_block)}</div>
+    """
+  end
 end
