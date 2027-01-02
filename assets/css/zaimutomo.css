@@ -1,28 +1,48 @@
 /* =========================================================
    Zaimutomo — calm, finance-serious aesthetic
-   Type: Geist Sans / Geist Mono / Instrument Serif (display)
-   Color: warm neutrals + muted forest accent
+   Type: Geist Sans / Geist Mono / Barlow Condensed (display)
+   Color: one meaning per color. Ink for facts, teal for booked or
+   backed data, amber for work a person must resolve, red for failures.
    ========================================================= */
 
-:root {
-  --bg:        oklch(0.985 0.005 85);
-  --panel:    oklch(0.995 0.003 85);
-  --panel-2:  oklch(0.975 0.005 85);
-  --ink:      oklch(0.20 0.008 60);
-  --ink-2:    oklch(0.36 0.008 60);
-  --muted:    oklch(0.55 0.008 60);
-  --faint:    oklch(0.72 0.008 60);
-  --hairline: oklch(0.91 0.006 85);
-  --hairline-strong: oklch(0.84 0.008 85);
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("/fonts/barlow-condensed-latin-600-normal.woff2") format("woff2");
+}
+@font-face {
+  font-family: 'Barlow Condensed';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("/fonts/barlow-condensed-latin-700-normal.woff2") format("woff2");
+}
 
-  --accent:    oklch(0.45 0.08 155);
-  --accent-tint: oklch(0.95 0.025 155);
-  --warn:      oklch(0.66 0.13 70);
-  --warn-tint: oklch(0.96 0.04 80);
+:root {
+  --bg:        #fffefa;
+  --panel:     #f4f5f3;
+  --panel-2:   #ebedea;
+  --surface:   #ffffff;
+  --ink:       #171b1c;
+  --ink-2:     #363c3e;
+  --muted:     #596165;
+  --faint:     #8b9194;
+  --hairline:  #dedfda;
+  --hairline-strong: #c4c8c3;
+
+  --accent:      #006f68;
+  --accent-tint: #e1eeec;
+  --warn:        #e2a423;
+  --warn-tint:   #fff2d3;
+  --warn-ink:    #905d00;
   --danger:    oklch(0.55 0.16 25);
-  --positive:  oklch(0.50 0.09 155);
+  --positive:  #006f68;
   --info:      oklch(0.50 0.11 250);
   --info-tint: oklch(0.96 0.025 250);
+
+  --font-display: 'Barlow Condensed', 'Arial Narrow', sans-serif;
 
   /* Density tokens — overridden by .density-compact */
   --pad-card: 24px;
@@ -37,12 +57,12 @@
   --fs-num-stat: 28px;
   --fs-h: 18px;
 
-  --radius: 10px;
-  --radius-sm: 6px;
+  --radius: 4px;
+  --radius-sm: 4px;
 
   --sidebar-w: 232px;
   --sidebar-rail-w: 68px;
-  --shadow-card: 0 1px 0 oklch(0.93 0.006 85), 0 1px 2px oklch(0.85 0.01 85 / 0.18);
+  --shadow-card: none;
   --shadow-pop: 0 30px 60px -20px oklch(0.20 0.01 60 / 0.25), 0 6px 18px -6px oklch(0.20 0.01 60 / 0.18);
 }
 
@@ -76,7 +96,7 @@ body {
 
 .mono { font-family: 'Geist Mono', ui-monospace, monospace; font-feature-settings: "tnum", "zero"; }
 .tnum { font-variant-numeric: tabular-nums; }
-.serif-display { font-family: 'Instrument Serif', 'Times New Roman', serif; font-style: italic; font-weight: 400; letter-spacing: -0.01em; }
+.serif-display { font-family: var(--font-display); font-style: normal; font-weight: 700; letter-spacing: 0; }
 
 /* ============================
    App shell
@@ -215,7 +235,7 @@ body {
   padding: 0 12px;
   border-radius: 6px;
   border: 1px solid var(--hairline-strong);
-  background: var(--panel);
+  background: var(--surface);
   color: var(--ink);
   font-size: 13px;
   cursor: pointer;
@@ -257,12 +277,15 @@ body {
 }
 
 .view-title {
-  font-size: 20px;
-  font-weight: 500;
-  letter-spacing: -0.01em;
+  font-family: var(--font-display);
+  font-size: 40px;
+  line-height: 1.05;
+  font-weight: 700;
+  letter-spacing: 0;
   margin: 0 0 4px;
 }
-.view-title .accent { font-family: 'Instrument Serif', serif; font-style: italic; font-weight: 400; }
+.view-title .accent { color: var(--muted); font-weight: 600; }
+@media (max-width: 640px) { .view-title { font-size: 32px; } }
 .view-sub {
   color: var(--muted);
   font-size: 13.5px;
@@ -274,7 +297,7 @@ body {
    ============================ */
 .card {
   background: var(--panel);
-  border: 1px solid var(--hairline);
+  border: 1px solid transparent;
   border-radius: var(--radius);
   padding: var(--pad-card-y) var(--pad-card);
 }
@@ -323,9 +346,9 @@ body {
   padding: 28px var(--pad-card) 24px;
 }
 .hero-num {
-  font-family: 'Instrument Serif', serif;
-  font-style: italic;
-  font-weight: 400;
+  font-family: var(--font-display);
+  font-style: normal;
+  font-weight: 700;
   font-size: var(--fs-num-hero);
   line-height: 1;
   letter-spacing: -0.02em;
@@ -537,7 +560,7 @@ body {
   text-align: center;
 }
 .donut-center .v {
-  font-family: 'Instrument Serif', serif; font-style: italic;
+  font-family: var(--font-display); font-style: normal; font-weight: 600;
   font-size: 28px; line-height: 1;
 }
 .donut-center .l { font-size: 10.5px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; margin-top: 2px;}
@@ -663,7 +686,7 @@ body {
   padding: 6px 8px;
   border: 1px solid var(--hairline-strong);
   border-radius: 6px;
-  background: var(--panel);
+  background: var(--surface);
   box-shadow: var(--shadow-card);
   color: var(--ink-2);
   font-family: 'Geist Mono', monospace;
@@ -713,7 +736,7 @@ body {
   padding: 7px 10px;
   border: 1px solid var(--hairline);
   border-radius: 999px;
-  background: var(--panel);
+  background: var(--surface);
   color: var(--ink-2);
   font: inherit;
   font-size: 12px;
@@ -837,7 +860,7 @@ body {
   background: var(--accent-tint);
 }
 .drop-zone .glyph {
-  font-family: 'Instrument Serif', serif; font-style: italic;
+  font-family: var(--font-display); font-style: normal; font-weight: 600;
   font-size: 36px; color: var(--ink-2);
   margin-bottom: 6px;
   line-height: 1;
@@ -912,7 +935,7 @@ body {
 }
 .drop-overlay.show { opacity: 1; }
 .drop-overlay .msg {
-  font-family: 'Instrument Serif', serif; font-style: italic;
+  font-family: var(--font-display); font-style: normal; font-weight: 600;
   font-size: 56px; color: var(--accent);
 }
 
@@ -992,8 +1015,8 @@ body {
   white-space: nowrap;
 }
 .pill.processing { background: var(--info-tint); color: var(--info); border-color: color-mix(in oklab, var(--info) 25%, transparent); }
-.pill.review { background: var(--warn-tint); color: oklch(0.45 0.13 70); border-color: color-mix(in oklab, var(--warn) 25%, transparent); }
-.pill.posted, .pill.verified { background: oklch(0.96 0.02 155); color: var(--positive); border-color: color-mix(in oklab, var(--positive) 25%, transparent); }
+.pill.review { background: var(--warn-tint); color: var(--warn-ink); border-color: color-mix(in oklab, var(--warn) 25%, transparent); }
+.pill.posted, .pill.verified { background: var(--accent-tint); color: var(--positive); border-color: color-mix(in oklab, var(--positive) 25%, transparent); }
 .pill.failed { background: oklch(0.96 0.02 25); color: var(--danger); border-color: color-mix(in oklab, var(--danger) 25%, transparent); }
 .quality-check-details > summary {
   cursor: pointer;
@@ -1049,7 +1072,7 @@ body {
   width: min(408px, 94vw);
   max-height: calc(100dvh - 64px);
   display: flex; flex-direction: column;
-  background: var(--panel);
+  background: var(--surface);
   border: 1px solid var(--hairline);
   border-radius: var(--radius);
   box-shadow: var(--shadow-pop);
@@ -1242,7 +1265,7 @@ input[type="text"], input[type="number"], input[type="date"], select, textarea {
   padding: 0 12px;
   border: 1px solid var(--hairline-strong);
   border-radius: 6px;
-  background: var(--panel);
+  background: var(--surface);
   font-family: 'Geist', sans-serif;
   font-size: 13.5px;
   color: var(--ink);
@@ -1281,7 +1304,7 @@ input.low-conf { border-color: var(--warn); background: var(--warn-tint); }
   border-radius: 8px;
   padding: 14px 12px;
   cursor: pointer;
-  background: var(--panel);
+  background: var(--surface);
   transition: all 160ms;
   text-align: left;
   font-family: inherit;
@@ -1749,7 +1772,7 @@ body:has(.doc-modal) { overflow: hidden; }
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.inbox-item-flag { margin-top: 3px; font-size: 11.5px; color: oklch(0.45 0.13 70); }
+.inbox-item-flag { margin-top: 3px; font-size: 11.5px; color: var(--warn-ink); }
 .inbox-item-flag:is(.failed, .stalled) { color: var(--danger); }
 .inbox-done { padding: 32px 16px 40px; justify-items: center; }
 .inbox-done img { width: 160px; height: 160px; margin-bottom: 6px; }
@@ -1935,7 +1958,7 @@ body:has(.settings-page) .app-version { position: absolute; }
 .invoice-field.corrected input { border-color: var(--warn); background: var(--warn-tint); }
 .invoice-was {
   display: flex; align-items: center; gap: 6px; margin-top: 2px;
-  font-size: 12px; color: oklch(0.45 0.13 70);
+  font-size: 12px; color: var(--warn-ink);
 }
 .invoice-was s { color: var(--muted); }
 .invoice-was button { all: unset; cursor: pointer; color: var(--ink-2); text-decoration: underline; }
@@ -1970,7 +1993,7 @@ body:has(.settings-page) .app-version { position: absolute; }
   font-size: 12.5px; color: var(--muted); border: 1px solid transparent;
 }
 .invoice-tab:hover { background: var(--panel-2); color: var(--ink); }
-.invoice-tab.active { background: var(--panel); color: var(--ink); border-color: var(--hairline-strong); }
+.invoice-tab.active { background: var(--surface); color: var(--ink); border-color: var(--hairline-strong); }
 .invoice-tab .count { color: var(--faint); font-variant-numeric: tabular-nums; }
 .invoice-section-title .btn { text-transform: none; letter-spacing: 0; font-size: 12.5px; color: var(--ink); }
 .detail-row + .invoice-section-title { border-top: 0; padding-top: 0; }
@@ -1997,7 +2020,7 @@ body:has(.settings-page) .app-version { position: absolute; }
 .ledger-search input[type="search"] {
   width: 100%; height: 28px; padding: 0 10px 0 28px;
   border: 1px solid var(--hairline-strong); border-radius: 6px;
-  background: var(--panel); color: var(--ink);
+  background: var(--surface); color: var(--ink);
   font: inherit; font-size: 12.5px;
   transition: border-color 120ms, box-shadow 120ms;
 }
@@ -2093,7 +2116,7 @@ body:has(.settings-page) .app-version { position: absolute; }
 .statement-line .backing.check { color: var(--muted); }
 .statement-line .backing.check a:hover { color: var(--ink-2); }
 .statement-line .backing-hint { color: var(--faint); }
-.statement-line .backing.none { color: oklch(0.45 0.13 70); }
+.statement-line .backing.none { color: var(--warn-ink); }
 .statement-tabs { padding: 0 14px; margin-bottom: 0; gap: 20px; overflow-x: auto; }
 .statement-tabs .tab { white-space: nowrap; flex-shrink: 0; }
 .statement-coverage { padding: 12px 0 2px; }
