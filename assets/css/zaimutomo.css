@@ -1041,32 +1041,6 @@ body {
 }
 
 /* ============================
-   Upcoming list
-   ============================ */
-.upcoming-row {
-  display: grid;
-  grid-template-columns: 36px 1fr auto;
-  gap: 14px;
-  padding: 12px 0;
-  border-bottom: 1px solid var(--hairline);
-  align-items: center;
-}
-.upcoming-row:last-child { border-bottom: 0; }
-.date-chip {
-  text-align: center;
-  border: 1px solid var(--hairline);
-  border-radius: 6px;
-  padding: 4px 0;
-  background: var(--panel-2);
-  font-family: 'Geist Mono', monospace;
-}
-.date-chip .d { font-size: 13px; line-height: 1; font-weight: 500; }
-.date-chip .m { font-size: 9.5px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; margin-top: 2px;}
-.upcoming-row .name { font-size: 13.5px; font-weight: 500; }
-.upcoming-row .sub { font-size: 11.5px; color: var(--muted); margin-top: 2px;}
-.upcoming-row .amt { font-family: 'Geist Mono', monospace; font-variant-numeric: tabular-nums; font-size: 13.5px; }
-
-/* ============================
    Notification dropdown
    ============================ */
 .notif-pop {

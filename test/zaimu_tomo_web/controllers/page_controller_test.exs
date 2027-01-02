@@ -45,6 +45,7 @@ defmodule ZaimuTomoWeb.PageControllerTest do
       |> LazyHTML.from_document()
       |> LazyHTML.to_html()
 
+    assert html =~ "the books are quiet today."
     refute html =~ "needs action"
     refute html =~ "need action"
     refute html =~ "dashboard-needs-action"
@@ -69,6 +70,8 @@ defmodule ZaimuTomoWeb.PageControllerTest do
       |> LazyHTML.from_document()
       |> LazyHTML.to_html()
 
+    assert html =~ "here&#39;s what needs action."
+    refute html =~ "quiet today"
     assert html =~ "1 document needs action"
     refute html =~ "2 documents need action"
     assert html =~ "id=\"dashboard-needs-action\""
@@ -123,6 +126,15 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert has_element?(document, "#spending-categories")
     assert has_element?(document, ".spending-row-labels")
     assert html =~ "Change"
+
+    # Only this month's posted entry counts, not last month's two.
+    posted = document |> LazyHTML.query("#dashboard-posted-count") |> LazyHTML.text()
+    assert posted =~ ~r/This month:\s+1\s+entry posted/
+
+    # Figures with no data behind them stay off the dashboard.
+    for fake <- ["Projected EoM", "47,640", "3.1s OCR", "Upcoming this month"] do
+      refute html =~ fake
+    end
 
     assert has_element?(
              document,

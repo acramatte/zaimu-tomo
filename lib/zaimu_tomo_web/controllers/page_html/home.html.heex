@@ -1,8 +1,8 @@
-<% posted_count = Enum.count(@activity, &(&1.status == "posted")) %>
-
 <h1 class="view-title">
   Good morning, {@current_scope.user.display_name || "there"} <span class="accent">—</span>
-  the books are quiet today.
+  {if @needs_action_count == 0,
+    do: "the books are quiet today.",
+    else: "here's what needs action."}
 </h1>
 <p :if={@needs_action_count > 0} class="view-sub">
   <.link id="dashboard-needs-action" navigate={~p"/inbox"}>
@@ -129,11 +129,6 @@
               </div>
             </div>
             <.link navigate={~p"/accounts"} class="delta up">Manage accounts</.link>
-          </div>
-          <div class="hero-stat">
-            <div class="label">Projected EoM</div>
-            <div class="v">{fmt(@summary.projection_eom)}</div>
-            <div class="delta up">on track</div>
           </div>
         </div>
       </div>
@@ -349,42 +344,16 @@
       </div>
 
       <%!-- ── Quick add / drop zone ── --%>
-      <div class="card span-5">
+      <div class="card span-12">
         <div class="card-head" style="margin-bottom:8px">
           <div class="card-title">Quick add</div>
           <div class="card-meta">drop · paste · click</div>
         </div>
         {live_render(@socket, ZaimuTomoWeb.DocumentUploadLive, id: "doc-upload")}
-        <div
-          style="display:flex;justify-content:space-between;margin-top:14px;font-size:11.5px"
-          class="muted"
-        >
-          <span>This month: <span class="mono dim">{posted_count}</span> documents posted</span>
-          <span class="mono">avg ~3.1s OCR</span>
+        <div id="dashboard-posted-count" style="margin-top:14px;font-size:11.5px" class="muted">
+          This month: <span class="mono dim">{@spending.entry_count}</span>
+          {if @spending.entry_count == 1, do: "entry", else: "entries"} posted
         </div>
-      </div>
-
-      <%!-- ── Upcoming this month ── --%>
-      <div class="card span-7">
-        <div class="card-head">
-          <div class="card-title">Upcoming this month</div>
-          <div class="card-meta mono dim">
-            {fmt(Enum.sum(Enum.map(@upcoming, & &1.amt)))} planned
-          </div>
-        </div>
-        <%= for u <- @upcoming do %>
-          <div class="upcoming-row">
-            <div class="date-chip">
-              <div class="d">{u.d}</div>
-              <div class="m">{u.m}</div>
-            </div>
-            <div>
-              <div class="name">{u.name}</div>
-              <div class="sub">{u.sub}</div>
-            </div>
-            <div class="amt">{fmt(u.amt)}</div>
-          </div>
-        <% end %>
       </div>
 
       <%!-- ── Spending trend ── --%>
