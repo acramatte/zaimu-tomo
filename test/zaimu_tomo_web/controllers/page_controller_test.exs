@@ -153,7 +153,33 @@ defmodule ZaimuTomoWeb.PageControllerTest do
            )
 
     assert has_element?(document, "#spending-chart")
-    assert has_element?(document, "#spending-chart [data-category='Transportation']")
+
+    # Bars share one scale, the largest amount in either month (Software's
+    # 123.45 here); the dot sits at last month's amount on that scale.
+    assert has_element?(
+             document,
+             "#spending-chart [data-category='Software'] .category-bar-fill[style='width:100.0%']"
+           )
+
+    assert has_element?(
+             document,
+             "#spending-chart [data-category='Software'] .category-bar-previous[style='left:81.0%']"
+           )
+
+    assert has_element?(
+             document,
+             "#spending-chart [data-category='Transportation'] .category-bar-fill[style='width:0.0%']"
+           )
+
+    assert has_element?(
+             document,
+             "#spending-chart [data-category='Transportation'] .category-bar-previous[style='left:40.5%']"
+           )
+
+    assert has_element?(
+             document,
+             "#spending-chart [aria-label='Transportation: CHF 0.00 in #{Calendar.strftime(today, "%B")}, CHF 50.00 in #{previous_month}']"
+           )
   end
 
   test "GET / renders an empty spending state", %{conn: conn} do
@@ -347,7 +373,7 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     assert card_text =~ "Also GBP 1.00 and USD 50.00, not converted."
   end
 
-  test "GET / renders a zero-total state instead of a donut for offsetting entries", %{
+  test "GET / renders a zero-total state instead of category bars for offsetting entries", %{
     conn: conn,
     scope: scope,
     user: user
@@ -446,8 +472,8 @@ defmodule ZaimuTomoWeb.PageControllerTest do
     html = LazyHTML.to_html(document)
 
     assert has_element?(document, "#trend-chart")
-    assert has_element?(document, "#spending-line-chart")
-    refute has_element?(document, "#spending-line-chart a")
+    assert has_element?(document, "#spending-month-chart")
+    refute has_element?(document, "#spending-month-chart a")
     assert html =~ "#{today.year} year to date"
     assert html =~ "open history"
   end

@@ -178,7 +178,11 @@ defmodule ZaimuTomoWeb.SpendingLive.Index do
         <div class="muted">Posted journal entries will build this trend over time.</div>
       </div>
       <div :if={!Enum.all?(@ytd_spending, &(&1.total_cents == 0))} id="ytd-chart">
-        <.line_chart months={@ytd_points} currency={@spending.currency} />
+        <.month_bar_chart
+          months={@ytd_points}
+          currency={@spending.currency}
+          partial_last={@is_current_month}
+        />
       </div>
     </div>
     """

@@ -30,20 +30,20 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
     assert html =~ "Software"
     assert html =~ "Transport"
     assert html =~ "#{today.year} year to date"
-    assert html =~ "spending-line-chart"
+    assert html =~ "spending-month-chart"
 
     assert has_element?(
              live,
-             "#spending-line-chart .line-point[aria-label='#{current_month}: CHF 173.45']"
+             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 173.45']"
            )
 
     assert has_element?(
              live,
-             "#spending-line-chart .line-tooltip",
+             "#spending-month-chart .line-tooltip",
              "#{current_month} · CHF 173.45"
            )
 
-    refute has_element?(live, "#spending-line-chart a")
+    refute has_element?(live, "#spending-month-chart a")
   end
 
   test "uses compact Y-axis values while keeping exact point values accessible", %{
@@ -57,11 +57,11 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
 
     {:ok, live, _html} = live(conn, ~p"/spending")
 
-    assert has_element?(live, "#spending-line-chart .line-axis-label", "CHF 1.2k")
+    assert has_element?(live, "#spending-month-chart .line-axis-label", "CHF 1.2k")
 
     assert has_element?(
              live,
-             "#spending-line-chart .line-point[aria-label='#{current_month}: CHF 1,234.56']"
+             "#spending-month-chart .bar-point[aria-label='#{current_month}: CHF 1,234.56']"
            )
   end
 
@@ -77,7 +77,38 @@ defmodule ZaimuTomoWeb.SpendingLiveTest do
     assert html =~ "March 2026 spending"
     assert html =~ "2026 year to date"
     assert html =~ "CHF 99.99"
-    assert length(Regex.scan(~r/class="line-point/, html)) == 3
+    assert length(Regex.scan(~r/class="bar-point/, html)) == 3
+  end
+
+  test "calls out the highest month and dashes only a month still under way", %{
+    conn: conn,
+    scope: scope,
+    user: user
+  } do
+    create_entry(scope, user, ~D[2026-01-20], 30_000, "CHF", "Software")
+    create_entry(scope, user, ~D[2026-02-20], 5_000, "CHF", "Software")
+    create_entry(scope, user, ~D[2026-03-15], 9_999, "CHF", "Software")
+
+    {:ok, live, _html} = live(conn, ~p"/spending?month=2026-03")
+
+    # January is highest even though March is the month being viewed.
+    assert has_element?(
+             live,
+             "#spending-month-chart .bar-highest[aria-label='January 2026: CHF 300.00'] .bar-callout",
+             "Highest · Jan"
+           )
+
+    assert length(Regex.scan(~r/bar-callout/, render(live))) == 1
+    refute has_element?(live, "#spending-month-chart .bar-partial")
+
+    create_entry(scope, user, Date.utc_today(), 1_000, "CHF", "Software")
+    {:ok, current, _html} = live(conn, ~p"/spending")
+    current_month = Calendar.strftime(Date.utc_today(), "%B %Y")
+
+    assert has_element?(
+             current,
+             "#spending-month-chart .bar-partial[aria-label^='#{current_month}:']"
+           )
   end
 
   test "falls back to the current month for an invalid month param", %{conn: conn} do

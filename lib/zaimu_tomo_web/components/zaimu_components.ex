@@ -160,27 +160,35 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
     """
   end
 
-  # ── Line chart ─────────────────────────────────────────────────────────────
+  # ── Monthly spending bar chart ─────────────────────────────────────────────
 
   attr :months, :list, required: true
   attr :currency, :string, required: true
+  attr :partial_last, :boolean, default: false, doc: "the last month is still under way"
 
-  def line_chart(assigns) do
-    max_value = assigns.months |> Enum.map(& &1.value) |> Enum.max(fn -> 1 end) |> max(1)
-    point_count = length(assigns.months)
+  def month_bar_chart(assigns) do
+    values = Enum.map(assigns.months, &max(&1.value, 0))
+    max_value = values |> Enum.max(fn -> 1 end) |> max(1)
+    month_count = length(assigns.months)
+    highest_index = Enum.find_index(values, &(&1 == max_value))
+    # "Highest" only says something when at least two months have spending.
+    callout? = Enum.count(values, &(&1 > 0)) >= 2
+    # Leave room above the tallest bar for its callout.
+    axis_max = if callout?, do: round(max_value * 1.3), else: max_value
 
-    points =
+    bars =
       assigns.months
       |> Enum.with_index()
       |> Enum.map(fn {month, index} ->
-        x = (index + 0.5) / point_count * 100
-        y = 92 - max(month.value, 0) / max_value * 84
         exact_value = fmt_cents(month.value, assigns.currency)
+        partial? = assigns.partial_last and index == month_count - 1
 
         Map.merge(month, %{
-          x: Float.round(x, 2),
-          y: Float.round(y, 2),
-          tooltip_below: y < 28,
+          center: Float.round((index + 0.5) / month_count * 100, 2),
+          width: Float.round(0.6 / month_count * 100, 2),
+          height: Float.round(max(month.value, 0) / axis_max * 84, 2),
+          highest?: callout? and index == highest_index,
+          partial?: partial?,
           exact_value: exact_value,
           accessible_label: "#{month.full_label}: #{exact_value}"
         })
@@ -188,32 +196,18 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
 
     axis_ticks =
       for step <- 0..3 do
-        value = round(max_value * (3 - step) / 3)
-
         %{
           y: Float.round(8.0 + step * 28, 2),
-          compact_value: compact_cents(value)
+          compact_value: compact_cents(round(axis_max * (3 - step) / 3))
         }
       end
 
-    line_points = Enum.map_join(points, " ", &"#{&1.x},#{&1.y}")
-    first_point = List.first(points)
-    last_point = List.last(points)
-    area_points = "#{first_point.x},92 #{line_points} #{last_point.x},92"
-
-    assigns =
-      assign(assigns,
-        points: points,
-        axis_ticks: axis_ticks,
-        line_points: line_points,
-        area_points: area_points,
-        point_count: point_count
-      )
+    assigns = assign(assigns, bars: bars, axis_ticks: axis_ticks, month_count: month_count)
 
     ~H"""
     <div
-      class="line-chart"
-      id="spending-line-chart"
+      class="line-chart month-bar-chart"
+      id="spending-month-chart"
       role="group"
       aria-label="Monthly spending year to date"
     >
@@ -241,30 +235,31 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
               vector-effect="non-scaling-stroke"
             />
           <% end %>
-          <polygon class="line-area" points={@area_points} vector-effect="non-scaling-stroke" />
-          <polyline class="line-stroke" points={@line_points} vector-effect="non-scaling-stroke" />
         </svg>
-        <%= for point <- @points do %>
+        <%= for bar <- @bars do %>
           <span
-            class={["line-point", point.tooltip_below && "tooltip-below"]}
-            style={"left:#{point.x}%;top:#{point.y}%"}
+            class={["bar-point", bar.highest? && "bar-highest", bar.partial? && "bar-partial"]}
+            style={"left:#{bar.center}%;width:min(#{bar.width}%,56px);height:#{bar.height}%"}
             role="img"
             tabindex="0"
-            aria-label={point.accessible_label}
+            aria-label={bar.accessible_label}
           >
-            <span class="line-dot" aria-hidden="true"></span>
+            <span :if={bar.highest?} class="bar-callout" aria-hidden="true">
+              Highest · {bar.label}<strong>{bar.exact_value}</strong>
+            </span>
             <span class="line-tooltip" role="tooltip">
-              {point.full_label} · <strong>{point.exact_value}</strong>
+              {bar.full_label} · <strong>{bar.exact_value}</strong>{if bar.partial?,
+                do: " · so far"}
             </span>
           </span>
         <% end %>
       </div>
       <div
         class="line-labels"
-        style={"grid-template-columns:repeat(#{@point_count},minmax(0,1fr))"}
+        style={"grid-template-columns:repeat(#{@month_count},minmax(0,1fr))"}
         aria-hidden="true"
       >
-        <span :for={point <- @points} class="line-label">{point.label}</span>
+        <span :for={bar <- @bars} class="line-label">{bar.label}</span>
       </div>
     </div>
     """
@@ -334,7 +329,8 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
           color: account_series.color,
           total?: total?,
           dots: dots,
-          line: line_points(chart_points, total?)
+          line: line_points(chart_points, total?),
+          last_y: chart_points |> List.last() |> then(&(&1 && &1.y))
         }
       end)
 
@@ -342,13 +338,14 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
       assign(assigns,
         axis_ticks: axis_ticks,
         chart_series: chart_series,
+        end_labels: end_labels(chart_series),
         month_labels: Enum.map(month_starts, &Calendar.strftime(&1, "%b")),
         point_count: length(month_starts)
       )
 
     ~H"""
     <div
-      class="line-chart balance-trend-chart"
+      class={["line-chart balance-trend-chart", @end_labels != [] && "has-end-labels"]}
       id={@chart_id}
       phx-hook="BalanceTrendTooltip"
       role="group"
@@ -417,8 +414,42 @@ defmodule ZaimuTomoWeb.ZaimuComponents do
       >
         <span :for={label <- @month_labels} class="line-label">{label}</span>
       </div>
+      <div :if={@end_labels != []} class="line-end-labels" aria-hidden="true">
+        <span
+          :for={label <- @end_labels}
+          class={["line-end-label", label.total? && "line-end-label-total"]}
+          style={"top:#{label.y}%;color:#{label.color}"}
+        >
+          {label.name}
+        </span>
+      </div>
     </div>
     """
+  end
+
+  # Percent of the plot height between two end labels, so they never overlap.
+  @end_label_gap 9.0
+
+  # One label per line when lines share a chart, at the height of its last
+  # point. Labels that would overlap move down, then back up from the bottom.
+  defp end_labels(chart_series) do
+    labels =
+      for series <- chart_series, series.last_y do
+        %{name: series.name, color: series.color, total?: series.total?, y: series.last_y}
+      end
+
+    if length(labels) < 2, do: [], else: spread_labels(labels)
+  end
+
+  defp spread_labels(labels) do
+    labels
+    |> Enum.sort_by(& &1.y)
+    |> Enum.scan(fn label, above -> %{label | y: max(label.y, above.y + @end_label_gap)} end)
+    |> Enum.reverse()
+    |> then(fn [bottom | rest] -> [%{bottom | y: min(bottom.y, 100.0)} | rest] end)
+    |> Enum.scan(fn label, below -> %{label | y: min(label.y, below.y - @end_label_gap)} end)
+    |> Enum.reverse()
+    |> Enum.map(&%{&1 | y: Float.round(&1.y, 2)})
   end
 
   defp chart_point(%{date: date, value: value}, account_name, config) do

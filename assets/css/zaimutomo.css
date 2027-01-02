@@ -36,6 +36,8 @@
 
   --accent:      #006f68;
   --accent-tint: #e1eeec;
+  --accent-rule: #008b80;
+  --chart-context: #aebbb9;
   --warn:        #e2a423;
   --warn-tint:   #fff2d3;
   --warn-ink:    #905d00;
@@ -567,38 +569,38 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
 }
 
 /* ============================
-   Donut / categories
+   Category bars
    ============================ */
-.donut-wrap {
-  display: flex; align-items: center; gap: 24px;
-}
-.donut {
-  position: relative;
-  width: 160px; height: 160px; flex-shrink: 0;
-}
-.donut svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.donut-center {
-  position: absolute; inset: 0;
-  display: grid; place-items: center;
-  text-align: center;
-}
-.donut-center .v {
-  font-family: var(--font-display); font-style: normal; font-weight: 600;
-  font-size: 28px; line-height: 1;
-}
-.donut-center .l { font-size: 10.5px; color: var(--muted); letter-spacing: 0.06em; text-transform: uppercase; margin-top: 2px;}
-.cat-list { flex: 1; }
-.cat-list-row {
-  display: grid; grid-template-columns: 1fr auto auto; gap: 12px;
-  padding: 6px 0;
+.category-bars { display: grid; gap: 12px; }
+.category-bar-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  row-gap: 5px; column-gap: 12px;
   font-size: 13px;
-  align-items: center;
-  border-bottom: 1px dashed var(--hairline);
 }
-.cat-list-row:last-child { border-bottom: 0; }
-.cat-list-row .left { display: flex; align-items: center; gap: 8px; }
-.cat-list-row .pct { color: var(--muted); font-family: 'Geist Mono', monospace; font-size: 11.5px; }
-.cat-list-row .amt { font-family: 'Geist Mono', monospace; font-variant-numeric: tabular-nums; }
+.category-bar-row .name {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.category-bar-row .amt { font-family: 'Geist Mono', monospace; font-variant-numeric: tabular-nums; }
+.category-bar-track {
+  grid-column: 1 / -1;
+  position: relative; height: 8px;
+  background: var(--panel-2); border-radius: 2px;
+}
+.category-bar-fill {
+  display: block; height: 100%;
+  background: var(--accent-rule); border-radius: 2px;
+}
+/* Last month's amount: an ink dot on the track. */
+.category-bar-previous,
+.category-bar-key {
+  width: 8px; height: 8px;
+  border: 2px solid var(--panel); border-radius: 50%;
+  background: var(--ink);
+  box-sizing: content-box;
+}
+.category-bar-previous { position: absolute; top: 50%; translate: -50% -50%; }
+.category-bar-key { display: inline-block; vertical-align: -1px; border-width: 0; width: 7px; height: 7px; }
 
 /* ============================
    Month navigation
@@ -626,7 +628,7 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
 }
 
 /* ============================
-   Line chart
+   Charts: shared axis, grid and labels
    ============================ */
 .line-chart {
   display: grid;
@@ -665,17 +667,6 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
 .line-grid {
   stroke: var(--hairline);
   stroke-width: 1;
-}
-.line-area {
-  fill: var(--accent-tint);
-  opacity: 0.55;
-}
-.line-stroke {
-  fill: none;
-  stroke: var(--accent);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
 }
 .line-point {
   position: absolute;
@@ -746,6 +737,57 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
   text-align: center;
   text-transform: uppercase;
 }
+/* Monthly bars reuse the line chart's axis, grid and labels. */
+.bar-point {
+  position: absolute; bottom: 8%;
+  translate: -50% 0;
+  min-height: 1px;
+  background: var(--chart-context);
+  border-radius: 2px 2px 0 0;
+  outline: none;
+}
+.bar-point.bar-highest { background: var(--accent-rule); }
+/* A month still under way is drawn dashed, so it doesn't read as complete. */
+.bar-point.bar-partial {
+  background: transparent;
+  border: 1.5px dashed var(--chart-context);
+  border-bottom: 0;
+}
+.bar-point.bar-highest.bar-partial { border-color: var(--accent-rule); }
+.bar-point:hover,
+.bar-point:focus-visible { filter: brightness(0.9); z-index: 3; }
+.bar-point:focus-visible { box-shadow: 0 0 0 2px var(--surface), 0 0 0 4px var(--accent); }
+.bar-point .line-tooltip { bottom: calc(100% + 8px); }
+.bar-point:hover .line-tooltip,
+.bar-point:focus-visible .line-tooltip {
+  opacity: 1;
+  visibility: visible;
+  translate: -50% 0;
+}
+.bar-callout {
+  position: absolute; left: 50%; bottom: calc(100% + 6px);
+  translate: -50% 0;
+  display: grid; justify-items: center;
+  color: var(--muted);
+  font-size: 11px; line-height: 1.25; white-space: nowrap;
+}
+.bar-callout strong {
+  color: var(--accent); font-family: 'Geist Mono', monospace; font-size: 11.5px; font-weight: 600;
+}
+.bar-point:hover .bar-callout,
+.bar-point:focus-visible .bar-callout { visibility: hidden; }
+
+/* Direct labels at the right end of each line replace a legend. */
+.balance-trend-chart.has-end-labels { grid-template-columns: 64px minmax(0, 1fr) 112px; }
+.line-end-labels { position: relative; grid-column: 3; grid-row: 1; }
+.line-end-label {
+  position: absolute; left: 0; right: 0;
+  translate: 0 -50%;
+  font-size: 11.5px; font-weight: 500; line-height: 1.2;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.line-end-label-total { font-weight: 600; }
+
 .account-history-controls {
   display: flex;
   flex-wrap: wrap;
@@ -853,6 +895,9 @@ a.kpi-card .kpi-sentence::after { content: " →"; color: var(--accent); }
     column-gap: 4px;
   }
   .line-axis-currency { display: none; }
+  /* Too narrow for a label column; the toggles above name each line. */
+  .balance-trend-chart.has-end-labels { grid-template-columns: 42px minmax(0, 1fr); }
+  .line-end-labels { display: none; }
   .line-label:nth-child(even):not(:last-child),
   .line-label:nth-child(11) { visibility: hidden; }
   .account-history-card > .card-head {
