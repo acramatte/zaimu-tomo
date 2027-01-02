@@ -319,7 +319,7 @@ body {
   border-radius: var(--radius);
   color: inherit; text-decoration: none;
 }
-.kpi-card.tone-teal { border-top-color: #008b80; }
+.kpi-card.tone-teal { border-top-color: var(--accent); }
 .kpi-card.tone-amber { border-top-color: var(--warn); }
 a.kpi-card:hover { background: var(--panel-2); }
 a.kpi-card:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
