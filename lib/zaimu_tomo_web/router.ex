@@ -27,6 +27,9 @@ defmodule ZaimuTomoWeb.Router do
   scope "/admin" do
     pipe_through [:browser, :require_authenticated_user, :require_admin_user]
 
+    get "/year-in-review", ZaimuTomoWeb.YearInReviewController, :preview
+    post "/year-in-review/notify", ZaimuTomoWeb.YearInReviewController, :notify
+
     live_dashboard "/dashboard",
       metrics: ZaimuTomoWeb.Telemetry,
       metrics_history: {ZaimuTomoWeb.Telemetry.MetricsHistory, :metrics_history, []},
@@ -53,6 +56,8 @@ defmodule ZaimuTomoWeb.Router do
 
   scope "/", ZaimuTomoWeb do
     pipe_through [:browser, :require_authenticated_user]
+
+    get "/year-in-review", YearInReviewController, :show
 
     live_session :require_authenticated_user,
       root_layout: {ZaimuTomoWeb.Layouts, :zaimutomo},

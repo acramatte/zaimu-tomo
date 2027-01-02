@@ -1,0 +1,79 @@
+<% points = ridge(@months) %>
+<div class="yr-art yr-land" aria-hidden="true">
+  <svg viewBox="0 0 900 400" preserveAspectRatio="none">
+    <defs>
+      <pattern id={"hatch-#{@night}"} width="5" height="5" patternUnits="userSpaceOnUse">
+        <path d="M0 5L5 0" stroke="#fcf4dd" opacity=".19" />
+      </pattern>
+    </defs>
+    <circle
+      :for={i <- 1..52}
+      :if={@night}
+      class="yr-layer"
+      style={"--delay:#{i*12}ms"}
+      cx={480 + rem(i * 137, 420)}
+      cy={rem(i * 73, 176)}
+      r={rem(i, 3) + 1}
+      fill="#ffe8a9"
+    />
+    <g class="yr-layer">
+      <circle cx="732" cy="172" r="68" fill={if @night, do: "#ffdfa3", else: "#f3a15d"} />
+      <circle :if={@night} cx="713" cy="151" r="60" fill="#103d36" />
+    </g>
+    <g class="yr-layer" style="--delay:160ms">
+      <path
+        d="M0 221L80 187 173 235 263 173 365 219 481 151 516 174 552 142 714 234 813 161 900 220V400H0Z"
+        fill={if @night, do: "#35655d", else: "#cdd4bb"}
+      />
+      <path
+        d="M428 182L481 151 516 174 552 142 628 186 555 159 539 178 521 178 510 190 482 163Z"
+        fill="#fff6da"
+        opacity=".75"
+      />
+    </g>
+    <g class="yr-layer" style="--delay:210ms">
+      <polygon
+        :for={fill <- ["#699981", "url(#hatch-#{@night})"]}
+        points={"0,400 #{coordinates(points)} 900,400"}
+        fill={fill}
+      />
+    </g>
+    <path
+      class="yr-layer"
+      style="--delay:260ms"
+      d="M0 305Q120 241 316 301T660 293T900 270V400H0Z"
+      fill="#306452"
+    />
+    <path
+      class="yr-layer"
+      style="--delay:300ms"
+      d="M0 299Q180 355 391 333T735 322T900 294V400H0Z"
+      fill="#113e33"
+    />
+    <g fill="#113e33">
+      <%= for i <- 0..51 do %>
+        <% height = 36 + rem(i * i * 17 + 11 * i, 45) %>
+        <path
+          class="yr-rise"
+          style={"--delay:#{300+i*6}ms"}
+          d={"M#{900-i*6} #{342+i*0.48-height}l-10 #{height}h20Z"}
+        />
+      <% end %>
+    </g>
+    <g :if={!@night} stroke="#123d30" stroke-width="2">
+      <polyline points={coordinates(points)} fill="none" />
+      <circle
+        :for={{{x, y}, i} <- Enum.with_index(points)}
+        class="yr-layer"
+        style={"--delay:#{180+i*32}ms"}
+        cx={x}
+        cy={y}
+        r={if y == 168, do: 6, else: 3}
+        fill="#fff6d2"
+      />
+    </g>
+  </svg>
+  <span class="yr-mark">{if @night,
+    do: "ZAIMUTOMO / #{@year}",
+    else: "MONTHLY SPENDING · #{@year}"}</span>
+</div>

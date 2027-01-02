@@ -193,6 +193,10 @@
           </svg>
           <span class="nav-label">Documents</span>
         </.nav_item>
+        <.nav_item href={~p"/year-in-review"} current_path={@current_path} label="Year in Review">
+          <.icon name="hero-sparkles" class="ico" />
+          <span class="nav-label">Year in Review</span>
+        </.nav_item>
 
         <div class="nav-section">Settings</div>
         <.nav_item navigate={~p"/users/settings"} current_path={@current_path} label="Settings">
@@ -222,6 +226,14 @@
 
         <%= if @current_scope && ZaimuTomoWeb.UserAuth.admin_user?(@current_scope.user) do %>
           <div class="nav-section">System</div>
+          <.nav_item
+            href={~p"/admin/year-in-review"}
+            current_path={@current_path}
+            label="Preview Year in Review"
+          >
+            <.icon name="hero-eye" class="ico" />
+            <span class="nav-label">Preview Year in Review</span>
+          </.nav_item>
           <.nav_item href={~p"/admin/dashboard"} current_path={@current_path} label="Telemetry">
             <svg
               class="ico"

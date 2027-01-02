@@ -1,0 +1,317 @@
+<main class="year-review">
+  <div class="yr-toolbar">
+    <a href={~p"/"}>← Dashboard</a>
+    <span :if={@preview} class="yr-preview">Admin preview · Through {Calendar.strftime(
+      @through,
+      "%d %b %Y"
+    )}</span>
+    <form :if={length(@years) > 1 || (@review && length(@review.currencies) > 1)} method="get">
+      <select name="year" aria-label="Review year">
+        <option :for={year <- @years} selected={year == @year}>{year}</option>
+      </select>
+      <select :if={@review} name="currency" aria-label="Currency">
+        <option :for={currency <- @review.currencies} selected={currency == @review.currency}>
+          {currency}
+        </option>
+      </select>
+      <button class="btn sm">View</button>
+    </form>
+  </div>
+  <section :if={@delivery} class="yr-delivery" aria-label="Review notifications">
+    <div>
+      <strong><.icon name="hero-bell" class="size-4" /> {@delivery.year} Year in Review notifications</strong>
+      <p>{@delivery.pending} eligible to notify · {@delivery.sent} already notified</p>
+      <p :if={Phoenix.Flash.get(@flash, :review_delivery)} role="status">
+        {Phoenix.Flash.get(@flash, :review_delivery)}
+      </p>
+    </div>
+    <details :if={@delivery.pending > 0}>
+      <summary class="btn sm"><span>Review and send</span><span>Cancel</span></summary>
+      <.form for={%{}} action={~p"/admin/year-in-review/notify"} method="post">
+        <input type="hidden" name="review_year" value={@delivery.year} />
+        <input type="hidden" name="year" value={@year} />
+        <input :if={@review} type="hidden" name="currency" value={@review.currency} />
+        <strong>Your {@delivery.year} Year in Review is ready</strong>
+        <p>Look back at your spending and highlights.</p>
+        <p>
+          This in-app notification goes to users with posted purchases in {@delivery.year}, across all currencies. Previous recipients are skipped.
+        </p>
+        <button class="btn primary">Send {@delivery.year} notification now</button>
+      </.form>
+    </details>
+  </section>
+  <%= if @review do %>
+    <% r = @review %>
+    <% currency = r.currency %>
+    <% peak = Enum.max(r.months) %>
+    <% [{category, amount} | _] = r.categories %>
+    <section id="story" aria-label="Year in Review">
+      <header>
+        <span class="yr-brand"><b>Z</b>Zaimutomo</span><small>Year in Review / {@year}</small>
+      </header>
+      <nav aria-label="Chapters"></nav>
+      <div aria-live="polite">
+        <section class="chapter">
+          <div class="yr-copy yr-wide">
+            <div class="kicker">Your year</div>
+            <h1>{greeting(@current_scope.user.display_name)}<br /><em>your {@year}.</em></h1>
+            <p>
+              You recorded <strong>{fmt_cents(r.total, currency)}</strong>
+              in purchases. Each point below represents one month.
+            </p>
+          </div>
+          <.landscape night={false} months={r.months} year={@year} />
+        </section>
+        <section class="chapter" data-palette="night" hidden>
+          <div class="yr-copy">
+            <div class="kicker">The peaks</div>
+            <h1>{month(r.peak)}<br /><em>at the peak.</em></h1>
+            <p>
+              You recorded {fmt_cents(peak, currency)} in {month(r.peak)}, {round(
+                100 * peak / r.total
+              )}% of your recorded purchases by value.
+            </p>
+            <p class="yr-note">Select a bar to explore each month.</p>
+          </div>
+          <div class="yr-art">
+            <div class="yr-columns">
+              <button
+                :for={{value, m} <- Enum.with_index(r.months, 1)}
+                data-month={month(m)}
+                data-amount={fmt_cents(value, currency)}
+                aria-label={"#{month(m)}: #{fmt_cents(value, currency)}"}
+                aria-pressed={to_string(m == r.peak)}
+              >
+                <i class="yr-rise" style={"height:#{value / peak * 82}%;--delay:#{m*34}ms"}></i><small>{String.first(
+                  month(m)
+                )}</small>
+              </button>
+            </div>
+            <div class="yr-row readout">
+              <span>{month(r.peak)}</span><strong>{fmt_cents(peak, currency)}</strong>
+            </div>
+          </div>
+        </section>
+        <section class="chapter" data-palette="mist" hidden>
+          <div class="yr-copy">
+            <div class="kicker">Where it went</div>
+            <h1>{category}<br /><em>came first.</em></h1>
+            <p>
+              This category accounted for {round(100 * amount / r.total)}% of your recorded spending.
+            </p>
+            <p class="yr-note">
+              Positive posted invoices in {currency} only. Credits and other currencies are excluded.
+            </p>
+          </div>
+          <div class="yr-art yr-ranking">
+            <% scale = r.categories |> Enum.map(&elem(&1, 1)) |> Enum.max() %>
+            <div :for={{{name, value}, i} <- Enum.with_index(r.categories)} class="yr-rank">
+              <div class="yr-row">
+                <span>{name}</span><span class="yr-num">{fmt_cents(value, currency)}</span>
+              </div>
+              <div class="yr-track">
+                <i class="yr-stretch" style={"width:#{value / scale * 100}%;--delay:#{90+i*58}ms"}></i>
+              </div>
+            </div>
+          </div>
+        </section>
+        <section :if={r.merchant} class="chapter" data-palette="rose" hidden>
+          <div class="yr-copy">
+            <div class="kicker">Old friends</div>
+            <h1>Hello again,<br /><em>{r.merchant.issuer}.</em></h1>
+            <p>
+              You recorded <strong>{r.merchant.count} purchases</strong>
+              from this merchant across {map_size(r.merchant.months)} {if map_size(
+                                                                            r.merchant.months
+                                                                          ) == 1,
+                                                                          do: "month",
+                                                                          else: "months"}.
+            </p>
+            <p class="yr-note">Each dot marks one purchase. Busy months show a count.</p>
+          </div>
+          <div class="yr-art">
+            <svg viewBox="0 0 420 340" aria-label="Purchases by month" role="img">
+              <g transform="rotate(-5 210 170)">
+                <rect x="43" y="26" width="330" height="300" fill="#e4bea2" rx="7" />
+                <rect x="38" y="19" width="330" height="300" rx="7" fill="#fffaec" />
+                <path d="M38 25Q38 19 45 19H361Q368 19 368 25V78H38Z" fill="#ab4226" />
+                <text x="203" y="55" fill="#fff9ec" font-size="19" text-anchor="middle">
+                  {@year}
+                </text>
+                <rect
+                  :for={x <- [98, 308]}
+                  x={x}
+                  y="6"
+                  width="9"
+                  height="30"
+                  rx="4"
+                  fill="#523324"
+                />
+                <g
+                  :for={m <- 1..@through.month}
+                  transform={"translate(#{53+rem(m-1,4)*77},#{100+div(m-1,4)*72})"}
+                >
+                  <% count = Map.get(r.merchant.months, m, 0) %>
+                  <title>{month(m)}: {count}</title>
+                  <text x="31" y="0" fill="#794633" font-size="12" text-anchor="middle">
+                    {String.slice(month(m), 0, 3)}
+                  </text>
+                  <text :if={count > 12} x="31" y="32" text-anchor="middle" fill="#b44d2e">
+                    {count}
+                  </text>
+                  <circle
+                    :for={j <- 0..(min(count, 12) - 1)//1}
+                    :if={count <= 12}
+                    class="yr-layer"
+                    style={"--delay:#{m*37+j*9}ms"}
+                    cx={8 + rem(j, 4) * 15}
+                    cy={14 + div(j, 4) * 13}
+                    r="5"
+                    fill="#b44d2e"
+                  />
+                </g>
+              </g>
+            </svg>
+          </div>
+        </section>
+        <section class="chapter" hidden>
+          <div class="yr-copy">
+            <div class="kicker">The unexpected</div>
+            <h1>Your biggest<br /><em>purchase.</em></h1>
+            <p>
+              {r.largest.issuer || r.largest.category} · {Calendar.strftime(
+                r.largest.date,
+                "%d %B"
+              )}
+            </p>
+            <p>
+              At <strong>{fmt_cents(r.largest.amount_cents, currency)}</strong>, it made up {round(
+                100 * r.largest.amount_cents / Enum.at(r.months, r.largest.date.month - 1)
+              )}% of that month’s spending.
+            </p>
+            <a class="yr-invoice" href={~p"/journal_entries/#{r.largest.id}"}>View journal entry →</a>
+          </div>
+          <div class="yr-art">
+            <div class="yr-receipt">
+              <small>{Calendar.strftime(r.largest.date, "%d %b %Y")}</small>
+              <.icon name="hero-receipt-percent" class="size-14" />
+              <div>{r.largest.category}</div>
+              <strong>{fmt_cents(r.largest.amount_cents, currency)}</strong>
+              <b class="yr-layer" style="--delay:380ms">POSTED</b>
+            </div>
+          </div>
+        </section>
+        <section :if={r.small} class="chapter" data-palette="rose" hidden>
+          <div class="yr-copy">
+            <div class="kicker">Small habits</div>
+            <h1>Little things<br /><em>add up.</em></h1>
+            <p>
+              Your {r.small.count} purchases of {fmt_cents(r.small.threshold, currency)} or less added up to <strong>{fmt_cents(r.small.total, currency)}</strong>.
+            </p>
+            <p class="yr-note">The smallest quarter of your purchases, including ties.</p>
+          </div>
+          <div class="yr-art"><.coffee /></div>
+        </section>
+        <section :if={@balance} class="chapter" data-palette="mist" hidden>
+          <% first = hd(@balance) %>
+          <% last = List.last(@balance) %>
+          <% diff = last.value - first.value %>
+          <% points = trend(@balance) %>
+          <div class="yr-copy">
+            <div class="kicker">The bigger picture</div>
+            <h1>Your balance<br /><em>over time.</em></h1>
+            <p>
+              Your recorded {currency} balances {if diff == 0,
+                do: "ended where they started",
+                else:
+                  "ended #{fmt_cents(abs(diff), currency)} #{if diff > 0, do: "higher", else: "lower"}"}.
+            </p>
+            <p class="yr-note">
+              Last known balances carried forward. Changes can include transfers and investment gains.
+            </p>
+          </div>
+          <div class="yr-art">
+            <div class="yr-row">
+              <small>{Calendar.strftime(first.date, "%d %b")}</small><small>{Calendar.strftime(
+                last.date,
+                "%d %b"
+              )}</small>
+            </div>
+            <svg viewBox="0 0 420 232" aria-label="Recorded account balances" role="img">
+              <polygon points={"6,226 #{coordinates(points)} 414,226"} fill="#c4ddcb" />
+              <polyline
+                points={coordinates(points)}
+                fill="none"
+                stroke="#195846"
+                stroke-width="3"
+              />
+              <circle
+                :for={{{x, y}, i} <- Enum.with_index(points)}
+                class="yr-layer"
+                style={"--delay:#{round(500*i/length(points))}ms"}
+                cx={x}
+                cy={y}
+                r="4"
+                fill="#fff9df"
+                stroke="#195846"
+                stroke-width="2"
+              />
+            </svg>
+            <div class="yr-row yr-num">
+              <span>{fmt_cents(first.value, currency)}</span><span>{fmt_cents(
+                last.value,
+                currency
+              )}</span>
+            </div>
+          </div>
+        </section>
+        <section class="chapter" data-palette="night" hidden>
+          <div class="yr-copy yr-wide yr-end">
+            <div class="kicker">Your books</div>
+            <h1>A year <em>well kept.</em></h1>
+            <p>Here’s what you recorded in {currency} for {@year}.</p>
+            <div class="yr-summary">
+              <div
+                :for={
+                  {n, label} <- [
+                    {r.count, "Invoices"},
+                    {r.statements, "Statements"},
+                    {Enum.count(r.months, &(&1 > 0)), "Active months"}
+                  ]
+                }
+                class="yr-layer"
+              >
+                <strong>{n}</strong><small>{label}</small>
+              </div>
+            </div>
+          </div>
+          <.landscape night={true} months={r.months} year={@year} />
+        </section>
+      </div>
+      <footer>
+        <div class="yr-row">
+          <button id="prev" aria-label="Previous chapter" disabled>←</button>
+          <button
+            id="motion"
+            aria-label="Animations"
+            aria-pressed="true"
+            title="Disable animations"
+          ><.icon name="hero-forward" class="size-4" /></button>
+        </div>
+        <small id="counter"></small>
+        <button id="next">Explore →</button>
+      </footer>
+    </section>
+  <% else %>
+    <section class="yr-empty">
+      <.icon name="hero-sparkles" class="size-8" />
+      <h1>Year in Review</h1>
+      <p>
+        {if @preview,
+          do: "No posted purchases for #{@year} through this date.",
+          else: "Your review will appear here after a calendar year with posted purchases ends."}
+      </p>
+      <a class="btn primary" href={~p"/journal_entries"}>View journal entries</a>
+    </section>
+  <% end %>
+</main>

@@ -16,6 +16,43 @@ defmodule ZaimuTomoWeb.NotificationLiveTest do
     find_live_child(view, "notifications")
   end
 
+  test "only an explicit admin send invites eligible users once and opens the right archive", %{
+    conn: conn,
+    scope: scope
+  } do
+    year = Date.utc_today().year - 1
+    ZaimuTomo.ReviewFixtures.journal_entry_fixture(scope, %{invoice_date: "#{year}-12-31"})
+    ZaimuTomo.ReviewFixtures.journal_entry_fixture(scope, %{invoice_date: "#{year}-01-01"})
+    view = bell(conn)
+    admin = user_scope_fixture()
+    previous = Application.fetch_env!(:zaimu_tomo, :admin_emails)
+    on_exit(fn -> Application.put_env(:zaimu_tomo, :admin_emails, previous) end)
+    Application.put_env(:zaimu_tomo, :admin_emails, [admin.user.email])
+    publisher = build_conn() |> log_in_user(admin.user)
+    path = ~p"/admin/year-in-review/notify"
+    params = %{"review_year" => to_string(year)}
+    assert conn |> post(path, params) |> response(403)
+    assert publisher |> post(path, review_year: to_string(year + 1)) |> response(422)
+
+    assert publisher |> get(~p"/admin/year-in-review") |> html_response(200) =~
+             "1 eligible to notify"
+
+    assert Notifications.unread_count(scope) == 0
+
+    assert publisher |> post(path, params) |> redirected_to() ==
+             ~p"/admin/year-in-review"
+
+    assert has_element?(view, "#bell .count", "1")
+    assert publisher |> post(path, params) |> response(302)
+    assert Notifications.unread_count(admin) == 0
+    assert Notifications.review_delivery(year) == %{year: year, pending: 0, sent: 1}
+    assert [%{review_year: ^year}] = Notifications.list(scope, false, 10)
+    view |> element("#bell") |> render_click()
+    view |> element("[phx-click=open]", "Explore my year") |> render_click()
+    assert_redirect(view, ~p"/year-in-review?year=#{year}")
+    assert Notifications.unread_count(scope) == 0
+  end
+
   test "only terminal failures alert the owner; retry clears the issue", %{
     conn: conn,
     scope: scope

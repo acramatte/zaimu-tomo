@@ -86,8 +86,10 @@ defmodule ZaimuTomoWeb.FinancialAccountHistory do
   accounts changes, and on `reference_date`, each as of the end of that day.
   """
   def total_series(accounts, snapshots, %Date{} = reference_date) do
-    first_month = first_month(reference_date)
+    total_series(accounts, snapshots, first_month(reference_date), reference_date)
+  end
 
+  def total_series(accounts, snapshots, %Date{} = first_month, %Date{} = reference_date) do
     {baseline, history} =
       snapshots
       |> Enum.filter(&(Date.compare(&1.recorded_on, reference_date) != :gt))

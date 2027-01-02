@@ -58,11 +58,12 @@
           <h3>{note.title}</h3>
           <p>{if note.document, do: note.document.filename, else: note.body}</p>
           <button
-            :if={note.document}
+            :if={note.document || note.review_year}
             phx-click="open"
             phx-value-id={note.id}
             class="notice-action"
-          >Open invoice <.icon name="hero-arrow-right" class="size-3.5" /></button>
+          >{if note.review_year, do: "Explore my year", else: "Open invoice"}
+          <.icon name="hero-arrow-right" class="size-3.5" /></button>
         </div>
         <button
           :if={!note.read}

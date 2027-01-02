@@ -75,10 +75,15 @@ defmodule ZaimuTomoWeb.NotificationLive do
     note = Enum.find(socket.assigns.notes, &(to_string(&1.id) == id))
     if note, do: Notifications.mark_read(socket.assigns.current_scope, note.id)
 
-    if action == "open" && note && note.document_id do
-      {:noreply, push_navigate(socket, to: ~p"/documents/#{note.document_id}")}
-    else
-      {:noreply, socket}
+    case {action, note} do
+      {"open", %{review_year: year}} when is_integer(year) ->
+        {:noreply, redirect(socket, to: ~p"/year-in-review?year=#{year}")}
+
+      {"open", %{document_id: id}} when is_integer(id) ->
+        {:noreply, push_navigate(socket, to: ~p"/documents/#{id}")}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 

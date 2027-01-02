@@ -25,6 +25,7 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/zaimu_tomo"
 import topbar from "../vendor/topbar"
 import BalanceTrendTooltip from "./balance_trend_tooltip"
+import {initYearInReview} from "./year_in_review"
 
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
@@ -49,6 +50,7 @@ window.liveSocket = liveSocket
 
 import { initZaimu } from "./zaimutomo"
 initZaimu()
+initYearInReview()
 
 // The lines below enable quality of life phoenix_live_reload
 // development features:
@@ -84,4 +86,3 @@ if (process.env.NODE_ENV === "development") {
     window.liveReloader = reloader
   })
 }
-

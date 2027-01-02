@@ -4,6 +4,7 @@ defmodule ZaimuTomo.Notifications.Notification do
 
   schema "notifications" do
     field :user_id, :id
+    field :review_year, :integer
     belongs_to :document, ZaimuTomo.Documents.Document
     field :kind, Ecto.Enum, values: [:failure, :news, :reminder]
     field :title, :string
